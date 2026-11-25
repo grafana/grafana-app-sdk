@@ -218,3 +218,17 @@ func TestTypedObject_MarshalJSON_Subresources(t *testing.T) {
 	assert.NoError(t, err)
 	assert.JSONEq(t, `{"kind":"","apiVersion":"","metadata":{},"spec":null,"a":"foo","b":2}`, string(b))
 }
+
+func TestTypedObject_Copy(t *testing.T) {
+	type spec struct {
+		Title string `json:"title"`
+	}
+	o := &TypedObject[spec, TestCatalog]{
+		Spec:         spec{Title: "foo"},
+		Subresources: TestCatalog{A: "bar", B: 2},
+	}
+	cpy, ok := o.Copy().(*TypedObject[spec, TestCatalog])
+	assert.True(t, ok)
+	assert.Equal(t, o.Spec, cpy.Spec)
+	assert.Equal(t, o.Subresources, cpy.Subresources)
+}
