@@ -329,3 +329,11 @@ at a time. It keeps each object's identity, resource version, and creation time
 for handlers that only need those fields. For example, a periodic cleanup can
 use the creation time to decide when to delete an object. When the kind wraps a
 native type, the callback adapter hands that native type to the handler.
+
+### Informer event metrics
+
+Create one `operator.InformerEventMetrics` per application and pass it to
+the bus and periodic informers that share a registry. Supply a resource
+version timestamp decoder to measure delivery latency when supported by the
+backend. Listers that expose individual page requests can record them with
+`operator.RecordInformerListPage`.
