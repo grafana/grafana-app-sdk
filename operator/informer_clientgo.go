@@ -13,19 +13,7 @@ import (
 	"github.com/grafana/grafana-app-sdk/resource"
 )
 
-// DeltaSource is the subset of client-go's cache.SharedIndexInformer a controller uses to receive events: register
-// a handler, whose registration reports when the initial list has been delivered, and run until stopped.
-//
-// A SharedIndexInformer satisfies it, and so does NewDeltaSource over any Informer, so a controller written against
-// cache.ResourceEventHandler can take its events from either without knowing which.
-//
-// Experimental: the resource change bus is a work in progress and may change or be removed without notice.
-type DeltaSource interface {
-	AddEventHandler(handler cache.ResourceEventHandler) (cache.ResourceEventHandlerRegistration, error)
-	Run(stopCh <-chan struct{})
-}
-
-// InformerDeltaSource presents an Informer as a DeltaSource. See NewDeltaSource.
+// InformerDeltaSource adapts an Informer to client-go event handlers. See NewDeltaSource.
 //
 // Experimental: the resource change bus is a work in progress and may change or be removed without notice.
 type InformerDeltaSource struct {
@@ -36,10 +24,8 @@ type InformerDeltaSource struct {
 	syncedCh chan struct{}
 }
 
-var _ DeltaSource = (*InformerDeltaSource)(nil)
-
-// NewDeltaSource presents an Informer as a client-go delta source, so that a controller written against
-// cache.ResourceEventHandler takes its events from a bus or periodic informer unchanged.
+// NewDeltaSource adapts an Informer for controllers that use cache.ResourceEventHandler.
+// Its AddEventHandler and Run methods match the signatures on cache.SharedIndexInformer.
 //
 // The informer must finish its initial callbacks before WaitForSync returns.
 // Registration and RunWithContext reject ConcurrentInformer, which reports
@@ -53,9 +39,7 @@ var _ DeltaSource = (*InformerDeltaSource)(nil)
 //     client-go handler reads as "the delete was missed, and the object carried with it may be stale". A delete the
 //     live stream delivered is passed through as the object.
 //
-// Both read the delivery off the dispatch context, so an informer which reports DeliveryUnknown — a watch-backed one
-// — delivers everything as live and tombstones nothing. There is no reason to wrap one: a SharedIndexInformer is
-// already a DeltaSource.
+// An informer which reports DeliveryUnknown delivers plain objects and clears the initial LIST flag.
 //
 // Experimental: the resource change bus is a work in progress and may change or be removed without notice.
 func NewDeltaSource(informer Informer) *InformerDeltaSource {

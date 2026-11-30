@@ -25,15 +25,6 @@ func NewUnstructuredWrapper(obj *unstructured.Unstructured) *UnstructuredWrapper
 // UnwrapObject returns the native dynamic object.
 func (u *UnstructuredWrapper) UnwrapObject() runtime.Object { return u.Unstructured }
 
-// WrapObject wraps a native dynamic object.
-func (*UnstructuredWrapper) WrapObject(obj runtime.Object) (Object, bool) {
-	native, ok := obj.(*unstructured.Unstructured)
-	if !ok {
-		return nil, false
-	}
-	return NewUnstructuredWrapper(native), true
-}
-
 func (u *UnstructuredWrapper) GetSpec() any {
 	return u.Object["spec"]
 }

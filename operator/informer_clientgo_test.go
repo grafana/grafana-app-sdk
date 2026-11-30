@@ -9,6 +9,7 @@ import (
 	"github.com/cespare/xxhash/v2"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/tools/cache"
 
@@ -102,6 +103,25 @@ func TestDeltaSourceRejectsQueuedSync(t *testing.T) {
 	require.ErrorContains(t, err, "initial callbacks")
 	require.ErrorContains(t, source.RunWithContext(t.Context()), "initial callbacks")
 	require.False(t, source.HasSynced())
+}
+
+func TestClientGoAdapterUnwrapsDynamicObjects(t *testing.T) {
+	native := &unstructured.Unstructured{}
+	native.SetName("dynamic")
+	obj := resource.NewUnstructuredWrapper(native)
+	var added, deleted any
+	adapter := clientGoWatcher{handler: cache.ResourceEventHandlerFuncs{
+		AddFunc:    func(obj any) { added = obj },
+		DeleteFunc: func(obj any) { deleted = obj },
+	}}
+	require.NoError(t, adapter.Add(ContextWithDelivery(t.Context(), DeliveryLive), obj))
+	require.Same(t, native, added)
+	require.NoError(t, adapter.Delete(ContextWithDelivery(t.Context(), DeliveryLive), obj))
+	require.Same(t, native, deleted)
+	require.NoError(t, adapter.Delete(ContextWithDelivery(t.Context(), DeliveryRelist), obj))
+	deletion, ok := deleted.(cache.DeletedFinalStateUnknown)
+	require.True(t, ok)
+	require.Same(t, native, deletion.Obj)
 }
 
 func TestBusRecoveryParallelInitialListWaitsForCallbacks(t *testing.T) {
