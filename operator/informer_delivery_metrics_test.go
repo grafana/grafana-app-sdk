@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"strconv"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"k8s.io/client-go/tools/cache"
 
 	"github.com/grafana/grafana-app-sdk/metrics"
+	"github.com/grafana/grafana-app-sdk/resource"
 )
 
 func newTestDeliveryMetrics() *InformerDeliveryMetrics {
@@ -25,7 +27,7 @@ func newTestDeliveryMetrics() *InformerDeliveryMetrics {
 // exists, which a Recorder creates eagerly.
 func histogramSamples(t *testing.T, vec *prometheus.HistogramVec) uint64 {
 	t.Helper()
-	metric, ok := vec.WithLabelValues(busKindLabels...).(prometheus.Metric)
+	metric, ok := vec.WithLabelValues(listerKindLabels...).(prometheus.Metric)
 	require.True(t, ok)
 	var dtoMetric dto.Metric
 	require.NoError(t, metric.Write(&dtoMetric))
@@ -33,7 +35,7 @@ func histogramSamples(t *testing.T, vec *prometheus.HistogramVec) uint64 {
 }
 
 func deliveryMetricValue(m *InformerDeliveryMetrics, vec string, extra ...string) float64 {
-	labels := append(append([]string(nil), busKindLabels...), extra...)
+	labels := append(append([]string(nil), listerKindLabels...), extra...)
 	if vec == "live_events" {
 		return testutil.ToFloat64(m.liveEvents.WithLabelValues(labels...))
 	}
@@ -44,15 +46,15 @@ func deliveryMetricValue(m *InformerDeliveryMetrics, vec string, extra ...string
 // same way is what keeps a kind's series stable when it moves between a watch and a change bus.
 func TestDeliveryMeter_DerivesLiveFromRelist(t *testing.T) {
 	m := newTestDeliveryMetrics()
-	meter := deliveryMeter{metrics: newDeliveryKindMetrics(m, busTestKind)}
+	meter := deliveryMeter{metrics: newDeliveryKindMetrics(m, listerTestKind)}
 	recent := time.Now().Add(-time.Second).UnixMilli()
 
-	meter.OnAdd(busObjRV("a", recent), true)
-	meter.OnAdd(busObjRV("b", recent), false)
-	meter.OnUpdate(busObjRV("a", recent), busObjRV("a", recent))
-	meter.OnUpdate(busObjRV("a", recent), busObjRV("a", recent+1))
-	meter.OnDelete(cache.DeletedFinalStateUnknown{Key: "default/a", Obj: busObjRV("a", recent)})
-	meter.OnDelete(busObjRV("b", recent))
+	meter.OnAdd(listerObjRV("a", recent), true)
+	meter.OnAdd(listerObjRV("b", recent), false)
+	meter.OnUpdate(listerObjRV("a", recent), listerObjRV("a", recent))
+	meter.OnUpdate(listerObjRV("a", recent), listerObjRV("a", recent+1))
+	meter.OnDelete(cache.DeletedFinalStateUnknown{Key: "default/a", Obj: listerObjRV("a", recent)})
+	meter.OnDelete(listerObjRV("b", recent))
 
 	assert.Equal(t, float64(1), deliveryMetricValue(m, "relist_events", deliveryVerbAdd), "the initial list")
 	assert.Equal(t, float64(1), deliveryMetricValue(m, "live_events", deliveryVerbAdd))
@@ -69,7 +71,7 @@ func TestDeliveryMeter_DerivesLiveFromRelist(t *testing.T) {
 // An object with no readable metadata must not take the meter down with it.
 func TestDeliveryMeter_ToleratesAnUnreadableObject(t *testing.T) {
 	m := newTestDeliveryMetrics()
-	meter := deliveryMeter{metrics: newDeliveryKindMetrics(m, busTestKind)}
+	meter := deliveryMeter{metrics: newDeliveryKindMetrics(m, listerTestKind)}
 
 	meter.OnAdd("not an object", false)
 	meter.OnDelete(cache.DeletedFinalStateUnknown{Key: "default/a"})
@@ -78,46 +80,31 @@ func TestDeliveryMeter_ToleratesAnUnreadableObject(t *testing.T) {
 	assert.Zero(t, histogramSamples(t, m.liveLatency), "an unreadable version dates nothing")
 }
 
-// A bus informer's deliveries land on the same collectors, so a process can hand one set to every informer it runs.
-func TestBusInformerMetrics_ShareTheDeliveryCollectors(t *testing.T) {
-	delivery := newTestDeliveryMetrics()
-	bus := NewBusInformerMetrics(BusInformerMetricsConfig{Delivery: delivery})
-
-	assert.Same(t, delivery, bus.Delivery())
-	assert.Subset(t, bus.PrometheusCollectors(), delivery.PrometheusCollectors())
-
-	newKindMetrics(bus, busTestKind).observeLiveEvent(deliveryVerbAdd, 0)
-	assert.Equal(t, float64(1), deliveryMetricValue(delivery, "live_events", deliveryVerbAdd))
-}
-
 // A nil set of collectors discards, so an informer given none needs no branch of its own.
 func TestInformerDeliveryMetrics_NilDiscards(t *testing.T) {
 	var m *InformerDeliveryMetrics
 	assert.Nil(t, m.PrometheusCollectors())
-	assert.Equal(t, RelistRecorder{}, m.RelistRecorder(busTestKind))
+	assert.Equal(t, RelistRecorder{}, m.RelistRecorder(listerTestKind))
 
-	k := newDeliveryKindMetrics(nil, busTestKind)
+	k := newDeliveryKindMetrics(nil, listerTestKind)
 	k.observeLiveEvent(deliveryVerbAdd, 1)
 	k.observeRelistEvent(deliveryVerbAdd, 1)
-	k.observeDroppedEvent()
-	k.observeReconnect()
-	k.observeSubscriptionOpen()
 }
 
 // The exported meter takes a GVK rather than a resource.Kind, because the informer it meters is a generated
 // clientset's and its caller has no resource.Kind to hand over.
 func TestNewDeliveryMeter(t *testing.T) {
 	m := newTestDeliveryMetrics()
-	meter := NewDeliveryMeter(busTestKind.GroupVersionKind(), m)
+	meter := NewDeliveryMeter(listerTestKind.GroupVersionKind(), m)
 
-	meter.OnAdd(busObjRV("a", 1), true)
-	meter.OnAdd(busObjRV("b", 1), false)
+	meter.OnAdd(listerObjRV("a", 1), true)
+	meter.OnAdd(listerObjRV("b", 1), false)
 
 	assert.Equal(t, float64(1), deliveryMetricValue(m, "relist_events", deliveryVerbAdd))
 	assert.Equal(t, float64(1), deliveryMetricValue(m, "live_events", deliveryVerbAdd))
 
 	t.Run("nil metrics discard", func(t *testing.T) {
-		NewDeliveryMeter(busTestKind.GroupVersionKind(), nil).OnAdd(busObjRV("a", 1), false)
+		NewDeliveryMeter(listerTestKind.GroupVersionKind(), nil).OnAdd(listerObjRV("a", 1), false)
 	})
 }
 
@@ -130,24 +117,18 @@ func TestInformerDeliveryMetrics_Registerer(t *testing.T) {
 	first := NewInformerDeliveryMetrics(cfg)
 	second := NewInformerDeliveryMetrics(cfg)
 
-	newDeliveryKindMetrics(second, busTestKind).observeLiveEvent(deliveryVerbAdd, 0)
+	newDeliveryKindMetrics(second, listerTestKind).observeLiveEvent(deliveryVerbAdd, 0)
 	assert.Equal(t, float64(1), deliveryMetricValue(first, "live_events", deliveryVerbAdd),
 		"the second build reuses the registered collectors")
 	assert.Equal(t, 1, testutil.CollectAndCount(reg, "test_informer_live_events_total"))
 }
 
-func TestBusInformerMetrics_Registerer(t *testing.T) {
-	reg := prometheus.NewRegistry()
-	cfg := BusInformerMetricsConfig{MetricsConfig: metrics.DefaultConfig("test"), Registerer: reg}
+// listerKindLabels is the label prefix every delivery metric carries, one dimension per GVK component.
+var listerKindLabels = []string{listerTestKind.Group(), listerTestKind.Version(), listerTestKind.Kind()}
 
-	first := NewBusInformerMetrics(cfg)
-	second := newKindMetrics(NewBusInformerMetrics(cfg), busTestKind)
-	second.observeReconnect()
-	second.observeLiveEvent(deliveryVerbAdd, 0)
-
-	assert.Equal(t, float64(1), busMetricValue(t, first, "reconnects"))
-	assert.Equal(t, float64(1), busMetricValue(t, first, "live_events", deliveryVerbAdd),
-		"the delivery collectors it builds are registered and reused too")
-	assert.Equal(t, 1, testutil.CollectAndCount(reg, "test_informer_bus_reconnects_total"))
-	assert.Equal(t, 1, testutil.CollectAndCount(reg, "test_informer_live_events_total"))
+// listerObjRV is a listed object tagged with the resource version the latency histograms date a change from.
+func listerObjRV(name string, rv int64) *resource.UntypedObject {
+	obj := listerObj(name)
+	obj.ResourceVersion = strconv.FormatInt(rv, 10)
+	return obj
 }

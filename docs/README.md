@@ -17,7 +17,7 @@ Godocs on exported library package code (such as `resource`, `operator`, `plugin
 | [Resource Objects](./resource-objects.md)             | Describes the function and usage of the `resource.Object` interface |
 | [Resource Stores](./resource-stores.md)               | Describes the various "Store" types in the `resource` package, and why you may want to use one or another |
 | [Writing a Reconciler](./writing-a-reconciler.md)     | Reconcilers and watchers for event-based code |
-| [Informers](./informers.md)                           | Where an operator's events come from, which informer to use, and how to configure it |
+| [Informer instrumentation](./informers.md)             | Measuring what informers deliver, and how fresh the reads they wake are |
 | [Code Generation](./code-generation.md)               | How to use CUE and the CLI for code generation. |
 | [Admission Control](./admission-control.md)           | How to add validation and mutation logic to your kinds |
 
@@ -32,7 +32,7 @@ To work directly with resources, you can use an instance of a `resource.Client`,
 
 An important component of the SDK is the use of the operator pattern. Using the `operator` package, you can set up an operator to watch for changes to one or more kinds, and take actions based on the nature of those changes. This allows behavior to be decoupled from the actual input API, which is especially useful because users can create, modify, or delete resources through many paths (your UI, `kubectl`, gitops tooling, other apps).
 
-Where those change events come from, and what the informer holds in memory to produce them, is configurable: a kubernetes watch by default, or — experimentally, through the `resourcebus` package and `operator.BusInformer` — a message bus the storage layer publishes to, which lets an app whose reconcilers read the object they act on keep no per-object cache at all. See [Informers](./informers.md).
+Where those change events come from is configurable: a kind declares what its handlers need of the changes they are watched by, and the app gives it the cheapest mechanism which provides that. See [Declaring What a Reconciler Needs From a Watch](./writing-a-reconciler.md#declaring-what-a-reconciler-needs-from-a-watch-experimental), and [Informer instrumentation](./informers.md) for measuring what the chosen one delivers.
 
 Finally, the experimental `plugin` package runs an `app.App` inside a grafana app plugin's backend.
 Frontends should call the platform API directly, and use custom routes if they need non-standard endpoints.

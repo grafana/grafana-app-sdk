@@ -264,7 +264,7 @@ func (t *AnnouncementTracker) Announce(id resource.Identifier, resourceVersion s
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.sweepLocked()
-	key := busStoreKey(id.Namespace, id.Name)
+	key := announcementKey(id)
 	entry := t.seen[key]
 	if version > entry.version {
 		entry.version = version
@@ -285,7 +285,7 @@ func (t *AnnouncementTracker) Forget(id resource.Identifier, resourceVersion str
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.sweepLocked()
-	key := busStoreKey(id.Namespace, id.Name)
+	key := announcementKey(id)
 	if entry, ok := t.seen[key]; ok && version > 0 && entry.version > t.normalize(version) {
 		return
 	}
@@ -297,7 +297,7 @@ func (t *AnnouncementTracker) Forget(id resource.Identifier, resourceVersion str
 func (t *AnnouncementTracker) Announced(id resource.Identifier) int64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	key := busStoreKey(id.Namespace, id.Name)
+	key := announcementKey(id)
 	entry, ok := t.seen[key]
 	if !ok {
 		return 0
@@ -404,4 +404,13 @@ func ObserveRead[T metav1.Object](
 	obj, err := read(ctx)
 	recorder.Observe(ctx, id, announced, obj, err)
 	return obj, err
+}
+
+// announcementKey identifies an object in the tracker. It matches the snapshot's own keying: a cluster-scoped
+// object has no namespace to qualify it.
+func announcementKey(id resource.Identifier) string {
+	if id.Namespace == "" {
+		return id.Name
+	}
+	return id.Namespace + "/" + id.Name
 }

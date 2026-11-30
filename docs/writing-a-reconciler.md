@@ -21,7 +21,7 @@ The major difference between a `Reconciler` and a `Watcher` is that a `Reconcile
 When writing a reconciler, it's important to take a few things into consideration:
 * If you make an update to the object you're doing the reconcile (or watch) event for, this will trigger _another_ reconcile (or watch) event. Generally, favor only updating subresources (specifically `status`) and some metadata in your reconcile (or watch) events, as a `status` update should not trigger the `metadata.generation` value to increase (only `metadata.resourceVersion`), which will allow you to filter events out. Using the `operator.OpinionatedWatcher` will filter these events for you, but you will need to track this yourself in a Reconciler; if you prefer not to use OpinionatedWatcher or want to do your own event filtering, keep in mind how updates within your reconcile loop will be received.
 * The reconciler is taking action on _every_ consumed event. Finding ways to escape from a reconcile or watcher event early will help your overall program logic.
-* All objects for the kind(s) you are watching are cached to memory by default. This can be customized by using a different informer implementation, such as `operator.CustomCacheInformer`. Custom informers can be used in `simple.App` with `AppConfig.InformerConfig.InformerSupplier`, or by using your own custom `app.App` implementation. See [Declaring What a Reconciler Needs From a Watch](#declaring-what-a-reconciler-needs-from-a-watch-experimental) for having the app choose each kind's watch mechanism from what its handlers need, and [Informers](informers.md) for the informers the SDK ships.
+* All objects for the kind(s) you are watching are cached to memory by default. This can be customized by using a different informer implementation, such as `operator.CustomCacheInformer`. Custom informers can be used in `simple.App` with `AppConfig.InformerConfig.InformerSupplier`, or by using your own custom `app.App` implementation. See [Declaring What a Reconciler Needs From a Watch](#declaring-what-a-reconciler-needs-from-a-watch-experimental) for having the app choose each kind's watch mechanism from what its handlers need, and [Informer instrumentation](informers.md) for measuring what the chosen one delivers.
 * Don't rely on retries to track operator state; use the `status` subresource to track operator success/failure, so that your operator can work out state from a fresh start (a restart will remove all pending retries, which are stored purely in-memory). This also allows a user to track operator status by viewing the `status` subresource.
 * If your reconcile process makes requests for other resources, consider caching, as high-traffic objects may cause your application to have to make these requests extremely frequently.
 * If your operator has a watcher or reconciler that updates the resource in a deterministic way (such as adding a label based on the spec), consider adding mutation for the kind on your App instead, as it makes that process synchronous and will never leave the object in an intermediate state (and reduces API calls from your operator). Mutation can be added for a kind in `simple.App` with `AppConfig.ManagedKinds[].Mutator`, or by implementing the behavior in `Mutate` if you're using a custom `app.App` implementation (don't forget to add mutation in your manifest as well).
@@ -30,9 +30,9 @@ When writing a reconciler, it's important to take a few things into consideratio
 
 ## Identity Payloads and Opinionated Reconcilers
 
-An informer does not have to deliver the whole object. `operator.BusInformer` with
-`operator.PayloadIdentity` delivers the kind's zero value carrying namespace, name and resource version, on the
-premise that a reconcile reads the object it acts on for itself (see [Informers](informers.md#the-bus-informer)).
+An informer does not have to deliver the whole object: a mechanism answering `operator.WatchDetailIdentity` delivers
+the kind's zero value carrying namespace, name and resource version, on the premise that a reconcile reads the
+object it acts on for itself.
 
 > [!CAUTION]
 > The bus informer and the `resourcebus` contract are **experimental**. Their Go APIs may change or be removed in any
@@ -252,9 +252,9 @@ simple.AppConfig{
     InformerConfig: simple.AppInformerConfig{
         InformerSupplier: operator.NewSelectingInformerSupplier(
             simple.DefaultInformerSupplier, // what a kind none of them satisfies is watched by
-            myReListMechanism,              // no live channel: only re-delivers everything on a schedule
-            myNotifyOnlyMechanism,          // live metadata, and no resync
-            myEventBusWithResyncMechanism,  // both, at the cost of a subscription and a re-list
+            operator.NewPeriodicList(operator.PeriodicListOptions{}),
+            operator.NewBusNotifications(subscriber, group),
+            operator.NewBusRecovery(subscriber, group, operator.BusRecoveryDefaults{}),
         ),
     },
     ManagedKinds: []simple.AppManagedKind{{
@@ -306,3 +306,50 @@ Finally, a need is about the deliveries, not the informer behind them. Whether i
 but no handler reads that cache through `operator.Informer`.
 
 `simple.Operator` takes the same declaration, with `simple.WithWatchNeeds` on `WatchKind`/`ReconcileKind`.
+
+### Periodic LIST
+
+Offer `operator.NewPeriodicList` to handle kinds that request only a
+`Resync`. The mechanism completes a paginated LIST and delivers each object to
+the handler as an add, including objects it saw on the previous sweep. The next
+interval starts after dispatch finishes. A failed LIST triggers a retry and its
+partial results are discarded.
+
+Use a periodic LIST with a reconciler or plain watcher for work that needs to
+revisit existing objects, such as age-based cleanup. Use a live watch for work that needs to observe changes or
+deletions. A finalizer-aware handler can only process a pending deletion while
+the object still matches its LIST selectors.
+
+### Resource change bus
+
+Install `operator.NewBusNotifications` for plain handlers that treat
+notifications as wake-ups and tolerate missed events. It needs no LIST and uses
+`Add` for creates and modifications. Install `operator.NewBusRecovery` when
+the handler needs the initial state or recovery after dropped events. The
+recovery mechanism re-lists periodically and after reconnects. Offer recovery
+ahead of notification-only when both could satisfy a kind and it needs
+recovery. Use the API watch for kinds configured with selectors.
+
+Set `BusRecoveryDefaults.Detail` to `WatchDetailFullObject` when a handler
+needs full objects. `NewBusRecovery` uses the same client to GET the current
+object for live writes and to run a full LIST for recovery. The GET uses the
+configured event timeout, or 30 seconds by default. A failed GET requests a
+recovery LIST using the same 30-second cooldown as queue overflow. A delete
+carries the last known object when one is available.
+
+If multiple replicas share a subscription group, each instance can miss a live
+event. Recovery catches up each replica's local snapshot.
+
+### Using client-go event handlers
+
+`operator.NewDeltaSource` adapts a bus or periodic informer to the
+`cache.ResourceEventHandler` callbacks used by client-go controllers. Register
+handlers before starting the source. The registration reports sync after the
+initial LIST callbacks complete. A deletion inferred from a re-list is passed
+as a client-go tombstone.
+
+`operator.NewPagedIdentityLister` reads a typed or dynamic client-go LIST a page
+at a time. It keeps each object's identity, resource version, and creation time
+for handlers that only need those fields. For example, a periodic cleanup can
+use the creation time to decide when to delete an object. When the kind wraps a
+native type, the callback adapter hands that native type to the handler.

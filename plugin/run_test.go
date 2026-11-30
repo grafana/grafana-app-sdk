@@ -5,12 +5,15 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"net"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/grafana/authlib/authn"
 	goplugin "github.com/hashicorp/go-plugin"
 	"github.com/prometheus/client_golang/prometheus"
@@ -24,6 +27,7 @@ import (
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	backendapp "github.com/grafana/grafana-plugin-sdk-go/backend/app"
+	"github.com/grafana/grafana-plugin-sdk-go/backend/auth"
 	"github.com/grafana/grafana-plugin-sdk-go/backend/instancemgmt"
 	"github.com/grafana/grafana-plugin-sdk-go/build/buildinfo"
 
@@ -38,7 +42,10 @@ import (
 type fakeApp struct {
 	cfg    app.Config
 	runner app.Runnable
+	named  map[string]app.Runnable
 }
+
+func (a *fakeApp) NamedRunners() map[string]app.Runnable { return a.named }
 
 func (*fakeApp) PrometheusCollectors() []prometheus.Collector          { return nil }
 func (*fakeApp) HealthChecks() []health.Check                          { return nil }
@@ -153,6 +160,17 @@ func TestRun(t *testing.T) {
 		if len(call.opts.ExtraPlugins) == 0 {
 			t.Error("expected ExtraPlugins to be set by Run")
 		}
+		// The plugin v2 resource calls get the app settings middleware; the
+		// plugin SDK authenticates them with the resolved authentication.
+		if len(call.opts.HandlerMiddlewares) != 1 {
+			t.Errorf("expected 1 handler middleware, got %d", len(call.opts.HandlerMiddlewares))
+		}
+		if !call.opts.Authentication.InsecureSkipAuthentication {
+			t.Error("expected Run to pass the plugin SDK its authentication settings")
+		}
+		if call.opts.Licensing != nil {
+			t.Error("expected Run to leave Licensing unset")
+		}
 	})
 
 	t.Run("passes manifest data, kube config and specific config to NewApp", func(t *testing.T) {
@@ -198,11 +216,135 @@ func TestRun(t *testing.T) {
 		}
 	})
 
+	t.Run("runs only the targeted named runner", func(t *testing.T) {
+		stubManage(t, nil)
+		p := newFakeProvider("my-app")
+		all := p.app.runner.(*fakeRunner)
+		named := newFakeRunner()
+		other := newFakeRunner()
+		p.app.named = map[string]app.Runnable{"one": named, "two": other}
+
+		if err := Run(p, WithKubeConfig(rest.Config{Host: "https://example.com"}), WithInsecureSkipAuthentication(), WithTarget("one")); err != nil {
+			t.Fatalf("Run returned error: %v", err)
+		}
+		for name, r := range map[string]*fakeRunner{"all": all, "two": other} {
+			select {
+			case <-r.started:
+				t.Errorf("expected runner %q not to be started", name)
+			default:
+			}
+		}
+		select {
+		case <-named.done:
+		default:
+			t.Error("expected the targeted runner to have run and stopped")
+		}
+	})
+
+	t.Run("reads the target from the environment", func(t *testing.T) {
+		stubManage(t, nil)
+		t.Setenv(EnvVarTarget, "one")
+		p := newFakeProvider("my-app")
+		named := newFakeRunner()
+		p.app.named = map[string]app.Runnable{"one": named}
+
+		if err := Run(p, WithKubeConfig(rest.Config{Host: "https://example.com"}), WithInsecureSkipAuthentication()); err != nil {
+			t.Fatalf("Run returned error: %v", err)
+		}
+		select {
+		case <-named.started:
+		default:
+			t.Error("expected the targeted runner to have been started")
+		}
+	})
+
+	t.Run("runs multiple targets from a comma-separated environment variable", func(t *testing.T) {
+		stubManage(t, nil)
+		t.Setenv(EnvVarTarget, " one, two ,one")
+		p := newFakeProvider("my-app")
+		one, two, three := newFakeRunner(), newFakeRunner(), newFakeRunner()
+		p.app.named = map[string]app.Runnable{"one": one, "two": two, "three": three}
+
+		if err := Run(p, WithKubeConfig(rest.Config{Host: "https://example.com"}), WithInsecureSkipAuthentication()); err != nil {
+			t.Fatalf("Run returned error: %v", err)
+		}
+		for name, r := range map[string]*fakeRunner{"one": one, "two": two} {
+			select {
+			case <-r.started:
+			default:
+				t.Errorf("expected runner %q to have been started", name)
+			}
+		}
+		select {
+		case <-three.started:
+			t.Error("expected runner three not to be started")
+		default:
+		}
+	})
+
+	t.Run("target none runs nothing", func(t *testing.T) {
+		call := stubManage(t, nil)
+		p := newFakeProvider("my-app")
+		all := p.app.runner.(*fakeRunner)
+
+		if err := Run(p, WithKubeConfig(rest.Config{Host: "https://example.com"}), WithInsecureSkipAuthentication(), WithTarget(TargetNone)); err != nil {
+			t.Fatalf("Run returned error: %v", err)
+		}
+		select {
+		case <-all.started:
+			t.Error("expected the app runner not to be started")
+		default:
+		}
+		if call.appFunc == nil {
+			t.Error("expected Manage to be called")
+		}
+	})
+
+	t.Run("all and none cannot be combined", func(t *testing.T) {
+		stubManage(t, nil)
+		for _, targets := range [][]string{{"all", "one"}, {"one", "none"}} {
+			p := newFakeProvider("my-app")
+			p.app.named = map[string]app.Runnable{"one": newFakeRunner()}
+			if err := Run(p, WithInsecureSkipAuthentication(), WithTarget(targets...)); err == nil {
+				t.Errorf("expected an error for targets %v", targets)
+			}
+		}
+	})
+
+	t.Run("target all runs the whole app runner", func(t *testing.T) {
+		stubManage(t, nil)
+		p := newFakeProvider("my-app")
+		all := p.app.runner.(*fakeRunner)
+
+		if err := Run(p, WithKubeConfig(rest.Config{Host: "https://example.com"}), WithInsecureSkipAuthentication(), WithTarget(TargetAll)); err != nil {
+			t.Fatalf("Run returned error: %v", err)
+		}
+		select {
+		case <-all.started:
+		default:
+			t.Error("expected the app runner to have been started")
+		}
+	})
+
+	t.Run("returns an error for an unknown target", func(t *testing.T) {
+		call := stubManage(t, nil)
+		p := newFakeProvider("my-app")
+		p.app.named = map[string]app.Runnable{"one": newFakeRunner()}
+
+		err := Run(p, WithInsecureSkipAuthentication(), WithTarget("nope"))
+		if err == nil || !strings.Contains(err.Error(), `unknown target "nope"`) || !strings.Contains(err.Error(), "one") {
+			t.Fatalf("expected unknown target error listing targets, got %v", err)
+		}
+		if call.appFunc != nil {
+			t.Error("expected Manage not to be called")
+		}
+	})
+
 	t.Run("does not start the app runner without a kube config", func(t *testing.T) {
 		stubManage(t, nil)
 		// BuildKubeConfig needs a router URL.
 		t.Setenv(EnvVarAPIAccessRouterURL, "")
-		t.Setenv(legacyEnvVars[EnvVarAPIAccessRouterURL], "")
+		t.Setenv(legacyAPIAccessEnvVars[EnvVarAPIAccessRouterURL], "")
 		p := newFakeProvider("my-app")
 		runner := p.app.runner.(*fakeRunner)
 
@@ -277,7 +419,7 @@ func TestRun(t *testing.T) {
 		if err := Run(newFakeProvider("my-app")); err != nil {
 			t.Fatalf("Run returned error: %v", err)
 		}
-		admission := serveAdmission(t, call.opts.ExtraPlugins)
+		admission := serveAdmission(t, call.opts)
 
 		for _, tt := range []struct {
 			audience string
@@ -339,7 +481,7 @@ func TestRun(t *testing.T) {
 				if err := Run(newFakeProvider("my-app")); err != nil {
 					t.Fatalf("Run returned error: %v", err)
 				}
-				admission := serveAdmission(t, call.opts.ExtraPlugins)
+				admission := serveAdmission(t, call.opts)
 
 				for _, md := range []metadata.MD{nil, metadata.Pairs("x-access-token", "token")} {
 					ctx := metadata.NewOutgoingContext(context.Background(), md)
@@ -428,13 +570,17 @@ func TestRun(t *testing.T) {
 	})
 }
 
-// serveAdmission serves the v3 plugins over an in-memory gRPC connection and
-// returns an admission client for them.
-func serveAdmission(t *testing.T, plugins goplugin.PluginSet) pluginv3.AdmissionServiceClient {
+// serveAdmission serves the v3 plugins over an in-memory gRPC connection,
+// authenticated as the plugin SDK does, and returns an admission client for them.
+func serveAdmission(t *testing.T, opts backendapp.ManageOpts) pluginv3.AdmissionServiceClient {
 	t.Helper()
 	listener := bufconn.Listen(1024 * 1024)
-	server := grpc.NewServer()
-	for name, p := range plugins {
+	authenticator := auth.NewRequestAuthenticator(opts.Authentication)
+	server := grpc.NewServer(
+		grpc.UnaryInterceptor(authenticator.UnaryServerInterceptor()),
+		grpc.StreamInterceptor(authenticator.StreamServerInterceptor()),
+	)
+	for name, p := range opts.ExtraPlugins {
 		if err := p.(goplugin.GRPCPlugin).GRPCServer(nil, server); err != nil {
 			t.Fatalf("register %s: %v", name, err)
 		}
@@ -448,4 +594,27 @@ func serveAdmission(t *testing.T, plugins goplugin.PluginSet) pluginv3.Admission
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	return pluginv3.NewAdmissionServiceClient(conn)
+}
+
+func testJWKS(t *testing.T, keys ...jose.JSONWebKey) string {
+	t.Helper()
+	raw, err := json.Marshal(jose.JSONWebKeySet{Keys: keys})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+func signTestToken(t *testing.T, key *ecdsa.PrivateKey, keyID, audience string) string {
+	t.Helper()
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key}, (&jose.SignerOptions{}).WithType(jose.ContentType(authn.TokenTypeAccess)).WithHeader("kid", keyID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := jwt.Signed(signer).Claims(jwt.Claims{Subject: "access-policy:grafana", Audience: jwt.Audience{audience}, Expiry: jwt.NewNumericDate(time.Now().Add(time.Hour))}).
+		Claims(authn.AccessTokenClaims{Namespace: "stacks-1"}).Serialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token
 }

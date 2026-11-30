@@ -11,7 +11,7 @@ package resourcebus
 
 import (
 	"context"
-	"time"
+	"errors"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -45,43 +45,18 @@ type Event struct {
 	// consumers which need to order changes must document their own assumption about its format,
 	// and degrade when it does not hold.
 	ResourceVersion string
-	// Metadata is the subset of the object's metadata the bus announced, or nil when it announced none.
-	// See EventMetadata.
-	Metadata *EventMetadata
 }
 
-// EventMetadata is the part of an object's metadata an Event carries, so that a subscriber can decide what to do
-// without reading the object.
-//
-// A bus announces a selection, not the whole of it: which keys are carried is the resource owner's choice, and a
-// resource nothing was registered for carries none at all. Every field is therefore optional, and an absent one
-// means unknown rather than empty — an empty Finalizers does not say the object has no finalizers, only that none
-// were announced. A consumer whose correctness depends on a field must know it is announced for that resource, or
-// read the object instead.
-//
-// Experimental: the resource change bus is a work in progress and may change or be removed without notice.
-type EventMetadata struct {
-	// Labels announced for the object, a selection of metadata.labels.
-	Labels map[string]string
-	// Annotations announced for the object, a selection of metadata.annotations.
-	Annotations map[string]string
-	// Finalizers announced for the object, a selection of metadata.finalizers. With DeletionTimestamp it says
-	// whether a pending delete is still waiting on one.
-	Finalizers []string
-	// Generation is metadata.generation, or 0 when not announced.
-	Generation int64
-	// CreationTimestamp is metadata.creationTimestamp; its zero value means not announced.
-	CreationTimestamp time.Time
-	// DeletionTimestamp is metadata.deletionTimestamp. Nil means the object is not being deleted, or that the
-	// timestamp was not announced — a consumer which has to tell those apart reads the object.
-	DeletionTimestamp *time.Time
-}
+// ErrSubscriptionRejected identifies a permanent subscription failure, such
+// as an authorization error or unsupported delivery policy. Adapters should
+// wrap it so the informer can surface the failure without retrying.
+var ErrSubscriptionRejected = errors.New("resource bus subscription rejected")
 
 // Subscriber opens subscriptions to a bus which announces resource changes.
 //
 // Experimental: the resource change bus is a work in progress and may change or be removed without notice.
 type Subscriber interface {
-	// Subscribe delivers every change to the given resource in the given namespace (an empty namespace means every
+	// Subscribe delivers at-most-once change notifications to the given resource in the given namespace (an empty namespace means every
 	// namespace) to handler until ctx is done or the returned Subscription is closed.
 	// handler must not block: it is called on the delivery path.
 	Subscribe(ctx context.Context, gvr schema.GroupVersionResource, namespace string,
@@ -93,7 +68,7 @@ type Subscriber interface {
 // Experimental: the resource change bus is a work in progress and may change or be removed without notice.
 type Subscription interface {
 	// WaitReady blocks until the subscription is able to receive events, or ctx is done.
-	// ctx must carry a deadline: an implementation which cannot report readiness otherwise never returns.
+	// ctx must carry a deadline: an implementation which cannot report readiness can otherwise wait indefinitely.
 	WaitReady(ctx context.Context) error
 	// Close stops delivery to the handler and releases the subscription's resources.
 	Close() error
@@ -112,18 +87,14 @@ const (
 	// GroupDeliveryDefault leaves the sharing to the bus, which is what a subscriber asks for when it needs the
 	// members to divide the events between them and does not care how.
 	GroupDeliveryDefault GroupDelivery = ""
-	// GroupDeliveryRoundRobin asks the bus to hand each event to one member in turn, with no affinity between an
+	// GroupDeliveryRoundRobin asks the bus to hand each event to one member, with no affinity between an
 	// object and the member which handles its events.
 	GroupDeliveryRoundRobin GroupDelivery = "round-robin"
 )
 
-// Group is a set of subscribers which share delivery of a resource's events: each event reaches one member of the
-// group rather than all of them, so a member sees only a subset of the live stream. A consumer which must observe
-// every change therefore cannot rely on the live stream alone — an informer over a group stays reconciled through
-// its periodic re-list.
-//
-// A zero Group is no group at all: every subscriber receives every event.
-//
+// Group shares live delivery among subscribers. A notification is delivered to
+// at most one member of the group. A member that needs a complete view must
+// recover missed changes separately. An empty group selects broadcast delivery.
 // Experimental: the resource change bus is a work in progress and may change or be removed without notice.
 type Group struct {
 	// Name identifies the group. Subscribers which pass the same name for the same resource and namespace share

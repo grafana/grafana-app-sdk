@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"strconv"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -177,21 +178,13 @@ func (r RelistRecorder) Projection(projection ListProjection) {
 	}
 }
 
-// kindMetrics binds an informer's metrics to one kind, resolving the label values once. Either set of collectors
-// may be absent — a watch-backed informer has no bus collectors at all — so each observation checks its own.
+// kindMetrics binds the delivery collectors to one kind, resolving the label values once. A nil set discards, so an
+// informer given none needs no branch of its own.
 type kindMetrics struct {
 	delivery *InformerDeliveryMetrics
-	bus      *BusInformerMetrics
 	group    string
 	version  string
 	kind     string
-}
-
-// newKindMetrics binds a bus informer's metrics, which carry the shared delivery collectors with them.
-func newKindMetrics(bus *BusInformerMetrics, kind resource.Kind) kindMetrics {
-	k := newDeliveryKindMetrics(bus.Delivery(), kind)
-	k.bus = bus
-	return k
 }
 
 // newDeliveryKindMetrics binds the delivery collectors alone, for an informer with no bus-specific metrics.
@@ -227,38 +220,6 @@ func (k kindMetrics) observeLatency(latency *prometheus.HistogramVec, rv int64) 
 	if seconds := time.Since(k.delivery.resourceVersionTime(rv)).Seconds(); seconds > 0 {
 		latency.WithLabelValues(k.group, k.version, k.kind).Observe(seconds)
 	}
-}
-
-func (k kindMetrics) observeDroppedEvent() {
-	if k.bus == nil {
-		return
-	}
-	k.bus.droppedEvents.WithLabelValues(k.group, k.version, k.kind).Inc()
-}
-
-func (k kindMetrics) observeSupersededEvent() {
-	if k.bus == nil {
-		return
-	}
-	k.bus.supersededEvents.WithLabelValues(k.group, k.version, k.kind).Inc()
-}
-
-func (k kindMetrics) observeReconnect() {
-	if k.bus == nil {
-		return
-	}
-	k.bus.reconnects.WithLabelValues(k.group, k.version, k.kind).Inc()
-}
-
-func (k kindMetrics) observeSubscriptionOpen() { k.setLiveSubscription(1) }
-
-func (k kindMetrics) observeSubscriptionClosed() { k.setLiveSubscription(0) }
-
-func (k kindMetrics) setLiveSubscription(value float64) {
-	if k.bus == nil {
-		return
-	}
-	k.bus.liveSubscription.WithLabelValues(k.group, k.version, k.kind).Set(value)
 }
 
 // NewDeliveryMeter returns a cache.ResourceEventHandler which reports a client-go informer's deliveries on the
@@ -323,4 +284,15 @@ func objectResourceVersionString(obj any) string {
 
 func objectResourceVersion(obj any) int64 {
 	return parseResourceVersion(objectResourceVersionString(obj))
+}
+
+// parseResourceVersion is the only place these metrics assume a resource version is numeric. The kubernetes API
+// contract makes it opaque, so an unparseable version reads as 0, which leaves the latency histograms empty rather
+// than producing a wrong answer; the counters are unaffected.
+func parseResourceVersion(rv string) int64 {
+	parsed, err := strconv.ParseInt(rv, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return parsed
 }

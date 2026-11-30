@@ -5,208 +5,223 @@ import (
 	"errors"
 	"fmt"
 	"sync"
-	"sync/atomic"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus"
 	"k8s.io/apimachinery/pkg/util/wait"
 
-	"github.com/grafana/grafana-app-sdk/logging"
 	"github.com/grafana/grafana-app-sdk/resource"
 )
 
-// PeriodicInformerOptions are the options for a PeriodicInformer.
-//
-// Experimental: the resource change bus is a work in progress and may change or be removed without notice.
-type PeriodicInformerOptions struct {
-	// ResyncInterval is how often the full set is re-listed.
-	// A non-positive value uses DefaultBusResyncInterval.
+const (
+	defaultPeriodicInterval      = 5 * time.Minute
+	DefaultPeriodicRetryInterval = 5 * time.Second
+	informerRetryJitter          = 0.1
+)
+
+// PeriodicListOptions sets defaults for scheduled LIST delivery. A kind's
+// resync settings and the app's informer settings take precedence.
+type PeriodicListOptions struct {
 	ResyncInterval time.Duration
-	// RetryInterval is how often the initial list is retried while it fails.
-	// A non-positive value uses DefaultBusRetryInterval.
-	RetryInterval time.Duration
-	// ErrorHandler is called for errors which do not stop the informer, such as a watcher returning an error.
-	ErrorHandler func(context.Context, error)
-	// Metrics are the shared collectors the informer reports its deliveries on. Every pass is a list, so they all
-	// land on the re-list family. See InformerDeliveryMetrics.
-	Metrics *InformerDeliveryMetrics
+	PageSize       int64
+	RetryInterval  time.Duration
 }
 
-// PeriodicInformer is a re-list-only informer: it has no watch and no subscription, and keeps no cache. On each
-// pass it lists the kind and delivers every listed object to its watchers as an add.
-//
-// It suits idempotent, cadence-driven work which re-evaluates every object on each pass regardless of whether it
-// changed — age-based cleanup, for instance — where a live delta stream buys nothing. For anything which should
-// react to changes promptly, use a BusInformer or a watch-backed informer instead.
-//
-// Experimental: the resource change bus is a work in progress and may change or be removed without notice.
+// NewPeriodicList offers scheduled delivery of full objects from a paginated LIST.
+func NewPeriodicList(defaults PeriodicListOptions) InformerMechanism {
+	return NewInformerMechanism(periodicWatchOptions(WatchDetailFullObject), func(
+		kind resource.Kind, clients resource.ClientGenerator, opts InformerOptions,
+	) (Informer, error) {
+		lister, err := clientListerFor(kind, clients, listOptionsFor(opts, defaults.PageSize))
+		if err != nil {
+			return nil, err
+		}
+		return NewPeriodicInformer(kind, lister, periodicOptions(opts, defaults))
+	})
+}
+
+func periodicWatchOptions(detail WatchDetail) WatchOptions {
+	return WatchOptions{Resync: &WatchResyncOptions{Detail: detail, Distribution: WatchDistributionAll}}
+}
+
+func periodicOptions(opts InformerOptions, defaults PeriodicListOptions) PeriodicInformerOptions {
+	return PeriodicInformerOptions{ResyncInterval: resyncIntervalOr(opts, defaults.ResyncInterval), RetryInterval: defaults.RetryInterval,
+		EventTimeout: opts.EventTimeout, ErrorHandler: opts.ErrorHandler}
+}
+
+func resyncIntervalOr(opts InformerOptions, fallback time.Duration) time.Duration {
+	if resync := opts.ResyncOptions(); resync != nil && resync.Interval > 0 {
+		return resync.Interval
+	}
+	return fallback
+}
+
+// PeriodicInformerOptions configures a scheduled LIST. EventTimeout bounds each
+// handler's context. A handler must honor cancellation to stop early.
+type PeriodicInformerOptions struct {
+	ResyncInterval time.Duration
+	RetryInterval  time.Duration
+	EventTimeout   time.Duration
+	ErrorHandler   func(context.Context, error)
+}
+
+// PeriodicInformer performs one complete LIST at a time and dispatches every
+// object through Add. Objects removed between sweeps generate no delete event.
 type PeriodicInformer struct {
-	kind    resource.Kind
-	lister  ResourceLister
-	opts    PeriodicInformerOptions
-	metrics kindMetrics
+	kind   resource.Kind
+	lister ResourceLister
+	opts   PeriodicInformerOptions
+	detail WatchDetail
 
 	mu       sync.Mutex
 	handlers []ResourceWatcher
-	synced   atomic.Bool
-	syncedCh chan struct{}
-	stopped  atomic.Bool
+	started  bool
+	synced   chan struct{}
+	stopped  chan struct{}
 }
 
-var _ Informer = (*PeriodicInformer)(nil)
-
-// NewPeriodicInformer creates a PeriodicInformer for one kind, reading the set to deliver from lister.
-//
-// Experimental: the resource change bus is a work in progress and may change or be removed without notice.
+// NewPeriodicInformer creates an informer whose lister returns full objects.
 func NewPeriodicInformer(kind resource.Kind, lister ResourceLister, opts PeriodicInformerOptions) (*PeriodicInformer, error) {
-	if kind.Schema == nil {
-		return nil, errors.New("kind cannot be empty")
-	}
-	if lister == nil {
-		return nil, errors.New("lister cannot be nil")
+	return newPeriodicInformer(kind, lister, opts, WatchDetailFullObject)
+}
+
+// NewIdentityPeriodicInformer delivers identities from a complete scheduled LIST.
+func NewIdentityPeriodicInformer(kind resource.Kind, lister ResourceLister, opts PeriodicInformerOptions) (*PeriodicInformer, error) {
+	return newPeriodicInformer(kind, lister, opts, WatchDetailIdentity)
+}
+
+func newPeriodicInformer(kind resource.Kind, lister ResourceLister, opts PeriodicInformerOptions, detail WatchDetail) (*PeriodicInformer, error) {
+	if kind.Schema == nil || lister == nil {
+		return nil, errors.New("periodic informer requires a kind and lister")
 	}
 	if opts.ResyncInterval <= 0 {
-		opts.ResyncInterval = DefaultBusResyncInterval
+		opts.ResyncInterval = defaultPeriodicInterval
 	}
 	if opts.RetryInterval <= 0 {
-		opts.RetryInterval = DefaultBusRetryInterval
+		opts.RetryInterval = DefaultPeriodicRetryInterval
 	}
-	return &PeriodicInformer{
-		kind:     kind,
-		lister:   lister,
-		opts:     opts,
-		metrics:  newDeliveryKindMetrics(opts.Metrics, kind),
-		syncedCh: make(chan struct{}),
-	}, nil
+	if opts.ErrorHandler == nil {
+		opts.ErrorHandler = DefaultErrorHandler
+	}
+	return &PeriodicInformer{kind: kind, lister: lister, opts: opts, detail: detail,
+		synced: make(chan struct{}), stopped: make(chan struct{})}, nil
 }
 
-// PrometheusCollectors implements metrics.Provider, exposing the delivery collectors the informer was given.
-// They are shared with every other informer built on the same InformerDeliveryMetrics, so registering an
-// already-registered collector is expected here and must be tolerated.
-func (p *PeriodicInformer) PrometheusCollectors() []prometheus.Collector {
-	return p.opts.Metrics.PrometheusCollectors()
-}
+func (p *PeriodicInformer) WatchOptions() WatchOptions { return periodicWatchOptions(p.detail) }
+func (p *PeriodicInformer) Schema() resource.Schema    { return p.kind.Schema }
 
-// AddEventHandler adds a ResourceWatcher as an event handler. Only Add is ever called: the informer keeps no
-// snapshot to diff, so it cannot tell an update or a delete from a re-delivery. Add every watcher before Run.
 func (p *PeriodicInformer) AddEventHandler(handler ResourceWatcher) error {
-	if handler == nil {
-		return errors.New("handler cannot be nil")
-	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.started || handler == nil {
+		return errors.New("register a non-nil periodic informer handler before Run")
+	}
 	p.handlers = append(p.handlers, handler)
 	return nil
 }
 
-// WaitForSync waits for the initial list to complete, or for the context to be done.
 func (p *PeriodicInformer) WaitForSync(ctx context.Context) error {
-	select {
-	case <-p.syncedCh:
+	if p.HasSynced() {
 		return nil
+	}
+	select {
+	case <-p.synced:
+		return nil
+	case <-p.stopped:
+		return errors.New("periodic informer stopped before syncing")
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 }
 
-// HasSynced reports whether the initial list has completed.
-func (p *PeriodicInformer) HasSynced() bool { return p.synced.Load() }
-
-// HealthCheck reports an error until the initial list has completed, and once the informer has stopped.
-func (p *PeriodicInformer) HealthCheck(context.Context) error {
-	if p.stopped.Load() {
-		return errors.New("informer is stopped")
+func (p *PeriodicInformer) HasSynced() bool {
+	select {
+	case <-p.synced:
+		return true
+	default:
+		return false
 	}
-	if !p.synced.Load() {
-		return errors.New("informer has not synced")
-	}
-	return nil
 }
 
-// HealthCheckName returns the name of the informer's health check.
 func (p *PeriodicInformer) HealthCheckName() string {
 	return "periodic-informer-" + p.kind.GroupVersionKind().String()
 }
 
-// WatchOptions is what this informer gives a kind's handlers: no live channel at all, and a resync which
-// re-delivers every listed object to every instance. What a re-delivery carries is whatever the lister returned.
-//
-// Experimental: the resource change bus is a work in progress and may change or be removed without notice.
-func (p *PeriodicInformer) WatchOptions() WatchOptions {
-	return WatchOptions{Resync: &WatchResyncOptions{
-		Detail:       listedDetail(p.lister),
-		Distribution: WatchDistributionAll,
-		Interval:     p.opts.ResyncInterval,
-	}}
+func (p *PeriodicInformer) HealthCheck(context.Context) error {
+	select {
+	case <-p.stopped:
+		return errors.New("periodic informer has stopped")
+	default:
+		if !p.HasSynced() {
+			return errors.New("periodic informer has not synced")
+		}
+		return nil
+	}
 }
 
-// Schema returns the resource.Schema the informer is set up for.
-func (p *PeriodicInformer) Schema() resource.Schema { return p.kind.Schema }
-
-// Run performs the initial list, then re-lists every interval until ctx is done. It blocks.
 func (p *PeriodicInformer) Run(ctx context.Context) error {
-	p.stopped.Store(false)
-	defer p.stopped.Store(true)
-
-	// Retry the initial pass so that a transient API error at startup does not defer the first one by a whole
-	// interval.
-	for {
-		if err := p.relist(ctx); err == nil {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(p.opts.RetryInterval):
-		}
-	}
-	p.synced.Store(true)
-	close(p.syncedCh)
-
-	timer := time.NewTimer(wait.Jitter(p.opts.ResyncInterval, DefaultBusResyncJitterFactor))
-	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-timer.C:
-			timer.Reset(wait.Jitter(p.opts.ResyncInterval, DefaultBusResyncJitterFactor))
-			_ = p.relist(ctx)
-		}
-	}
-}
-
-// relist lists the kind and delivers every object as an add. Re-delivering unchanged objects each pass is the point:
-// it is what re-triggers cadence-driven work.
-func (p *PeriodicInformer) relist(ctx context.Context) error {
-	objs, _, err := p.lister.List(ctx)
-	if err != nil {
-		p.handleError(ctx, fmt.Errorf("re-list failed: %w", err))
-		return err
-	}
-
-	// Every pass is a list, so every delivery is a re-list one.
-	ctx = ContextWithDelivery(ctx, DeliveryRelist)
 	p.mu.Lock()
-	handlers := p.handlers
+	if p.started {
+		p.mu.Unlock()
+		return errors.New("periodic informer can only run once")
+	}
+	p.started = true
 	p.mu.Unlock()
-	for _, obj := range objs {
-		// No latency: a re-delivery is not dated by the version it last changed at.
-		p.metrics.observeRelistEvent(deliveryVerbAdd, 0)
-		for _, handler := range handlers {
-			if err := handler.Add(ctx, obj); err != nil {
-				p.handleError(ctx, err)
+	defer close(p.stopped)
+
+	for ctx.Err() == nil {
+		delay := p.opts.ResyncInterval
+		if err := p.sweep(ctx); err != nil {
+			if ctx.Err() != nil {
+				return nil
 			}
+			p.opts.ErrorHandler(ctx, err)
+			delay = p.opts.RetryInterval
+		} else if !p.HasSynced() {
+			close(p.synced)
+		}
+		if !waitInformerInterval(ctx, delay) {
+			break
 		}
 	}
 	return nil
 }
 
-func (p *PeriodicInformer) handleError(ctx context.Context, err error) {
-	if p.opts.ErrorHandler != nil {
-		p.opts.ErrorHandler(ctx, err)
-		return
+func (p *PeriodicInformer) sweep(ctx context.Context) error {
+	objects, _, err := p.lister.List(ctx)
+	if err != nil {
+		return fmt.Errorf("periodic LIST: %w", err)
 	}
-	logging.FromContext(ctx).Error(err.Error(), "component", "PeriodicInformer",
-		"kind", p.kind.GroupVersionKind().String(), "error", err)
+	ctx = ContextWithDelivery(ctx, DeliveryRelist)
+	if !p.HasSynced() {
+		ctx = contextWithInitialList(ctx)
+	}
+	for _, obj := range objects {
+		for _, handler := range p.handlers {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			delivered := obj
+			if len(p.handlers) > 1 {
+				delivered = obj.Copy()
+			}
+			err := withInformerEventTimeout(ctx, p.opts.EventTimeout, handler, func(eventCtx context.Context) error {
+				return handler.Add(eventCtx, delivered)
+			})
+			if err != nil {
+				p.opts.ErrorHandler(ctx, err)
+			}
+		}
+	}
+	return ctx.Err()
+}
+
+func waitInformerInterval(ctx context.Context, delay time.Duration) bool {
+	timer := time.NewTimer(wait.Jitter(delay, informerRetryJitter))
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
 }

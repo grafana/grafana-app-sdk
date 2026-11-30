@@ -5,6 +5,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 )
@@ -20,6 +21,9 @@ type UnstructuredWrapper struct {
 func NewUnstructuredWrapper(obj *unstructured.Unstructured) *UnstructuredWrapper {
 	return &UnstructuredWrapper{obj}
 }
+
+// UnwrapObject returns the native dynamic object.
+func (u *UnstructuredWrapper) UnwrapObject() runtime.Object { return u.Unstructured }
 
 func (u *UnstructuredWrapper) GetSpec() any {
 	return u.Object["spec"]
