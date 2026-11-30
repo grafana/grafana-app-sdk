@@ -106,6 +106,13 @@ var appManifestData = app.ManifestData{
 						Provisioning: &app.ManifestVersionKindProvisioning{
 							Enabled: new(true),
 						},
+						UI: &app.ManifestVersionKindUI{
+							Icon:        "apps",
+							Route:       "/a/test-app/testkind2s/{name}",
+							CreateRoute: "/a/test-app/testkind2s/new",
+							Label:       "test kind",
+							LabelPlural: "test kinds",
+						},
 					},
 					Schema: &versionSchemaTestKind2v1,
 					FixedNames: []string{

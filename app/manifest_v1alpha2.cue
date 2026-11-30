@@ -173,10 +173,26 @@ appManifestv1alpha2: appManifestKind & {
 		#ManifestVersionKindExtensions: {
 			// provisioning declares whether provisioning (Git Sync) manages this kind.
 			provisioning?: #ManifestVersionKindProvisioning
+			// ui declares how user interfaces display this kind.
+			ui?: #ManifestVersionKindUI
 		}
 		#ManifestVersionKindProvisioning: {
 			// enabled declares whether provisioning manages resources of this kind.
 			enabled?: bool | *false
+		}
+		#ManifestVersionKindUI: {
+			// icon is the name of a Grafana UI icon for the kind.
+			icon?: string
+			// route is the path of the page of one resource, such as "/a/my-app/widgets/{name}".
+			// User interfaces replace {name} with the name of the resource.
+			route?: string
+			// createRoute is the path of the page that creates a resource of the kind, such as "/a/my-app/widgets/new".
+			createRoute?: string
+			// label is the English name of the kind as it reads inside a sentence, such as "widget".
+			// Without it, user interfaces use kind in lower case.
+			label?: string
+			// labelPlural is the plural of label, such as "widgets". Without it, user interfaces use plural.
+			labelPlural?: string
 		}
 		#ResourceEmbed: {
 			// reembedVersion is a manual revision for requesting re-embedding of existing resources, shared by all API versions.

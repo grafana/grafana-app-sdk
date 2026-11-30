@@ -671,7 +671,7 @@ type ManifestVersionKind struct {
 	Search *ManifestVersionKindSearch `json:"search,omitempty" yaml:"search,omitempty"`
 	// Embed defines the embedding document independently of search fields.
 	Embed *ManifestVersionKindEmbed `json:"embed,omitempty" yaml:"embed,omitempty"`
-	// Extensions declares how other Grafana features, such as provisioning, treat this kind.
+	// Extensions declares how other Grafana features, such as provisioning and user interfaces, treat this kind.
 	Extensions *ManifestVersionKindExtensions `json:"extensions,omitempty" yaml:"extensions,omitempty"`
 }
 
@@ -721,12 +721,30 @@ type ManifestVersionKindEmbed struct {
 type ManifestVersionKindExtensions struct {
 	// Provisioning declares whether provisioning (Git Sync) manages this kind.
 	Provisioning *ManifestVersionKindProvisioning `json:"provisioning,omitempty" yaml:"provisioning,omitempty"`
+	// UI declares how user interfaces display this kind.
+	UI *ManifestVersionKindUI `json:"ui,omitempty" yaml:"ui,omitempty"`
 }
 
 // ManifestVersionKindProvisioning declares whether provisioning (Git Sync) manages a kind.
 type ManifestVersionKindProvisioning struct {
 	// Enabled declares whether provisioning manages resources of this kind. A nil value defaults to false.
 	Enabled *bool `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+}
+
+// ManifestVersionKindUI declares how user interfaces display a kind.
+type ManifestVersionKindUI struct {
+	// Icon is the name of a Grafana UI icon for the kind.
+	Icon string `json:"icon,omitempty" yaml:"icon,omitempty"`
+	// Route is the path of the page of one resource, such as "/a/my-app/widgets/{name}".
+	// User interfaces replace {name} with the name of the resource.
+	Route string `json:"route,omitempty" yaml:"route,omitempty"`
+	// CreateRoute is the path of the page that creates a resource of the kind, such as "/a/my-app/widgets/new".
+	CreateRoute string `json:"createRoute,omitempty" yaml:"createRoute,omitempty"`
+	// Label is the English name of the kind as it reads inside a sentence, such as "widget".
+	// Without it, user interfaces use Kind in lower case.
+	Label string `json:"label,omitempty" yaml:"label,omitempty"`
+	// LabelPlural is the plural of Label, such as "widgets". Without it, user interfaces use Plural.
+	LabelPlural string `json:"labelPlural,omitempty" yaml:"labelPlural,omitempty"`
 }
 
 // ManifestVersionKindEmbedField supplies text for the embedding document without exposing a search field.

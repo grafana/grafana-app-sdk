@@ -920,6 +920,32 @@
                                                                             }
                                                                         },
                                                                         "type": "object"
+                                                                    },
+                                                                    "ui": {
+                                                                        "description": "ui declares how user interfaces display this kind.",
+                                                                        "properties": {
+                                                                            "createRoute": {
+                                                                                "description": "createRoute is the path of the page that creates a resource of the kind, such as \"/a/my-app/widgets/new\".",
+                                                                                "type": "string"
+                                                                            },
+                                                                            "icon": {
+                                                                                "description": "icon is the name of a Grafana UI icon for the kind.",
+                                                                                "type": "string"
+                                                                            },
+                                                                            "label": {
+                                                                                "description": "label is the English name of the kind as it reads inside a sentence, such as \"widget\".\nWithout it, user interfaces use kind in lower case.",
+                                                                                "type": "string"
+                                                                            },
+                                                                            "labelPlural": {
+                                                                                "description": "labelPlural is the plural of label, such as \"widgets\". Without it, user interfaces use plural.",
+                                                                                "type": "string"
+                                                                            },
+                                                                            "route": {
+                                                                                "description": "route is the path of the page of one resource, such as \"/a/my-app/widgets/{name}\".\nUser interfaces replace {name} with the name of the resource.",
+                                                                                "type": "string"
+                                                                            }
+                                                                        },
+                                                                        "type": "object"
                                                                     }
                                                                 },
                                                                 "type": "object"
