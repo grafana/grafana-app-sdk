@@ -57,6 +57,9 @@ func NewWrappedObject[T WrappedObjectType](underlying T) *WrappedObject[T] {
 	}
 }
 
+// UnwrapObject returns the native Kubernetes object inside this wrapper.
+func (o *WrappedObject[T]) UnwrapObject() runtime.Object { return o.Object }
+
 func (o *WrappedObject[T]) MarshalJSON() ([]byte, error) {
 	return json.Marshal(o.Object)
 }
