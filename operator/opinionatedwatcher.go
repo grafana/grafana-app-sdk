@@ -377,10 +377,15 @@ func (o *OpinionatedWatcher) callbackObject(event, current resource.Object) reso
 	return event.Copy()
 }
 
-// Update handles deletion before generation filtering, except that a live bus notification for an object that was
-// already deleting leaves cleanup retries to a recovery LIST. Other updates with an unchanged positive generation are
-// ignored. Admitted updates recover missing finalizers through Add, and a recovery LIST can also retry initialization.
-// For stock watch deliveries, an update that only adds the watcher's finalizer is ignored.
+// Update handles deletion and missing-finalizer recovery before filtering updates.
+// Deletion runs cleanup when an owned finalizer is present and removes it on success.
+// A live bus notification for an object that was already deleting runs it only if the
+// generation changed or is unset, leaving retries to a recovery LIST.
+// Missing finalizers use Add, with catch-up through UpdateFunc if a spec change
+// arrived before the completed finalizer. A recovery LIST refreshes an unfinished
+// object before retrying initialization. Cache resyncs use Sync. Finalizer-only
+// updates from a stock watch, and other same-generation updates with a positive
+// generation, are ignored.
 //
 //nolint:funlen
 func (o *OpinionatedWatcher) Update(ctx context.Context, src resource.Object, tgt resource.Object) error {
@@ -400,7 +405,6 @@ func (o *OpinionatedWatcher) Update(ctx context.Context, src resource.Object, tg
 	delivery := DeliveryFromContext(ctx)
 	fromRelist := delivery == DeliveryRelist
 	deleting := tgt.GetDeletionTimestamp() != nil
-	pendingDeletion := deleting && deliveryNeedsCleanup(delivery, src)
 	newFinalizers := o.getFinalizers(tgt)
 	if fromRelist && !deleting && !slices.Contains(newFinalizers, o.finalizer) {
 		// Initialization may have finished while this LIST delivery was queued.
@@ -415,7 +419,7 @@ func (o *OpinionatedWatcher) Update(ctx context.Context, src resource.Object, tg
 		// Use the refreshed object to decide whether the spec changed.
 		tgt = current
 	}
-	if !pendingDeletion && tgt.GetGeneration() > 0 && src.GetGeneration() == tgt.GetGeneration() {
+	if deleting && !deliveryNeedsCleanup(delivery, src) && tgt.GetGeneration() > 0 && src.GetGeneration() == tgt.GetGeneration() {
 		return nil
 	}
 
@@ -439,6 +443,22 @@ func (o *OpinionatedWatcher) Update(ctx context.Context, src resource.Object, tg
 }
 
 func (o *OpinionatedWatcher) dispatchUpdate(ctx context.Context, span trace.Span, src, tgt resource.Object) error {
+	// A cache resync emits an update with the same resource version. It must call
+	// Sync even though the generation is unchanged so external state is verified.
+	if src.GetResourceVersion() != "" && src.GetResourceVersion() == tgt.GetResourceVersion() {
+		err := o.syncFunc(ctx, tgt)
+		if err != nil {
+			span.SetStatus(codes.Error, fmt.Sprintf("watcher sync error: %s", err.Error()))
+			return err
+		}
+		return nil
+	}
+
+	// Only fire off Update if the generation has changed (so skip subresource updates).
+	if tgt.GetGeneration() > 0 && src.GetGeneration() == tgt.GetGeneration() {
+		return nil
+	}
+
 	err := o.updateFunc(ctx, src, tgt)
 	if err != nil {
 		span.SetStatus(codes.Error, fmt.Sprintf("watcher update error: %s", err.Error()))
