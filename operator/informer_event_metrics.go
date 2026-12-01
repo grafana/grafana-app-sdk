@@ -29,6 +29,7 @@ type InformerEventMetrics struct {
 	ready         *prometheus.GaugeVec
 	lists         *prometheus.CounterVec
 	pages         *prometheus.CounterVec
+	projections   *prometheus.CounterVec
 	latency       *prometheus.HistogramVec
 	decodeVersion func(string) time.Time
 }
@@ -48,9 +49,10 @@ func NewInformerEventMetrics(cfg InformerEventMetricsConfig) *InformerEventMetri
 			Help: "Open subscription handles that completed readiness."}, kind),
 		lists:         counter("informer_list_attempts_total", "Complete LIST attempts by outcome.", "outcome"),
 		pages:         counter("informer_list_page_requests_total", "Individual page requests from listers that expose paging."),
+		projections:   counter("informer_list_identity_snapshots_total", "Successful identity snapshots by LIST projection.", "projection"),
 		decodeVersion: cfg.ResourceVersionTime,
 	}
-	m.collectors = []prometheus.Collector{m.deliveries, m.drops, m.reconnects, m.ready, m.lists, m.pages}
+	m.collectors = []prometheus.Collector{m.deliveries, m.drops, m.reconnects, m.ready, m.lists, m.pages, m.projections}
 	if m.decodeVersion != nil {
 		m.latency = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Namespace: cfg.Namespace, Name: "informer_event_delivery_latency_seconds",
@@ -160,5 +162,11 @@ func withListMetrics(ctx context.Context, m *InformerEventMetrics, kind resource
 func RecordInformerListPage(ctx context.Context) {
 	if r, ok := ctx.Value(listMetricsContextKey{}).(informerEventRecorder); ok {
 		r.metrics.pages.WithLabelValues(r.labels...).Inc()
+	}
+}
+
+func recordIdentityListProjection(ctx context.Context, projection string) {
+	if r, ok := ctx.Value(listMetricsContextKey{}).(informerEventRecorder); ok {
+		r.metrics.projections.WithLabelValues(append(r.labels, projection)...).Inc()
 	}
 }

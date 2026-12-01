@@ -337,3 +337,5 @@ the bus and periodic informers that share a registry. Supply a resource
 version timestamp decoder to measure delivery latency when supported by the
 backend. Listers that expose individual page requests can record them with
 `operator.RecordInformerListPage`.
+The identity snapshot counter distinguishes LIST-keys results from identities
+projected from a full LIST.

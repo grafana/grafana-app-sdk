@@ -89,6 +89,10 @@ type identityLister struct {
 func (l identityLister) List(ctx context.Context) ([]resource.Object, string, error) {
 	if l.keys != nil {
 		items, rv, err := l.listKeys(ctx)
+		if err == nil {
+			recordIdentityListProjection(ctx, "keys")
+			return items, rv, nil
+		}
 		if !errors.Is(err, ErrProjectionUnsupported) {
 			return items, rv, err
 		}
@@ -104,6 +108,7 @@ func (l identityLister) List(ctx context.Context) ([]resource.Object, string, er
 		identity.SetCreationTimestamp(obj.GetCreationTimestamp())
 		identities = append(identities, identity)
 	}
+	recordIdentityListProjection(ctx, "full")
 	return identities, rv, nil
 }
 

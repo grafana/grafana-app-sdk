@@ -2,9 +2,11 @@ package operator
 
 import (
 	"context"
+	"iter"
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -130,4 +132,61 @@ func TestEventMetricsCountNativeListPages(t *testing.T) {
 	_, _, err = lister.List(withListMetrics(t.Context(), m, listerTestKind))
 	require.NoError(t, err)
 	require.Equal(t, float64(2), testutil.ToFloat64(m.pages.WithLabelValues(metricKindLabels(listerTestKind)...)))
+}
+
+func TestEventMetricsCountIdentityProjection(t *testing.T) {
+	metrics := NewInformerEventMetrics(InformerEventMetricsConfig{})
+	ctx := withListMetrics(t.Context(), metrics, listerTestKind)
+	keys := func(err error) ResourceKeyLister {
+		return keyListFunc(func(context.Context) (string, iter.Seq2[ResourceKey, error]) {
+			return "1", func(yield func(ResourceKey, error) bool) {
+				yield(ResourceKey{Name: "item", ResourceVersion: "1"}, err)
+			}
+		})
+	}
+	for _, projection := range []struct {
+		keys   ResourceKeyLister
+		want   string
+		absent string
+	}{
+		{keys: keys(nil), want: "keys", absent: "full"},
+		{keys: keys(ErrProjectionUnsupported), want: "full", absent: "keys"},
+	} {
+		lister, err := NewIdentityLister(listerTestKind, projection.keys, staticLister(listerObj("item")))
+		require.NoError(t, err)
+		_, _, err = lister.List(ctx)
+		require.NoError(t, err)
+		require.Equal(t, float64(1), testutil.ToFloat64(metrics.projections.WithLabelValues(append(metricKindLabels(listerTestKind), projection.want)...)))
+		require.Zero(t, testutil.ToFloat64(metrics.projections.WithLabelValues(append(metricKindLabels(listerTestKind), projection.absent)...)))
+		metrics.projections.Reset()
+	}
+}
+
+func TestEventMetricsReplacementHasOneLatencySample(t *testing.T) {
+	metrics := NewInformerEventMetrics(InformerEventMetricsConfig{
+		ResourceVersionTime: func(string) time.Time { return time.Now().Add(-time.Second) },
+	})
+	subscriber := busSubscribeFunc(func(context.Context, schema.GroupVersionResource, string, func(context.Context, resourcebus.Event), ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
+		return &testBusSubscription{}, nil
+	})
+	inf, err := NewBusInformerWithRecovery(listerTestKind, subscriber, staticLister(), BusInformerOptions{Metrics: metrics}, BusRecoveryOptions{})
+	require.NoError(t, err)
+	require.NoError(t, inf.AddEventHandler(&SimpleWatcher{}))
+	old, current := listerObj("item"), listerObj("item")
+	old.SetUID("old")
+	current.SetUID("new")
+
+	ctx := ContextWithAnnouncedVersion(ContextWithDelivery(t.Context(), DeliveryLive), "2")
+	inf.deliverChange(ctx, old, current)
+
+	labels := metricKindLabels(listerTestKind)
+	require.Equal(t, float64(1), testutil.ToFloat64(metrics.deliveries.WithLabelValues(append(labels, "live", "delete")...)))
+	require.Equal(t, float64(1), testutil.ToFloat64(metrics.deliveries.WithLabelValues(append(labels, "live", "add")...)))
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(metrics.latency)
+	families, err := registry.Gather()
+	require.NoError(t, err)
+	require.Len(t, families, 1)
+	require.Len(t, families[0].GetMetric(), 1)
+	require.EqualValues(t, 1, families[0].GetMetric()[0].GetHistogram().GetSampleCount())
 }
