@@ -21,27 +21,27 @@ fi
 echo 'Making sure the build is OK...'
 make
 
-if ! which svu > /dev/null; then
-  echo 'Installing github.com/caarlos0/svu@latest...'
-  go install github.com/caarlos0/svu@latest
+if ! svu current --tag.mode all > /dev/null 2>&1; then
+  echo 'Installing github.com/caarlos0/svu/v3@latest...'
+  go install github.com/caarlos0/svu/v3@latest
 fi
 
 # Release commits are tagged on a detached HEAD, so they are not reachable from main;
-# --tag-mode all-branches makes svu see them.
-TAG=$(svu current --tag-mode all-branches)
+# --tag.mode all makes svu see them.
+TAG=$(svu current --tag.mode all)
 echo "Latest release tag is '${TAG}', calculating the next one..."
 
 RELEASE=$1
 
 case "${RELEASE}" in
 patch)
-  TAG=$(svu patch --tag-mode all-branches)
+  TAG=$(svu patch --tag.mode all)
   ;;
 minor)
-  TAG=$(svu minor --tag-mode all-branches)
+  TAG=$(svu minor --tag.mode all)
   ;;
 major)
-  TAG=$(svu major --tag-mode all-branches)
+  TAG=$(svu major --tag.mode all)
   ;;
 *)
   echo "$0 {patch | minor | major}" >&2
