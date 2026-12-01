@@ -4,50 +4,6 @@ While you can use a `resource.Client` directly to interact with the API, the `re
 
 There are three types of store provided by the `resource` package, but be aware that `SimpleStore` is currently deprecated and will not have new funtionality added to it.
 
-## List resources on demand
-
-Use an `operator.ResourceLister` to read the current resources of a kind on demand. Call `List`
-directly and process the returned objects in your own code. Each call starts a fresh LIST, follows
-the server's continuation tokens, and returns the collected objects and the list resource version.
-You can reuse the lister across calls. It collects objects locally for each call and discards
-partial results if a page fails.
-
-```go
-package example
-
-import (
-	"context"
-
-	"github.com/grafana/grafana-app-sdk/operator"
-	"github.com/grafana/grafana-app-sdk/resource"
-)
-
-func listResources(
-	ctx context.Context, client resource.Client, kind resource.Kind, namespace string,
-) ([]resource.Object, string, error) {
-	lister, err := operator.NewClientLister(client, kind, operator.ClientListerOptions{
-		ListWatchOptions: operator.ListWatchOptions{Namespace: namespace},
-		PageSize:         200,
-	})
-	if err != nil {
-		return nil, "", err
-	}
-	return lister.List(ctx)
-}
-```
-
-With a typed or dynamic client-go client, use `operator.NewPagedIdentityLister` when you only need
-the namespace, name, resource version, and creation time. Bind the kind, namespace, and selectors
-in its page function and forward the provided limit and continuation token to the client. For full
-object bodies, call the client's paginated LIST directly.
-
-If the server supports keys-only LIST, use `operator.NewIdentityLister(kind, keys, lister)` with an
-`operator.ResourceKeyLister` and the full-object lister from the example. Bind both listers to the
-same query. The keys adapter reads all pages and yields each item's namespace, name, and resource
-version. If the server cannot serve the keys projection, yield `operator.ErrProjectionUnsupported`
-as the error from the `ListKeys` iterator and stop, even if you have yet to yield a key. The SDK
-then projects the results of a full LIST and preserves creation times. Other errors fail the call.
-
 ## TypedStore
 
 `resource.TypedStore` allows you to work with a provided kind, using the type directly instead of interfacing with `resource.Object`. It provides the following methods:
@@ -137,3 +93,17 @@ We can see how this can make working with many kinds at once a simpler process, 
 > It may be removed in a future version of the `grafana-app-sdk`.
 
 `resource.SimpleStore` is used for interacting with objects when you only care about working with the `Spec` of the resource. To this end, the ability to manipulate metadata is more limited, but methods accept just the `Spec` type, rather than the whole object. `SimpleStore` provides fewer methods than `TypedStore`, missing the `Upsert` and `ForceDelete` methods. The `TypedStore` example is possible to do in `SimpleStore`, but becomes more convoluted because it is performing metadata manipulation. Instead, prefer using `TypedStore` anywhere you may want to use `SimpleStore`. If there is a use-case where `SimpleStore` fits your needs more than `TypedStore`, please [open an issue](https://github.com/grafana/grafana-app-sdk/issues) or [start a discussion](https://github.com/grafana/grafana-app-sdk/discussions) on the topic to let us know and asses the future path for `SimpleStore`.
+
+## List resources on demand
+
+`operator.NewClientLister` wraps an existing `resource.Client` for one-off reads.
+Each `List(ctx)` call fetches every page for the query and returns the objects and
+list resource version. A failed page discards the partial results.
+
+With client-go, use its paginated LIST for full objects or `operator.NewPagedIdentityLister`
+for namespace, name, resource version, and creation time.
+
+For keys-only LIST, `operator.NewIdentityLister` takes a keys adapter and a full-object
+fallback for the same query. If the projection is unsupported, the adapter must yield
+`operator.ErrProjectionUnsupported` from its `ListKeys` iterator and stop. The SDK
+then projects the full LIST results to identities, preserving their creation times.
