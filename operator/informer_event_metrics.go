@@ -75,8 +75,10 @@ func metricKindLabels(kind resource.Kind) []string {
 }
 
 type informerEventRecorder struct {
-	metrics *InformerEventMetrics
-	labels  []string
+	metrics          *InformerEventMetrics
+	labels           []string
+	queueFullCounter prometheus.Counter
+	reconnectCounter prometheus.Counter
 }
 
 func eventRecorder(m *InformerEventMetrics, kind resource.Kind) informerEventRecorder {
@@ -84,6 +86,16 @@ func eventRecorder(m *InformerEventMetrics, kind resource.Kind) informerEventRec
 		return informerEventRecorder{}
 	}
 	return informerEventRecorder{metrics: m, labels: metricKindLabels(kind)}
+}
+
+func busEventRecorder(m *InformerEventMetrics, kind resource.Kind) informerEventRecorder {
+	record := eventRecorder(m, kind)
+	if m != nil {
+		// Subscriber callbacks can increment these without locking metric vectors.
+		record.queueFullCounter = m.drops.WithLabelValues(append(record.labels, "queue_full")...)
+		record.reconnectCounter = m.reconnects.WithLabelValues(record.labels...)
+	}
+	return record
 }
 
 func (r informerEventRecorder) delivery(source Delivery, action, version string) {
@@ -105,9 +117,15 @@ func (r informerEventRecorder) drop(reason string) {
 	}
 }
 
+func (r informerEventRecorder) queueFull() {
+	if r.queueFullCounter != nil {
+		r.queueFullCounter.Inc()
+	}
+}
+
 func (r informerEventRecorder) reconnect() {
-	if r.metrics != nil {
-		r.metrics.reconnects.WithLabelValues(r.labels...).Inc()
+	if r.reconnectCounter != nil {
+		r.reconnectCounter.Inc()
 	}
 }
 

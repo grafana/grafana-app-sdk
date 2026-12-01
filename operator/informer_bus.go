@@ -107,7 +107,7 @@ func newBusInformer(kind resource.Kind, subscriber resourcebus.Subscriber, opts 
 	if report == nil {
 		report = DefaultErrorHandler
 	}
-	record := eventRecorder(opts.Metrics, kind)
+	record := busEventRecorder(opts.Metrics, kind)
 	record.ready(0)
 	return &busInformer{record: record, kind: kind, subscriber: subscriber, group: opts.Group, namespace: opts.Namespace,
 		timeout: opts.EventTimeout, reportError: report, events: make(chan resourcebus.Event, busQueueSize),
@@ -315,7 +315,7 @@ func (b *busInformer) enqueue(ctx context.Context, event resourcebus.Event, onOv
 	select {
 	case b.events <- event:
 	default:
-		b.record.drop("queue_full")
+		b.record.queueFull()
 		if onOverflow != nil {
 			onOverflow()
 		}
