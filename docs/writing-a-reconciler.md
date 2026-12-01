@@ -315,3 +315,17 @@ carries the last known object when one is available.
 
 If multiple replicas share a subscription group, each instance can miss a live
 event. Recovery catches up each replica's local snapshot.
+
+### Using client-go event handlers
+
+`operator.NewDeltaSource` adapts a bus or periodic informer to the
+`cache.ResourceEventHandler` callbacks used by client-go controllers. Register
+handlers before starting the source. The registration reports sync after the
+initial LIST callbacks complete. A deletion inferred from a re-list is passed
+as a client-go tombstone.
+
+`operator.NewPagedIdentityLister` reads a typed or dynamic client-go LIST a page
+at a time. It keeps each object's identity, resource version, and creation time
+for handlers that only need those fields. For example, a periodic cleanup can
+use the creation time to decide when to delete an object. When the kind wraps a
+native type, the callback adapter hands that native type to the handler.
