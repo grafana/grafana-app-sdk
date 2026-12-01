@@ -189,7 +189,7 @@ appManifestv1alpha2: appManifestKind & {
 			// createRoute is the path of the page that creates a resource of the kind, such as "/a/my-app/widgets/new".
 			createRoute?: string
 			// label is the English name of the kind as it reads inside a sentence, such as "widget".
-			// Without it, user interfaces use kind in lower case.
+			// Without it, user interfaces use kind.
 			label?: string
 			// labelPlural is the plural of label, such as "widgets". Without it, user interfaces use plural.
 			labelPlural?: string

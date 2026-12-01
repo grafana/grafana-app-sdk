@@ -458,7 +458,7 @@ type AppManifestManifestVersionKindUI struct {
 	// createRoute is the path of the page that creates a resource of the kind, such as "/a/my-app/widgets/new".
 	CreateRoute *string `json:"createRoute,omitempty"`
 	// label is the English name of the kind as it reads inside a sentence, such as "widget".
-	// Without it, user interfaces use kind in lower case.
+	// Without it, user interfaces use kind.
 	Label *string `json:"label,omitempty"`
 	// labelPlural is the plural of label, such as "widgets". Without it, user interfaces use plural.
 	LabelPlural *string `json:"labelPlural,omitempty"`

@@ -933,7 +933,7 @@
                                                                                 "type": "string"
                                                                             },
                                                                             "label": {
-                                                                                "description": "label is the English name of the kind as it reads inside a sentence, such as \"widget\".\nWithout it, user interfaces use kind in lower case.",
+                                                                                "description": "label is the English name of the kind as it reads inside a sentence, such as \"widget\".\nWithout it, user interfaces use kind.",
                                                                                 "type": "string"
                                                                             },
                                                                             "labelPlural": {
