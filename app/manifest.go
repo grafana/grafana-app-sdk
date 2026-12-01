@@ -1511,15 +1511,30 @@ func oapi3SchemaToKubeSchema(sch *openapi3.SchemaRef, ref common.ReferenceCallba
 		}
 		dependencies = updateDependencies(dependencies, deps)
 	}
-	// Handle special case of `x-kubernetes-preserve-unknown-fields: true` to make AdditionalProperties an empty object
-	if sch.Value.Extensions != nil {
-		if val, ok := sch.Value.Extensions["x-kubernetes-preserve-unknown-fields"]; ok {
-			if conv, ok := val.(bool); ok && conv {
-				resSchema.AdditionalProperties = &spec.SchemaOrBool{
-					Allows: true,
-				}
-			}
+	// Open objects are published the way AsCRDMap publishes them: with `x-kubernetes-preserve-unknown-fields: true`
+	// and no additionalProperties. Pruning treats `additionalProperties: true` differently (it has no schema to check
+	// a value against), so the same kind would otherwise prune and publish differently here than served as a CRD.
+	// An additionalProperties schema that is an empty object, or untyped, is open as well.
+	preserve := false
+	if ap := resSchema.AdditionalProperties; ap != nil {
+		if ap.Schema == nil {
+			preserve = ap.Allows
+		} else {
+			sub := ap.Schema
+			preserve = (len(sub.Type) == 0 || (len(sub.Type) == 1 && sub.Type[0] == "object")) &&
+				len(sub.Properties) == 0 && sub.Ref.String() == "" && sub.AdditionalProperties == nil &&
+				sub.Items == nil && len(sub.AllOf) == 0 && len(sub.AnyOf) == 0 && len(sub.OneOf) == 0 && sub.Not == nil
 		}
+	}
+	// Handle special case of `x-kubernetes-preserve-unknown-fields: true` on the input.
+	if val, ok := sch.Value.Extensions[extKubernetesPreserveUnknownFields]; ok {
+		if conv, ok := val.(bool); ok && conv {
+			preserve = true
+		}
+	}
+	if preserve {
+		resSchema.AdditionalProperties = nil
+		resSchema.AddExtension(extKubernetesPreserveUnknownFields, true)
 	}
 
 	// AllOf, AnyOf, OneOf, Not
