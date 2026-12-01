@@ -3,6 +3,7 @@ package operator
 import (
 	"context"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -152,7 +153,7 @@ type listMetricsContextKey struct{}
 
 type listMetrics struct {
 	informerEventRecorder
-	suppressProjection bool
+	projectionRecorded *atomic.Bool
 }
 
 func withListMetrics(ctx context.Context, m *InformerEventMetrics, kind resource.Kind) context.Context {
@@ -162,12 +163,14 @@ func withListMetrics(ctx context.Context, m *InformerEventMetrics, kind resource
 	return context.WithValue(ctx, listMetricsContextKey{}, listMetrics{informerEventRecorder: eventRecorder(m, kind)})
 }
 
-func withoutIdentityListProjectionMetric(ctx context.Context) context.Context {
+// withIdentityListProjectionMetric lets composed listers report the actual
+// projection once. The outer lister supplies the label if its fallback did not.
+func withIdentityListProjectionMetric(ctx context.Context) context.Context {
 	r, ok := ctx.Value(listMetricsContextKey{}).(listMetrics)
-	if !ok || r.suppressProjection {
+	if !ok || r.projectionRecorded != nil {
 		return ctx
 	}
-	r.suppressProjection = true
+	r.projectionRecorded = new(atomic.Bool)
 	return context.WithValue(ctx, listMetricsContextKey{}, r)
 }
 
@@ -180,7 +183,9 @@ func RecordInformerListPage(ctx context.Context) {
 }
 
 func recordIdentityListProjection(ctx context.Context, projection string) {
-	if r, ok := ctx.Value(listMetricsContextKey{}).(listMetrics); ok && !r.suppressProjection {
-		r.metrics.projections.WithLabelValues(append(r.labels, projection)...).Inc()
+	r, ok := ctx.Value(listMetricsContextKey{}).(listMetrics)
+	if !ok || r.projectionRecorded != nil && !r.projectionRecorded.CompareAndSwap(false, true) {
+		return
 	}
+	r.metrics.projections.WithLabelValues(append(r.labels, projection)...).Inc()
 }

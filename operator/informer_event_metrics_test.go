@@ -176,11 +176,15 @@ func TestEventMetricsCountIdentityProjection(t *testing.T) {
 	} {
 		lister, err := NewIdentityLister(listerTestKind, projection.keys, staticLister(listerObj("item")))
 		require.NoError(t, err)
-		_, _, err = lister.List(ctx)
+		wrapped, err := NewIdentityLister(listerTestKind, nil, lister)
 		require.NoError(t, err)
-		require.Equal(t, float64(1), testutil.ToFloat64(metrics.projections.WithLabelValues(append(metricKindLabels(listerTestKind), projection.want)...)))
-		require.Zero(t, testutil.ToFloat64(metrics.projections.WithLabelValues(append(metricKindLabels(listerTestKind), projection.absent)...)))
-		metrics.projections.Reset()
+		for _, candidate := range []ResourceLister{lister, wrapped} {
+			_, _, err := candidate.List(ctx)
+			require.NoError(t, err)
+			require.Equal(t, float64(1), testutil.ToFloat64(metrics.projections.WithLabelValues(append(metricKindLabels(listerTestKind), projection.want)...)))
+			require.Zero(t, testutil.ToFloat64(metrics.projections.WithLabelValues(append(metricKindLabels(listerTestKind), projection.absent)...)))
+			metrics.projections.Reset()
+		}
 	}
 }
 

@@ -87,6 +87,7 @@ type identityLister struct {
 }
 
 func (l identityLister) List(ctx context.Context) ([]resource.Object, string, error) {
+	ctx = withIdentityListProjectionMetric(ctx)
 	if l.keys != nil {
 		items, rv, err := l.listKeys(ctx)
 		if err == nil {
@@ -98,7 +99,7 @@ func (l identityLister) List(ctx context.Context) ([]resource.Object, string, er
 		}
 	}
 
-	items, rv, err := l.fallback.List(withoutIdentityListProjectionMetric(ctx))
+	items, rv, err := l.fallback.List(ctx)
 	if err != nil {
 		return nil, "", err
 	}
