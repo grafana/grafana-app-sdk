@@ -346,6 +346,7 @@ func TestPeriodicInformerControllerRetriesWithFreshTimeout(t *testing.T) {
 }
 
 func TestPeriodicListThroughRESTClient(t *testing.T) {
+	var sweep atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodGet, r.Method)
 		assert.Equal(t, "/apis/example.grafana.app/v1/namespaces/default/widgets", r.URL.Path)
@@ -356,22 +357,27 @@ func TestPeriodicListThroughRESTClient(t *testing.T) {
 		if token := query.Get("continue"); token != "" {
 			assert.Equal(t, "page-2", token)
 			name, next = "second", ""
+		} else {
+			sweep.Add(1)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprintf(w, `{"apiVersion":"example.grafana.app/v1","kind":"WidgetList",
 			"metadata":{"resourceVersion":"20","continue":%q},
 			"items":[{"apiVersion":"example.grafana.app/v1","kind":"Widget",
-				"metadata":{"namespace":"default","name":%q},"spec":{"body":"from LIST"}}]}`, next, name)
+				"metadata":{"namespace":"default","name":%q},"spec":{"body":"from LIST"}}]}`, next, fmt.Sprintf("%s-%d", name, sweep.Load()))
 	}))
 	t.Cleanup(server.Close)
 	t.Cleanup(server.Client().CloseIdleConnections)
 
 	kind := listerTestKind
 	kind.Codecs = map[resource.KindEncoding]resource.Codec{resource.KindEncodingJSON: resource.NewJSONCodec()}
+	keys := NewPeriodicKeysList(func(resource.Kind, ClientListerOptions) (ResourceKeyLister, error) {
+		return nil, errors.New("full-object needs selected the keys-only lister")
+	}, PeriodicListOptions{})
 	informer, err := BuildInformer(InformerRequest{
 		Kind:     kind,
 		Clients:  k8s.NewClientRegistry(rest.Config{Host: server.URL, Transport: server.Client().Transport}, k8s.DefaultClientConfig()),
-		Supplier: NewSelectingInformerSupplier(nil, NewPeriodicList(PeriodicListOptions{})),
+		Supplier: NewSelectingInformerSupplier(nil, keys, NewPeriodicList(PeriodicListOptions{})),
 		Options: InformerOptions{
 			ListWatchOptions: ListWatchOptions{Namespace: listerTestNamespace, LabelFilters: []string{"app=test"}},
 			WatchNeeds: WatchOptions{Resync: &WatchResyncOptions{
@@ -402,7 +408,7 @@ func TestPeriodicListThroughRESTClient(t *testing.T) {
 		cancel()
 		assert.NoError(t, <-done)
 	}()
-	for _, name := range []string{"first", "second", "first", "second"} {
+	for _, name := range []string{"first-1", "second-1", "first-2", "second-2"} {
 		select {
 		case got := <-delivered:
 			require.Equal(t, name, got)
