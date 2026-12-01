@@ -35,7 +35,7 @@ type pagedIdentityLister struct {
 }
 
 func (l pagedIdentityLister) List(ctx context.Context) ([]resource.Object, string, error) {
-	return collectListPages(ctx, func(ctx context.Context, token string) (listPage, error) {
+	objects, version, err := collectListPages(ctx, func(ctx context.Context, token string) (listPage, error) {
 		page, err := l.read(ctx, metav1.ListOptions{Limit: l.pageSize, Continue: token})
 		if err != nil {
 			return listPage{}, err
@@ -61,4 +61,8 @@ func (l pagedIdentityLister) List(ctx context.Context) ([]resource.Object, strin
 		}
 		return listPage{objects: objects, version: accessor.GetResourceVersion(), next: accessor.GetContinue()}, nil
 	})
+	if err == nil {
+		recordIdentityListProjection(ctx, "full")
+	}
+	return objects, version, err
 }

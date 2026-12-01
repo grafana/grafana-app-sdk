@@ -56,7 +56,7 @@ func NewInformerEventMetrics(cfg InformerEventMetricsConfig) *InformerEventMetri
 	if m.decodeVersion != nil {
 		m.latency = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Namespace: cfg.Namespace, Name: "informer_event_delivery_latency_seconds",
-			Help:    "Time from a published resource version to delivery. LIST samples are for objects first seen after startup.",
+			Help:    "Time from a published resource version to a live delivery or to an object first seen in a bus recovery LIST after startup.",
 			Buckets: metrics.LatencyBuckets,
 		}, append(slices.Clone(kind), "source"))
 		m.collectors = append(m.collectors, m.latency)

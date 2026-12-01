@@ -132,6 +132,7 @@ func TestEventMetricsCountNativeListPages(t *testing.T) {
 	_, _, err = lister.List(withListMetrics(t.Context(), m, listerTestKind))
 	require.NoError(t, err)
 	require.Equal(t, float64(2), testutil.ToFloat64(m.pages.WithLabelValues(metricKindLabels(listerTestKind)...)))
+	require.Equal(t, float64(1), testutil.ToFloat64(m.projections.WithLabelValues(append(metricKindLabels(listerTestKind), "full")...)))
 }
 
 func TestEventMetricsCountIdentityProjection(t *testing.T) {
