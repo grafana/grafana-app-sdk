@@ -36,16 +36,17 @@ func listResources(
 }
 ```
 
-With a typed or dynamic client-go client, use `operator.NewPagedIdentityLister`. Bind the kind,
-namespace, and selectors in its page function and forward the provided limit and continuation
-token to the client. The lister projects each item to its namespace, name, resource version, and
-creation time.
+With a typed or dynamic client-go client, use `operator.NewPagedIdentityLister` when you only need
+the namespace, name, resource version, and creation time. Bind the kind, namespace, and selectors
+in its page function and forward the provided limit and continuation token to the client. For full
+object bodies, call the client's paginated LIST directly.
 
 If the server supports keys-only LIST, use `operator.NewIdentityLister(kind, keys, lister)` with an
 `operator.ResourceKeyLister` and the full-object lister from the example. Bind both listers to the
 same query. The keys adapter reads all pages and yields each item's namespace, name, and resource
-version. If it returns `operator.ErrProjectionUnsupported`, the SDK projects the results of a full
-LIST instead and preserves creation times. Other errors fail the call.
+version. If the server cannot serve the keys projection, yield `operator.ErrProjectionUnsupported`
+as the error from the `ListKeys` iterator and stop, even if you have yet to yield a key. The SDK
+then projects the results of a full LIST and preserves creation times. Other errors fail the call.
 
 ## TypedStore
 
