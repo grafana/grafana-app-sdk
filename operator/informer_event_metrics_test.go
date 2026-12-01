@@ -120,8 +120,7 @@ func TestEventMetricsCountActualPages(t *testing.T) {
 }
 
 func TestEventMetricsCountNativeListPages(t *testing.T) {
-	m := NewInformerEventMetrics(InformerEventMetricsConfig{})
-	lister, err := NewPagedIdentityLister(listerTestKind, func(_ context.Context, opts metav1.ListOptions) (runtime.Object, error) {
+	native, err := NewPagedIdentityLister(listerTestKind, func(_ context.Context, opts metav1.ListOptions) (runtime.Object, error) {
 		page := &resource.UntypedList{}
 		if opts.Continue == "" {
 			page.SetContinue("next")
@@ -129,10 +128,32 @@ func TestEventMetricsCountNativeListPages(t *testing.T) {
 		return page, nil
 	}, 0)
 	require.NoError(t, err)
-	_, _, err = lister.List(withListMetrics(t.Context(), m, listerTestKind))
+	fallback, err := NewIdentityLister(listerTestKind, nil, native)
 	require.NoError(t, err)
-	require.Equal(t, float64(2), testutil.ToFloat64(m.pages.WithLabelValues(metricKindLabels(listerTestKind)...)))
-	require.Equal(t, float64(1), testutil.ToFloat64(m.projections.WithLabelValues(append(metricKindLabels(listerTestKind), "full")...)))
+	for _, lister := range []ResourceLister{native, fallback} {
+		m := NewInformerEventMetrics(InformerEventMetricsConfig{})
+		_, _, err := lister.List(withListMetrics(t.Context(), m, listerTestKind))
+		require.NoError(t, err)
+		labels := metricKindLabels(listerTestKind)
+		require.Equal(t, float64(2), testutil.ToFloat64(m.pages.WithLabelValues(labels...)))
+		require.Equal(t, float64(1), testutil.ToFloat64(m.projections.WithLabelValues(append(labels, "full")...)))
+	}
+}
+
+func TestEventMetricsDistinguishPeriodicSweeps(t *testing.T) {
+	m := NewInformerEventMetrics(InformerEventMetricsConfig{})
+	informer, err := NewPeriodicInformer(listerTestKind, staticLister(listerObj("item")), PeriodicInformerOptions{Metrics: m})
+	require.NoError(t, err)
+	require.NoError(t, informer.AddEventHandler(&SimpleWatcher{
+		AddFunc: func(ctx context.Context, _ resource.Object) error {
+			require.Equal(t, DeliveryRelist, DeliveryFromContext(ctx))
+			return nil
+		},
+	}))
+	require.NoError(t, informer.sweep(t.Context()))
+	labels := metricKindLabels(listerTestKind)
+	require.Equal(t, float64(1), testutil.ToFloat64(m.deliveries.WithLabelValues(append(labels, "periodic", "add")...)))
+	require.Zero(t, testutil.ToFloat64(m.deliveries.WithLabelValues(append(labels, "relist", "add")...)))
 }
 
 func TestEventMetricsCountIdentityProjection(t *testing.T) {

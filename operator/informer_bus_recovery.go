@@ -533,7 +533,7 @@ func (b *BusInformerWithRecovery) dispatchChange(d busDelivery) {
 		return
 	}
 	action, version := d.observation()
-	b.record.delivery(DeliveryFromContext(d.ctx), action, version)
+	b.record.delivery(string(DeliveryFromContext(d.ctx)), action, version)
 	for _, handler := range b.handlers {
 		if d.ctx.Err() != nil {
 			return

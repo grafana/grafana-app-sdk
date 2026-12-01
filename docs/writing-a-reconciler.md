@@ -336,8 +336,8 @@ Create one `operator.InformerEventMetrics` per application and pass it to
 the bus and periodic informers that share a registry. Supply a resource
 version timestamp decoder to measure latency for live events and objects
 first seen during bus recovery after startup. Periodic sweeps count every
-delivery and keep no history between sweeps. Listers that expose individual
-page requests can record them with
+delivery with source `periodic` and keep no history between sweeps.
+Listers that expose individual page requests can record them with
 `operator.RecordInformerListPage`.
 The identity snapshot counter distinguishes LIST-keys results from identities
 projected from a full LIST.

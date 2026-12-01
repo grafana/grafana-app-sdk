@@ -209,7 +209,7 @@ func (p *PeriodicInformer) sweep(ctx context.Context) error {
 			break
 		}
 		if len(p.handlers) > 0 {
-			p.record.delivery(DeliveryRelist, "add", "")
+			p.record.delivery("periodic", "add", "")
 		}
 		for _, handler := range p.handlers {
 			if err := ctx.Err(); err != nil {

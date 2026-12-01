@@ -347,7 +347,7 @@ func (b *busInformer) handleNotification(ctx context.Context, event resourcebus.
 
 func (b *busInformer) recordNotification(action, version string) {
 	if len(b.handlers) > 0 {
-		b.record.delivery(DeliveryLive, action, version)
+		b.record.delivery(string(DeliveryLive), action, version)
 	}
 }
 

@@ -98,7 +98,7 @@ func (l identityLister) List(ctx context.Context) ([]resource.Object, string, er
 		}
 	}
 
-	items, rv, err := l.fallback.List(ctx)
+	items, rv, err := l.fallback.List(withoutIdentityListProjectionMetric(ctx))
 	if err != nil {
 		return nil, "", err
 	}

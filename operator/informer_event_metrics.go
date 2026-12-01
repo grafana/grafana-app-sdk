@@ -100,16 +100,16 @@ func busEventRecorder(m *InformerEventMetrics, kind resource.Kind) informerEvent
 	return record
 }
 
-func (r informerEventRecorder) delivery(source Delivery, action, version string) {
+func (r informerEventRecorder) delivery(source, action, version string) {
 	if r.metrics == nil {
 		return
 	}
-	r.metrics.deliveries.WithLabelValues(r.labels[0], r.labels[1], r.labels[2], string(source), action).Inc()
+	r.metrics.deliveries.WithLabelValues(r.labels[0], r.labels[1], r.labels[2], source, action).Inc()
 	if r.metrics.decodeVersion == nil || version == "" {
 		return
 	}
 	if at := r.metrics.decodeVersion(version); !at.IsZero() && !at.After(time.Now()) {
-		r.metrics.latency.WithLabelValues(r.labels[0], r.labels[1], r.labels[2], string(source)).Observe(time.Since(at).Seconds())
+		r.metrics.latency.WithLabelValues(r.labels[0], r.labels[1], r.labels[2], source).Observe(time.Since(at).Seconds())
 	}
 }
 
@@ -150,23 +150,37 @@ func (r informerEventRecorder) listOutcome(err error) {
 
 type listMetricsContextKey struct{}
 
+type listMetrics struct {
+	informerEventRecorder
+	suppressProjection bool
+}
+
 func withListMetrics(ctx context.Context, m *InformerEventMetrics, kind resource.Kind) context.Context {
 	if m == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, listMetricsContextKey{}, eventRecorder(m, kind))
+	return context.WithValue(ctx, listMetricsContextKey{}, listMetrics{informerEventRecorder: eventRecorder(m, kind)})
+}
+
+func withoutIdentityListProjectionMetric(ctx context.Context) context.Context {
+	r, ok := ctx.Value(listMetricsContextKey{}).(listMetrics)
+	if !ok || r.suppressProjection {
+		return ctx
+	}
+	r.suppressProjection = true
+	return context.WithValue(ctx, listMetricsContextKey{}, r)
 }
 
 // RecordInformerListPage counts one request from a paginated ResourceLister or
 // ResourceKeyLister. Call it at the page request boundary, including failures.
 func RecordInformerListPage(ctx context.Context) {
-	if r, ok := ctx.Value(listMetricsContextKey{}).(informerEventRecorder); ok {
+	if r, ok := ctx.Value(listMetricsContextKey{}).(listMetrics); ok {
 		r.metrics.pages.WithLabelValues(r.labels...).Inc()
 	}
 }
 
 func recordIdentityListProjection(ctx context.Context, projection string) {
-	if r, ok := ctx.Value(listMetricsContextKey{}).(informerEventRecorder); ok {
+	if r, ok := ctx.Value(listMetricsContextKey{}).(listMetrics); ok && !r.suppressProjection {
 		r.metrics.projections.WithLabelValues(append(r.labels, projection)...).Inc()
 	}
 }
