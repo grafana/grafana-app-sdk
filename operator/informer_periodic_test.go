@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,8 +16,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/cache"
 
+	"github.com/grafana/grafana-app-sdk/k8s"
 	"github.com/grafana/grafana-app-sdk/resource"
 )
 
@@ -341,17 +345,78 @@ func TestPeriodicInformerControllerRetriesWithFreshTimeout(t *testing.T) {
 	}
 }
 
-func TestPeriodicListSelectionAndDelivery(t *testing.T) {
-	for _, detail := range []WatchDetail{WatchDetailFullObject, WatchDetailIdentity} {
-		t.Run(string(detail), func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				testPeriodicListDelivery(t, detail)
-			})
-		})
+func TestPeriodicListThroughRESTClient(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodGet, r.Method)
+		assert.Equal(t, "/apis/example.grafana.app/v1/namespaces/default/widgets", r.URL.Path)
+		query := r.URL.Query()
+		assert.Equal(t, "app=test", query.Get("labelSelector"))
+		assert.Equal(t, "1", query.Get("limit"))
+		name, next := "first", "page-2"
+		if token := query.Get("continue"); token != "" {
+			assert.Equal(t, "page-2", token)
+			name, next = "second", ""
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"apiVersion":"example.grafana.app/v1","kind":"WidgetList",
+			"metadata":{"resourceVersion":"20","continue":%q},
+			"items":[{"apiVersion":"example.grafana.app/v1","kind":"Widget",
+				"metadata":{"namespace":"default","name":%q},"spec":{"body":"from LIST"}}]}`, next, name)
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(server.Client().CloseIdleConnections)
+
+	kind := listerTestKind
+	kind.Codecs = map[resource.KindEncoding]resource.Codec{resource.KindEncodingJSON: resource.NewJSONCodec()}
+	informer, err := BuildInformer(InformerRequest{
+		Kind:     kind,
+		Clients:  k8s.NewClientRegistry(rest.Config{Host: server.URL, Transport: server.Client().Transport}, k8s.DefaultClientConfig()),
+		Supplier: NewSelectingInformerSupplier(nil, NewPeriodicList(PeriodicListOptions{})),
+		Options: InformerOptions{
+			ListWatchOptions: ListWatchOptions{Namespace: listerTestNamespace, LabelFilters: []string{"app=test"}},
+			WatchNeeds: WatchOptions{Resync: &WatchResyncOptions{
+				Detail: WatchDetailFullObject, Interval: 20 * time.Millisecond, ListPageSize: 1,
+			}},
+			ErrorHandler: func(_ context.Context, err error) { t.Errorf("periodic LIST failed: %v", err) },
+		},
+	})
+	require.NoError(t, err)
+	delivered := make(chan string)
+	require.NoError(t, informer.AddEventHandler(&SimpleWatcher{
+		AddFunc: func(ctx context.Context, obj resource.Object) error {
+			full, ok := obj.(*resource.UntypedObject)
+			if assert.True(t, ok, "expected the kind's full object, got %T", obj) {
+				assert.Equal(t, map[string]any{"body": "from LIST"}, full.Spec)
+			}
+			select {
+			case delivered <- obj.GetName():
+			case <-ctx.Done():
+			}
+			return nil
+		},
+	}))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	done := make(chan error, 1)
+	go func() { done <- informer.Run(ctx) }()
+	defer func() {
+		cancel()
+		assert.NoError(t, <-done)
+	}()
+	for _, name := range []string{"first", "second", "first", "second"} {
+		select {
+		case got := <-delivered:
+			require.Equal(t, name, got)
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for %s", name)
+		}
 	}
 }
 
-func testPeriodicListDelivery(t *testing.T, detail WatchDetail) {
+func TestPeriodicKeysListSelectionAndDelivery(t *testing.T) {
+	synctest.Test(t, testPeriodicKeysListDelivery)
+}
+
+func testPeriodicKeysListDelivery(t *testing.T) {
 	t.Helper()
 	const (
 		interval = time.Minute
@@ -438,7 +503,7 @@ func testPeriodicListDelivery(t *testing.T, detail WatchDetail) {
 		Options: InformerOptions{
 			ListWatchOptions: query,
 			WatchNeeds: WatchOptions{Resync: &WatchResyncOptions{
-				Detail: detail, Interval: interval, ListPageSize: pageSize,
+				Detail: WatchDetailIdentity, Interval: interval, ListPageSize: pageSize,
 			}},
 			ErrorHandler: func(_ context.Context, err error) {
 				assert.ErrorIs(t, err, pageErr)
@@ -456,11 +521,7 @@ func testPeriodicListDelivery(t *testing.T, detail WatchDetail) {
 				return
 			}
 			assert.Equal(t, query.Namespace, obj.GetNamespace())
-			if detail == WatchDetailFullObject {
-				assert.Equal(t, map[string]any{"body": "from LIST"}, obj.Spec)
-			} else {
-				assert.Empty(t, obj.Spec)
-			}
+			assert.Empty(t, obj.Spec)
 			record(addition{obj.GetName(), obj.GetResourceVersion(), obj.GetCreationTimestamp(), initial})
 		},
 		UpdateFunc: func(_, _ any) { t.Error("unexpected update during periodic LIST") },
@@ -483,9 +544,6 @@ func testPeriodicListDelivery(t *testing.T, detail WatchDetail) {
 		}
 	}
 	selectedSweep := func(initial bool) []any {
-		if detail == WatchDetailFullObject {
-			return fullSweep(initial)
-		}
 		return []any{
 			"keys LIST",
 			addition{name: "key-first", version: "15", initial: initial},
@@ -498,9 +556,6 @@ func testPeriodicListDelivery(t *testing.T, detail WatchDetail) {
 	// Each delay is jittered by up to 10 percent.
 	time.Sleep(interval + interval/10)
 	require.Equal(t, selectedSweep(false), take())
-	if detail == WatchDetailFullObject {
-		return
-	}
 
 	// Across two intervals, the jitter allowance can put the clock up to 12 seconds
 	// past the failed sweep. The retry delay leaves time to inspect it separately.
