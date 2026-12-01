@@ -4,6 +4,49 @@ While you can use a `resource.Client` directly to interact with the API, the `re
 
 There are three types of store provided by the `resource` package, but be aware that `SimpleStore` is currently deprecated and will not have new funtionality added to it.
 
+## List resources on demand
+
+Use an `operator.ResourceLister` to read the current resources of a kind on demand. Call `List`
+directly and process the returned objects in your own code. Each call starts a fresh LIST, follows
+the server's continuation tokens, and returns the collected objects and the list resource version.
+You can reuse the lister across calls. It collects objects locally for each call and discards
+partial results if a page fails.
+
+```go
+package example
+
+import (
+	"context"
+
+	"github.com/grafana/grafana-app-sdk/operator"
+	"github.com/grafana/grafana-app-sdk/resource"
+)
+
+func listResources(
+	ctx context.Context, client resource.Client, kind resource.Kind, namespace string,
+) ([]resource.Object, string, error) {
+	lister, err := operator.NewClientLister(client, kind, operator.ClientListerOptions{
+		ListWatchOptions: operator.ListWatchOptions{Namespace: namespace},
+		PageSize:         200,
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	return lister.List(ctx)
+}
+```
+
+With a typed or dynamic client-go client, use `operator.NewPagedIdentityLister`. Bind the kind,
+namespace, and selectors in its page function and forward the provided limit and continuation
+token to the client. The lister projects each item to its namespace, name, resource version, and
+creation time.
+
+If the server supports keys-only LIST, use `operator.NewIdentityLister(kind, keys, lister)` with an
+`operator.ResourceKeyLister` and the full-object lister from the example. Bind both listers to the
+same query. The keys adapter reads all pages and yields each item's namespace, name, and resource
+version. If it returns `operator.ErrProjectionUnsupported`, the SDK projects the results of a full
+LIST instead and preserves creation times. Other errors fail the call.
+
 ## TypedStore
 
 `resource.TypedStore` allows you to work with a provided kind, using the type directly instead of interfacing with `resource.Object`. It provides the following methods:
