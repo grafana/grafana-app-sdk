@@ -209,6 +209,7 @@ manifest: extraPermissions: accessKinds: [{
 	actions: ["list","watch"]
 }]
 ```
+Informers run as your app's own identity, so these belong in `accessKinds` rather than `delegatedAccessKinds`, which only applies to calls made on behalf of a caller (see [Extra permissions](./app-manifest.md#extra-permissions)).
 
 ### Local Deployment
 

@@ -242,6 +242,36 @@ The `webhooks` paths are only emitted for the webhook types your kinds actually 
 
 > These path overrides configure the generated manifest only. The webhook servers the SDK runs for you (`k8s.WebhookHandler`/`k8s.WebhookServer`, and the `simple` App/Operator runners) always serve at the default `/validate`, `/mutate`, and `/convert` paths. Overriding the paths is intended for apps that serve webhooks with their own HTTP routing.
 
+## Extra permissions
+
+Your app always has access to the kinds it manages. To access kinds from other apps, request them in `extraPermissions`. There are two lists, depending on which identity your app uses for the calls:
+
+```cue
+extraPermissions: {
+	// Granted to your app's own identity, and delegated on behalf of callers.
+	// Use these for work your app does as itself, such as watching or reconciling another app's kinds.
+	accessKinds: [{
+		group: "playlist.grafana.app"
+		resource: "playlists"
+		actions: ["get", "list", "watch"]
+	}]
+	// Delegated on behalf of callers only, and never granted to your app's own identity.
+	// Use these for calls your app makes as the user while handling their request.
+	delegatedAccessKinds: [{
+		group: "dashboard.grafana.app"
+		resource: "dashboards"
+		actions: ["create", "update"]
+	}]
+}
+```
+
+- **`accessKinds`** are granted outright to your app's own identity (calls made without a caller), in every namespace its token is valid for. They are also delegated on behalf of callers.
+- **`delegatedAccessKinds`** apply only to calls made on behalf of a caller. Delegated permissions never add to what the caller may do: a call succeeds only if the caller has the permission too.
+
+Prefer `delegatedAccessKinds` for anything your app only does while serving a user's request. A permission in `accessKinds` lets your app act with no user involved, so request it only when your app needs to.
+
+> Grafana versions without support for `delegatedAccessKinds` ignore it, so calls that rely on it are refused there.
+
 ## Roles
 
 `roles` grant users access to your app's kinds, and `roleBindings` assign them to the basic `viewer`, `editor`, and `admin` groups. If you define no roles, a reader, editor, and admin role covering every kind is generated. A role kind is either a kind name, such as `Issue`, or a kind and one of its custom routes, such as `Issue/render`, which grants the access check that route is authorized against: the route's first path segment, or the `subresource` its `authz` declares. The built-in `status` and `scale` subresources are not grantable: `Issue/status` is rejected, as is a kind custom route named `status` or `scale`. `status` is written by your app's own service identity using its permission on the parent resource (for example `issues:update`).
