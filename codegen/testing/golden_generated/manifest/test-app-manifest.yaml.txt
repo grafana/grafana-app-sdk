@@ -506,6 +506,7 @@ spec:
                       - kind
                       type: object
                 description: Default OK response
+            x-grafana-long-running: true
         /reconcile:
           post:
             description: |-
@@ -1068,6 +1069,7 @@ spec:
                       - kind
                       type: object
                 description: Default OK response
+            x-grafana-long-running: true
           parameters:
           - in: path
             name: namespace

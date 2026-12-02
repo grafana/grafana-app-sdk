@@ -623,3 +623,45 @@ func TestParseUsesKindResourceNotPlural(t *testing.T) {
 		require.Nil(t, other.Kind, "the lowercased Plural is not the served resource")
 	}
 }
+
+// A host reads any value but a boolean as false, so an operation declaring
+// another one would be served without what it asked for, and is not served.
+func TestParseLongRunning(t *testing.T) {
+	op := func(value any) *spec3.Operation {
+		o := &spec3.Operation{}
+		o.AddExtension(ExtensionLongRunning, value)
+		return o
+	}
+	long, short := op(true), op(false)
+	routes, problems := Parse(testVersion(map[string]spec3.PathProps{
+		"/stream": {Get: long, Post: short},
+		"/text":   {Get: op("true")},
+		"/number": {Get: op(1), Post: &spec3.Operation{}},
+		"/tail":   {Get: &spec3.Operation{}, Head: op("yes")},
+	}), Options{})
+
+	byPath := byDeclared(routes)
+	require.Equal(t, spec3.PathProps{Get: long, Post: short}, byPath["/stream"].Operations)
+	require.Contains(t, byPath, "/number")
+	require.Nil(t, byPath["/number"].Operations.Get)
+	require.NotContains(t, byPath, "/text")
+	require.NotContains(t, byPath, "/tail")
+	require.Equal(t, map[string]string{
+		"GET /text":   `x-grafana-long-running must be a boolean, not "true"`,
+		"/text":       "no operation is served",
+		"GET /number": "x-grafana-long-running must be a boolean, not 1",
+		"HEAD /tail":  `x-grafana-long-running must be a boolean, not "yes"`,
+		"GET /tail":   "it would also answer HEAD, whose extensions are invalid",
+		"/tail":       "no operation is served",
+	}, reasons(problems))
+}
+
+func TestIsLongRunning(t *testing.T) {
+	for value, want := range map[any]bool{true: true, false: false, "true": false} {
+		op := &spec3.Operation{}
+		op.AddExtension(ExtensionLongRunning, value)
+		require.Equal(t, want, IsLongRunning(op), "%#v", value)
+	}
+	require.False(t, IsLongRunning(&spec3.Operation{}))
+	require.False(t, IsLongRunning(nil))
+}
