@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -90,6 +93,97 @@ func TestHandlerFuncUsesURLPathWithoutRouteInfo(t *testing.T) {
 	require.Empty(t, grpcClient.req.GetGroup())
 	require.Empty(t, grpcClient.req.GetVersion())
 	require.Empty(t, grpcClient.req.GetNamespace())
+	require.False(t, grpcClient.req.HasGroup())
+	require.False(t, grpcClient.req.HasVersion())
+	require.False(t, grpcClient.req.HasNamespace())
+	require.False(t, grpcClient.req.HasBody(), "an empty body is not sent")
+}
+
+// readBody sizes its buffer from the declared length, but reads what the body
+// holds, as io.ReadAll does, since a request built in process can declare a
+// length its body does not have.
+func TestReadBody(t *testing.T) {
+	body := strings.Repeat("0123456789", 100)
+	for _, tc := range []struct {
+		name          string
+		body          io.Reader
+		contentLength int64
+		want          string
+	}{
+		{"no body", http.NoBody, 0, ""},
+		{"declared length", strings.NewReader(body), int64(len(body)), body},
+		{"unknown length", strings.NewReader(body), -1, body},
+		{"longer than declared", strings.NewReader(body), 10, body},
+		{"shorter than declared", strings.NewReader(body), int64(len(body)) * 2, body},
+		{"declared beyond the preallocation", strings.NewReader(body), maxBodyPrealloc * 4, body},
+		{"read one byte at a time", iotest.OneByteReader(strings.NewReader(body)), int64(len(body)), body},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/route", nil)
+			req.Body = io.NopCloser(tc.body)
+			req.ContentLength = tc.contentLength
+			got, err := readBody(req)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, string(got))
+		})
+	}
+
+	t.Run("nil body", func(t *testing.T) {
+		got, err := readBody(&http.Request{})
+		require.NoError(t, err)
+		require.Nil(t, got)
+	})
+
+	t.Run("read error", func(t *testing.T) {
+		readErr := errors.New("read failed")
+		req := httptest.NewRequest(http.MethodPost, "/route", nil)
+		req.Body = io.NopCloser(io.MultiReader(strings.NewReader("partial"), iotest.ErrReader(readErr)))
+		req.ContentLength = 100
+		_, err := readBody(req)
+		require.ErrorIs(t, err, readErr)
+	})
+
+	t.Run("wrapped EOF is an error", func(t *testing.T) {
+		wrapped := fmt.Errorf("wrapped: %w", io.EOF)
+		req := httptest.NewRequest(http.MethodPost, "/route", nil)
+		req.Body = io.NopCloser(iotest.ErrReader(wrapped))
+		req.ContentLength = 100
+		_, err := readBody(req)
+		require.ErrorIs(t, err, wrapped)
+	})
+}
+
+// Each header the plugin returns is added as http.Header.Add would add it.
+func TestAddHeaders(t *testing.T) {
+	h := http.Header{"Vary": {"Accept"}}
+	addHeaders(h, callRouteResponse(0, map[string][]string{
+		"vary":          {"Origin"},
+		"x-plugin":      {"one"},
+		"X-Plugin":      {"two"},
+		"Cache-Control": {"no-store", "private"},
+		"X-Empty":       {},
+	}, nil).GetHeaders())
+
+	require.Equal(t, []string{"Accept", "Origin"}, h["Vary"])
+	require.ElementsMatch(t, []string{"one", "two"}, h["X-Plugin"])
+	require.Equal(t, []string{"no-store", "private"}, h["Cache-Control"])
+	require.NotContains(t, h, "X-Empty")
+
+	// The values share one allocation, so adding to one key must not change
+	// another's.
+	before := map[string][]string{}
+	for key, values := range h {
+		before[key] = slices.Clone(values)
+	}
+	for key := range h {
+		h.Add(key, "added")
+		for other, values := range before {
+			if other != key {
+				require.Equal(t, values, h[other], "adding to %s changed %s", key, other)
+			}
+		}
+		before[key] = slices.Clone(h[key])
+	}
 }
 
 func TestHandlerFuncCallError(t *testing.T) {
