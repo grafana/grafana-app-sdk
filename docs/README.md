@@ -17,6 +17,7 @@ Godocs on exported library package code (such as `resource`, `operator`, `plugin
 | [Resource Objects](./resource-objects.md)             | Describes the function and usage of the `resource.Object` interface |
 | [Resource Stores](./resource-stores.md)               | Describes the various "Store" types in the `resource` package, and why you may want to use one or another |
 | [Writing a Reconciler](./writing-a-reconciler.md)     | Reconcilers and watchers for event-based code |
+| [Informer instrumentation](./informers.md)             | Measuring what informers deliver, and how fresh the reads they wake are |
 | [Code Generation](./code-generation.md)               | How to use CUE and the CLI for code generation. |
 | [Admission Control](./admission-control.md)           | How to add validation and mutation logic to your kinds |
 
@@ -30,6 +31,8 @@ it declares its kinds in its [manifest](./app-manifest.md), and the platform exp
 To work directly with resources, you can use an instance of a `resource.Client`, or one of the [Store](./resource-stores.md)-type objects which simplifies interactions by allowing you to treat the system as a key-value store.
 
 An important component of the SDK is the use of the operator pattern. Using the `operator` package, you can set up an operator to watch for changes to one or more kinds, and take actions based on the nature of those changes. This allows behavior to be decoupled from the actual input API, which is especially useful because users can create, modify, or delete resources through many paths (your UI, `kubectl`, gitops tooling, other apps).
+
+Where those change events come from is configurable: a kind declares what its handlers need of the changes they are watched by, and the app gives it the cheapest mechanism which provides that. See [Declaring What a Reconciler Needs From a Watch](./writing-a-reconciler.md#declaring-what-a-reconciler-needs-from-a-watch-experimental), and [Informer instrumentation](./informers.md) for measuring what the chosen one delivers.
 
 Finally, the experimental `plugin` package runs an `app.App` inside a grafana app plugin's backend.
 Frontends should call the platform API directly, and use custom routes if they need non-standard endpoints.
