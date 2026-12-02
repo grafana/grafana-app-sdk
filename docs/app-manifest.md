@@ -184,6 +184,36 @@ Go consumers can use `app.OpenAPIExtensionProxy` (also exposed as `routes.Extens
 the manifest; servers must remove it from publicly served OpenAPI because it contains
 upstream URLs and settings templates.
 
+## Long-running routes
+
+The host ends a request after its request timeout, 60 seconds in Grafana, unless the request is
+long-running, which by default only a watch is. A custom route that streams its response, such as
+a log tail or a large download, or that waits on the app for longer than that, declares
+`longRunning: true` on each such method:
+
+```cue
+manifest: {
+	appName: "example-app"
+	versions: v1: routes: namespaced: "/logs/tail": GET: {
+		operationId: "tailLogs"
+		longRunning: true
+	}
+}
+```
+
+It is emitted as the OpenAPI extension `x-grafana-long-running: true` on the operation, and an
+imported or inline OpenAPI operation can declare the extension itself. Its value must be a
+boolean: manifest generation fails on any other value, and `routes.Parse` reports it and leaves
+the operation out, since a host would otherwise read it as `false`. Hosts read it with
+`routes.IsLongRunning`. A GET operation that also serves HEAD requests is long-running for both.
+
+A long-running route should still:
+
+- **Send its response headers as soon as it starts**, as a watch does. A proxy in front of the host
+  may bound how long it waits for them; Grafana's router waits 60 seconds.
+- **Expect to be ended when the app is replaced or the host shuts down.** Hosts may let a running
+  request finish on the old app or end it, so clients should be ready to reconnect.
+
 ## Operator and webhook paths
 
 If your app deploys an operator that serves admission (validation, mutation) or conversion webhooks, describe it with the `operator` block. The `url` is used by the platform to route webhook requests, and the `webhooks` paths are appended to that URL when constructing the webhook configurations:
