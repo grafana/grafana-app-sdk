@@ -36,7 +36,7 @@ notifications. This page uses these terms:
 | resync channel | deliveries of every object again, on a fixed schedule |
 | watch mechanism | a way to watch a kind, such as the API watch or a bus. It states what it provides |
 | bus | a message system, outside the Kubernetes API, that announces changes to objects |
-| identity | only the namespace, name, and `resourceVersion` of an object |
+| identity | only the namespace, name, and `resourceVersion` of an object. Identities from a LIST also keep the creation time |
 
 If you do not set `WatchNeeds`, nothing changes: the kind is watched as before. If you set `WatchNeeds` but the app
 has no cheaper mechanism configured, nothing changes either. The kind still gets the API watch.
@@ -216,13 +216,29 @@ The `operator` package has these mechanisms:
 | `NewPeriodicList` | none | full object, every instance |
 | `NewPeriodicKeysList` | none | identity, every instance |
 | `NewBusNotifications` | identity. Every instance, or shared in a named group | none |
-| `NewBusRecovery` | identity. Every instance, or shared in a named group | identity, every instance |
+| `NewBusRecovery` | identity, or full object with `BusRecoveryDefaults.Detail`. Every instance, or shared in a named group | the same detail as live, every instance |
 
 You can also write your own. Use `operator.NewInformerMechanism` to wrap an existing `operator.InformerSupplier`
 with what it provides, or implement the `operator.InformerMechanism` interface.
 
 All built-in mechanisms use `InformerOptions.EventTimeout` as the time limit for each handler call. A retry gets a
 new time limit of the same length. Your handler must stop when its context is canceled.
+
+### How a delivery arrived
+
+The periodic LIST and the bus mechanisms record in the handler's context how each delivery arrived. Read it with
+`operator.DeliveryFromContext(ctx)`:
+
+| Value | Meaning |
+| --- | --- |
+| `DeliveryLive` | the bus announced this change |
+| `DeliveryRelist` | the informer found this change in a LIST: the first LIST, a scheduled resync, or a catch-up LIST |
+| `DeliveryUnknown` | the informer does not record it. The API watch is in this group |
+
+For a live delivery, `operator.AnnouncedVersionFromContext(ctx)` returns the `resourceVersion` in the bus
+notification. It can differ from the version of the delivered object, for example when a delete carries the last
+known object. It is empty for a relist delivery. Use these values for logs and metrics, for example to measure the
+time from a notification to your reconcile.
 
 ### The API watch
 
@@ -269,7 +285,8 @@ before they act.
 
 Pass an `operator.KeyListerFactory` to read only keys from the API, which costs less than reading whole objects.
 If the factory is `nil`, or if it returns `operator.ErrProjectionUnsupported` for the kind or query, the mechanism
-does a normal LIST and keeps only the identities.
+does a normal LIST and keeps only the identities and their creation times. So an age-based cleanup can decide what to
+delete from the creation time, without reading each object.
 
 ### Bus notifications: `NewBusNotifications`
 
@@ -287,7 +304,8 @@ Note these limits:
   not connected, or its queue (1000 notifications) is full, those notifications are lost without an error.
 * It calls your handlers one notification at a time. It ignores `InformerOptions.MaxConcurrentWorkers`.
 
-Use it only for handlers that can accept these limits. Otherwise, use `NewBusRecovery`.
+Use it only for plain handlers that treat a notification as a signal to read the object again, and that can accept
+these limits. Otherwise, use `NewBusRecovery`.
 
 The `resourcebus.Group` that you pass controls the distribution:
 
@@ -298,10 +316,11 @@ The `resourcebus.Group` that you pass controls the distribution:
 
 ### Bus with recovery: `NewBusRecovery`
 
-This mechanism combines bus notifications with LIST requests, so it does not lose changes. It keeps a list of the
-identities that it knows about (not whole objects). It works like this:
+This mechanism combines bus notifications with LIST requests, so it does not lose changes. It keeps a snapshot of
+the objects that it knows about. It works like this:
 
-1. At startup, it subscribes to the bus and does a LIST. The informer is ready after this first LIST.
+1. At startup, it subscribes to the bus and does a LIST. The informer is ready after your handlers have finished with
+   every object from this first LIST.
 2. Live: it delivers each notification as an add, update, or delete event. It drops a notification that is older
    than what it already knows about the object.
 3. Scheduled resync: it does a LIST at each interval (default 5 minutes). It delivers every listed object, and a
@@ -309,6 +328,27 @@ identities that it knows about (not whole objects). It works like this:
 4. Catch-up: it does an extra LIST when the bus reconnects after a gap, when notifications were dropped because its
    queue was full (at most once every 30 seconds), and to retry after a failed LIST. A catch-up LIST delivers only
    the objects that changed.
+
+If an object was deleted and created again with the same name (the UID changed), it delivers a delete for the old
+object and then an add for the new one.
+
+#### Identities or full objects
+
+`BusRecoveryDefaults.Detail` controls what your handlers receive:
+
+* Empty or `WatchDetailIdentity` (the default): identities. The snapshot keeps only identities, and the mechanism can
+  use a `KeyListerFactory` for its LIST.
+* `WatchDetailFullObject`: full objects. For each live change, the mechanism reads the current object from the API
+  with a GET. Its LIST reads full objects, and the snapshot keeps them, so a delete carries the last known object.
+  Any other value fails when the informer is built.
+
+With full objects, note these details:
+
+* The GET uses `InformerOptions.EventTimeout`, or 30 seconds if it is not set.
+* If the GET fails, or returns a version older than the notification, the mechanism reports an error, skips that
+  notification, and asks for a catch-up LIST (at most once every 30 seconds, as for a full queue).
+* A delete for an object that the mechanism never had is not delivered, because there is no object to send.
+* Because the deliveries contain metadata, full-object recovery can serve opinionated reconcilers and watchers.
 
 Requirements and options:
 
@@ -320,9 +360,21 @@ Requirements and options:
   way as in `NewPeriodicKeysList`). The kind's settings win over these defaults.
 * By default, startup waits until the bus subscription works. Set `AllowDegradedStart` to start with only the LIST
   when the bus is not available. The mechanism keeps trying to subscribe, and does a LIST again when it connects.
+* For a cluster-wide subscription and LIST, use `resource.NamespaceAll` (an empty string) as the namespace. With a
+  namespace, objects from other namespaces in the LIST are ignored.
+* If a kind needs the state at startup or recovery after missed changes, declare a `Resync`. Then
+  `NewBusNotifications` cannot serve it. Or list `NewBusRecovery` before `NewBusNotifications`.
 
 With a named group, the instances share the live notifications, but every instance does its own LIST. So the live
-channel is shared, and the resync channel goes to every instance.
+channel is shared, and the resync channel goes to every instance. Each instance can miss live notifications that go
+to other members, and the LIST brings each instance's snapshot up to date.
+
+#### Reading the snapshot
+
+`BusInformerWithRecovery.Snapshot()` returns the identities of the objects that the informer knows about, in a new
+slice that you own. Use it for checks that can accept a small delay, such as quotas. It can be behind storage until
+the next successful LIST, so read storage when you need an exact count. The informer updates the snapshot from each
+complete LIST before it delivers the changes from that LIST, so your handlers already see the new snapshot.
 
 ### Connecting a bus
 
@@ -403,6 +455,39 @@ cfg := simple.AppConfig{
 
 Any other kind in this app keeps the default needs, so it gets the API watch.
 
+## Using client-go event handlers
+
+If you have a controller written for client-go, use `operator.NewDeltaSource(informer)` to connect it to the
+periodic LIST and bus informers. The result, an `InformerDeltaSource`, has the same `AddEventHandler` and `Run`
+methods as client-go's `cache.SharedIndexInformer`, so it accepts a `cache.ResourceEventHandler`:
+
+* Add every handler before you call `Run` (or `RunWithContext`, which returns the error that stopped the informer).
+* `HasSynced` and the handler registration report sync only after the handlers have finished with the first LIST.
+  The registration cannot remove a handler.
+* `OnAdd` gets `isInInitialList` set to `true` for objects from the first LIST.
+* A delete that a LIST found arrives as a `cache.DeletedFinalStateUnknown` tombstone, because its object can be out
+  of date. A delete from the bus arrives as the object itself.
+* If the kind wraps a native client-go type, handlers receive that native type.
+* It does not accept a `ConcurrentInformer`, or an informer that wraps one, because that informer reports sync before
+  its handlers finish. `AddEventHandler` and `RunWithContext` return an error.
+
+## Building your own informer
+
+The mechanisms above are built from smaller parts that you can also use directly:
+
+| Part | Use it to |
+| --- | --- |
+| `NewPeriodicInformer(kind, lister, opts)` | build a periodic LIST informer with your own `ResourceLister` that returns full objects |
+| `NewIdentityPeriodicInformer(kind, lister, opts)` | the same, with a lister that returns identities |
+| `NewBusInformerWithRecovery(kind, subscriber, lister, busOpts, recoveryOpts)` | build a bus informer with recovery and your own lister. It delivers identities. Use `NewBusRecovery` for full objects |
+| `NewClientLister(client, kind, opts)` | list full objects with an SDK client, page by page |
+| `NewIdentityLister(kind, keys, fallback)` | list identities with a `ResourceKeyLister`, or with a full LIST when keys are not available |
+| `NewPagedIdentityLister(kind, read, pageSize)` | list identities and creation times with a typed or dynamic client-go client. `read` reads one page. A page size of 0 or less uses `DefaultListerPageSize` (500) |
+| `resource.Kind.NewIdentityObject(id, resourceVersion)` | create an identity-only object of the kind |
+| `ContextWithDelivery`, `ContextWithAnnouncedVersion` | record how a delivery arrived, so handlers can read it as for the built-in informers |
+
+Every `ResourceLister` must return a complete snapshot or an error. If one page fails, the whole LIST must fail.
+
 ## What the app rejects
 
 The app checks each kind when it is created (in `simple.NewApp`, or in `WatchKind` and `ReconcileKind` for
@@ -432,16 +517,30 @@ are metadata. So:
 * The app also rejects a mechanism that sends identity-only deliveries on **any** channel to an opinionated handler,
   even on a channel that the kind did not ask for.
 
-To use identity-only deliveries, such as from the bus mechanisms or `NewPeriodicKeysList`, use a plain handler: set
-`UsePlain: true` for a managed kind, or leave `UseOpinionated` as `false` for an unmanaged kind. Then handle deletion
-in your own reconcile code. Because `simple.Operator` always uses opinionated handlers, it cannot use identity-only
-deliveries.
+To use identity-only deliveries, such as from `NewBusNotifications`, `NewPeriodicKeysList`, or `NewBusRecovery` with
+identities, use a plain handler: set `UsePlain: true` for a managed kind, or leave `UseOpinionated` as `false` for an
+unmanaged kind. Then handle deletion in your own reconcile code. Because `simple.Operator` always uses opinionated
+handlers, it cannot use identity-only deliveries. It can use `NewBusRecovery` with full objects.
 
-An opinionated **watcher** cannot declare a `Resync`. It skips every update in which the generation did not change,
-and a resync delivery is such an update. So it would never act on a resync, and the app rejects the declaration.
+An opinionated **watcher** cannot declare a `Resync`. It skips updates in which the generation did not change, and
+most resync deliveries are such updates. So it would not act on them, and the app rejects the declaration.
 This applies to a `Watcher` in `simple.App` that does not set `UsePlain` (or sets `UseOpinionated` for an unmanaged
 kind), and to `simple.Operator.WatchKind`. If you need a resync, use a `Reconciler` instead (the opinionated
 reconciler passes resyncs to your code), or use a plain `Watcher`.
+
+An opinionated watcher can still receive bus and LIST deliveries, for example from `NewBusRecovery` with full
+objects, which also has a resync channel. For those deliveries, it does more than for the API watch:
+
+* When a LIST delivers an object that does not have the watcher's finalizer yet, the watcher reads the object again
+  from the API. If setup is still not finished, it calls add. If the object no longer exists, or was replaced, it
+  does nothing.
+* When a LIST delivers an object that is being deleted, or when the bus announces that a deletion started, the
+  watcher runs its deletion cleanup, even if the generation did not change. So a LIST can retry a cleanup that
+  failed.
+
+`simple.App` and `simple.Operator` give the opinionated watcher a client that can read the object. If you build an
+`OpinionatedWatcher` yourself, its `PatchClient` should also have a `Get` method that returns a new object. Otherwise
+the watcher uses `GetInto`, which must fill in the whole object.
 
 ### Two entries for the same kind
 
