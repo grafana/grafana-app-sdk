@@ -922,7 +922,6 @@
                                                                         "type": "object"
                                                                     },
                                                                     "ui": {
-                                                                        "description": "ui declares how user interfaces display this kind.",
                                                                         "properties": {
                                                                             "createRoute": {
                                                                                 "description": "createRoute is the path of the page that creates a resource of the kind, such as \"/a/my-app/widgets/new\".",
@@ -933,7 +932,7 @@
                                                                                 "type": "string"
                                                                             },
                                                                             "label": {
-                                                                                "description": "label is the English name of the kind as it reads inside a sentence, such as \"widget\".\nWithout it, user interfaces use kind in lower case.",
+                                                                                "description": "label is the English name of the kind as it reads inside a sentence, such as \"widget\".\nWithout it, user interfaces use kind.",
                                                                                 "type": "string"
                                                                             },
                                                                             "labelPlural": {
