@@ -241,8 +241,9 @@ const (
 	// PartialObjectMetadata). Opinionated reconcilers and watchers need at least this, because they read the deletion
 	// timestamp, the finalizers, and the generation.
 	WatchDetailMetadata WatchDetail = "metadata"
-	// WatchDetailIdentity is a delivery with only the namespace, name, and resourceVersion. Use it for handlers that
-	// read the object again before they act. Opinionated reconcilers and watchers cannot use it.
+	// WatchDetailIdentity is a delivery with only the namespace, name, and resourceVersion. Identities from a LIST
+	// also have the creation time. Use it for handlers that read the object again before they act. Opinionated
+	// reconcilers and watchers cannot use it.
 	WatchDetailIdentity WatchDetail = "identity"
 )
 

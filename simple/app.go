@@ -1026,7 +1026,7 @@ func newWatcherPatcher(patcher *k8s.DynamicPatcher, clients resource.ClientGener
 	}
 }
 
-// Get reads the full object for a watcher callback using the watched version.
+// Get reads the full object for an opinionated watcher, with the version of the kind being watched.
 func (w *watcherPatcher) Get(ctx context.Context, id resource.Identifier) (resource.Object, error) {
 	client, err := w.clients.ClientFor(w.kind)
 	if err != nil {

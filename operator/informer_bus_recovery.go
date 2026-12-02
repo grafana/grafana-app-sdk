@@ -15,17 +15,20 @@ import (
 	"github.com/grafana/grafana-app-sdk/resourcebus"
 )
 
-// BusRecoveryOptions configures LIST recovery for an existing bus subscription.
+// BusRecoveryOptions configures NewBusInformerWithRecovery. Zero ResyncInterval uses 5 minutes.
+// MaxConcurrentWorkers of 0 or 1 calls handlers one at a time.
 type BusRecoveryOptions struct {
 	ResyncInterval       time.Duration
 	AllowDegradedStart   bool
 	MaxConcurrentWorkers uint64
 }
 
-// BusRecoveryDefaults supplies deployment defaults for LIST recovery. The
-// kind's WatchNeeds can set the resync interval and page size.
+// BusRecoveryDefaults holds defaults for NewBusRecovery. The kind's WatchNeeds.Resync and the app's InformerOptions
+// win over ResyncInterval and PageSize. KeyListerFactory is optional, as in NewPeriodicKeysList, and is used only for
+// identities. AllowDegradedStart lets the informer start with only the LIST when the bus is not available.
 type BusRecoveryDefaults struct {
-	// Detail controls what handlers receive. Zero means WatchDetailIdentity.
+	// Detail is what handlers receive: WatchDetailIdentity (the default) or WatchDetailFullObject. Any other value
+	// fails when the informer is built.
 	Detail             WatchDetail
 	ResyncInterval     time.Duration
 	PageSize           int64
@@ -33,11 +36,16 @@ type BusRecoveryDefaults struct {
 	KeyListerFactory   KeyListerFactory
 }
 
-// NewBusRecovery offers live events and scheduled LIST recovery.
-// Full-object delivery uses the same kind-specific client for GET and LIST.
-// Use resource.NamespaceAll in ListWatchOptions for a cluster-wide subscription
-// and LIST.
-// A nil subscriber disables this option in the selector.
+// NewBusRecovery returns a mechanism that delivers bus notifications on the live channel, and uses LIST requests to
+// find changes that the bus missed. Both channels go to every instance, or the live channel is shared in a named
+// group. It lists at startup, on each resync interval, after the bus reconnects, and after its queue overflows. The
+// LIST and the notifications must use the same numeric, increasing resourceVersions.
+//
+// With BusRecoveryDefaults.Detail set to WatchDetailFullObject, it reads each changed object with a GET, and its LIST
+// reads full objects. The GET and the LIST use the same client for the kind.
+//
+// Use resource.NamespaceAll in ListWatchOptions for a cluster-wide subscription and LIST. It does not support label or
+// field selectors. If subscriber is nil, it returns nil, and NewSelectingInformerSupplier skips it.
 func NewBusRecovery(subscriber resourcebus.Subscriber, group resourcebus.Group, defaults BusRecoveryDefaults) InformerMechanism {
 	if subscriber == nil {
 		return nil
@@ -94,12 +102,10 @@ func recoveryWatchOptions(group resourcebus.Group, detail WatchDetail) WatchOpti
 	return provides
 }
 
-// NewBusInformerWithRecovery delivers resource identities from notifications
-// and a caller-supplied recovery lister. The lister must cover the
-// subscription's namespace. Items outside that namespace are ignored.
-// The LIST and notifications must use the same increasing numeric resource
-// versions. An empty initial LIST can have
-// snapshot version 0. Use NewBusRecovery for full-object delivery.
+// NewBusInformerWithRecovery returns an informer that delivers identities from bus notifications and from lister.
+// The lister must cover the subscription's namespace. Objects from other namespaces are ignored. The LIST and the
+// notifications must use the same numeric, increasing resourceVersions. An empty LIST can have the snapshot version
+// "0". Use NewBusRecovery for full objects.
 func NewBusInformerWithRecovery(kind resource.Kind, subscriber resourcebus.Subscriber, lister ResourceLister, busOpts BusInformerOptions, recoveryOpts BusRecoveryOptions) (*BusInformerWithRecovery, error) {
 	if lister == nil {
 		return nil, errors.New("bus recovery requires a lister")
@@ -125,7 +131,9 @@ func wrapBusWithRecovery(
 	}
 }
 
-// BusInformerWithRecovery combines bus notifications with LIST recovery.
+// BusInformerWithRecovery delivers bus notifications and uses LIST requests to recover missed changes. Events for one
+// object always go to the same worker, so they stay in order. It is synced after handlers finish with the first
+// LIST.
 type BusInformerWithRecovery struct {
 	*busInformer
 	lister    ResourceLister
@@ -136,14 +144,14 @@ type BusInformerWithRecovery struct {
 	overflows      chan struct{}
 	deliveries     []chan busDelivery
 
-	// The run loop alone writes the snapshot. The lock protects Snapshot readers.
+	// Only the run loop writes the snapshot. The lock protects Snapshot readers.
 	snapshotMu  sync.RWMutex
 	items       map[resource.Identifier]resource.Object
 	deleted     map[resource.Identifier]int64
 	listVersion int64
 }
 
-// WatchOptions describes the live and scheduled deliveries provided by the informer.
+// WatchOptions returns what the informer provides: live changes and a resync, with identities or full objects.
 func (b *BusInformerWithRecovery) WatchOptions() WatchOptions {
 	detail := WatchDetailIdentity
 	if b.getObject != nil {
@@ -152,10 +160,10 @@ func (b *BusInformerWithRecovery) WatchOptions() WatchOptions {
 	return recoveryWatchOptions(b.group, detail)
 }
 
-// Schema returns the kind served by the informer.
+// Schema returns the schema of the informer's kind.
 func (b *BusInformerWithRecovery) Schema() resource.Schema { return b.kind.Schema }
 
-// HealthCheck reports whether initial sync has completed and the informer is running.
+// HealthCheck returns an error until the informer is synced, and after it stops.
 func (b *BusInformerWithRecovery) HealthCheck(context.Context) error {
 	select {
 	case <-b.stopped:
@@ -173,7 +181,7 @@ func (b *BusInformerWithRecovery) HealthCheck(context.Context) error {
 	}
 }
 
-// Run starts the subscription and keeps the snapshot current until ctx is canceled.
+// Run subscribes to the bus, does the first LIST, and delivers changes until ctx is canceled.
 func (b *BusInformerWithRecovery) Run(ctx context.Context) error {
 	return b.runOnce(ctx, b.run)
 }
@@ -323,7 +331,7 @@ func (b *BusInformerWithRecovery) serveUntilRelist(ctx context.Context, resyncAt
 	var overflowReady <-chan time.Time
 
 	for ctx.Err() == nil {
-		// Once due, a full resync takes priority over other requests.
+		// A scheduled resync that is due goes before other requests.
 		select {
 		case <-resync.C:
 			return busRelistScheduled
@@ -342,8 +350,7 @@ func (b *BusInformerWithRecovery) serveUntilRelist(ctx context.Context, resyncAt
 			return busRelistOverflow
 		case <-overflowEvents:
 			if remaining := time.Until(nextOverflowRelist); remaining > 0 {
-				// A LIST already queued by the normal schedule or reconnect
-				// can cover this drop before the cooldown ends.
+				// Wait for the cooldown. A scheduled or reconnect LIST may cover the drop first.
 				overflowTimer = time.NewTimer(remaining)
 				overflowReady = overflowTimer.C
 				overflowEvents = nil
@@ -460,7 +467,7 @@ func (b *BusInformerWithRecovery) startDeliveryWorkers(ctx context.Context, work
 	}
 }
 
-// Each worker reaches its marker after finishing its earlier LIST callbacks.
+// waitForInitialDeliveries returns after every worker has finished the deliveries from the first LIST.
 func (b *BusInformerWithRecovery) waitForInitialDeliveries(ctx context.Context) error {
 	for _, queue := range b.deliveries {
 		flushed := make(chan struct{})
@@ -514,8 +521,7 @@ func (b *BusInformerWithRecovery) dispatchChange(d busDelivery) {
 			return
 		}
 		err := withInformerEventTimeout(d.ctx, b.timeout, handler, func(ctx context.Context) error {
-			// The snapshot and queued deliveries own their objects. A watcher may
-			// mutate the copies it receives, including finalizer updates.
+			// Handlers get copies, because they may change the objects they receive.
 			switch {
 			case d.current == nil:
 				return handler.Delete(ctx, d.old.Copy())

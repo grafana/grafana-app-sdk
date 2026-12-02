@@ -9,8 +9,8 @@ import (
 	"github.com/grafana/grafana-app-sdk/resourcebus"
 )
 
-// Snapshot returns the informer's last known identities. Missed notifications
-// can leave this view behind storage until a recovery LIST succeeds.
+// Snapshot returns the identities of the objects that the informer knows about, in a new slice. It can be behind
+// storage until the next successful LIST. A LIST updates the snapshot before its changes are delivered.
 func (b *BusInformerWithRecovery) Snapshot() []resource.Identifier {
 	b.snapshotMu.RLock()
 	defer b.snapshotMu.RUnlock()
@@ -53,7 +53,7 @@ func (b *BusInformerWithRecovery) applyLive(ctx context.Context, event resourceb
 		b.snapshotMu.Unlock()
 		delete(b.deleted, id)
 		if event.Verb == resourcebus.VerbAdded && !busObjectReplaced(old, obj) {
-			// A recreate can reach this group member even if its delete did not.
+			// Deliver an add, not an update: this member may have missed the delete of an earlier object.
 			old = nil
 		}
 		b.deliverChange(ctx, old, obj)
@@ -64,7 +64,7 @@ func (b *BusInformerWithRecovery) applyLive(ctx context.Context, event resourceb
 		b.deleted[id] = version
 		if old == nil {
 			if b.getObject != nil {
-				// The object is gone and the informer never held a safe payload.
+				// There is no last known object to deliver, so skip the delete.
 				return
 			}
 			old = b.kind.NewIdentityObject(id, event.ResourceVersion)
@@ -123,8 +123,8 @@ func (b *BusInformerWithRecovery) applySnapshot(ctx context.Context, trigger bus
 	changes := make([]busDelivery, 0, len(next))
 	for id, obj := range next {
 		old := b.items[id]
-		// Grafana's first LIST page can see item writes committed after it
-		// reads the collection version. Use the item's own version when present.
+		// The first LIST page can include writes made after the snapshot version was read, so compare each object's
+		// own version.
 		itemVersion := numericVersion(obj.GetResourceVersion())
 		if b.deleted[id] >= itemVersion {
 			delete(next, id)

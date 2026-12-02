@@ -89,7 +89,8 @@ func NewPeriodicInformer(kind resource.Kind, lister ResourceLister, opts Periodi
 	return newPeriodicInformer(kind, lister, opts, WatchDetailFullObject)
 }
 
-// NewIdentityPeriodicInformer delivers identities from a complete scheduled LIST.
+// NewIdentityPeriodicInformer returns a PeriodicInformer that delivers identities. The lister must return
+// identities, for example NewIdentityLister or NewPagedIdentityLister.
 func NewIdentityPeriodicInformer(kind resource.Kind, lister ResourceLister, opts PeriodicInformerOptions) (*PeriodicInformer, error) {
 	return newPeriodicInformer(kind, lister, opts, WatchDetailIdentity)
 }

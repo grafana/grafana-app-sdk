@@ -70,8 +70,8 @@ func (k *Kind) Write(obj Object, out io.Writer, encoding KindEncoding) error {
 	return codec.Write(out, obj)
 }
 
-// NewIdentityObject creates an object of this kind with its namespace, name,
-// and resource version set. Other fields retain the kind's zero values.
+// NewIdentityObject returns an object of this kind with only its namespace, name, and resourceVersion set. Other
+// fields have their zero values.
 func (k Kind) NewIdentityObject(id Identifier, resourceVersion string) Object {
 	obj := k.ZeroValue()
 	obj.SetGroupVersionKind(k.GroupVersionKind())
