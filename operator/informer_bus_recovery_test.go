@@ -351,8 +351,12 @@ func TestBusRecoverySelectionAndReconnect(t *testing.T) {
 		expectReconnectDelivery(t, deliveries, reconnectDelivery{source: DeliveryRelist, name: "missed", version: "150"})
 		require.EqualValues(t, 3, pages.requests.Load(), "reconnect must read both pages")
 
-		// The delayed delete is newer than the item but older than the recovered snapshot.
-		callbacks.publish(ctx, resourcebus.Event{Namespace: listerTestNamespace, Name: "missed", Verb: resourcebus.VerbDeleted, ResourceVersion: "175"})
+		// Another object was created and deleted during the gap, so it is absent
+		// from both LISTs. Its delete notification arrives after the recovery LIST.
+		callbacks.publish(ctx, resourcebus.Event{Namespace: listerTestNamespace, Name: "removed", Verb: resourcebus.VerbDeleted, ResourceVersion: "175"})
+		synctest.Wait()
+		require.Empty(t, deliveries, "the recovery LIST already reflects the delete")
+
 		callbacks.publish(ctx, resourcebus.Event{Namespace: listerTestNamespace, Name: "missed", Verb: resourcebus.VerbModified, ResourceVersion: "210"})
 		expectReconnectDelivery(t, deliveries, reconnectDelivery{source: DeliveryLive, name: "missed", previous: "150", version: "210"})
 		require.EqualValues(t, 3, pages.requests.Load(), "live delivery did not need another LIST")
