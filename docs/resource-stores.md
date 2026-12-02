@@ -93,3 +93,17 @@ We can see how this can make working with many kinds at once a simpler process, 
 > It may be removed in a future version of the `grafana-app-sdk`.
 
 `resource.SimpleStore` is used for interacting with objects when you only care about working with the `Spec` of the resource. To this end, the ability to manipulate metadata is more limited, but methods accept just the `Spec` type, rather than the whole object. `SimpleStore` provides fewer methods than `TypedStore`, missing the `Upsert` and `ForceDelete` methods. The `TypedStore` example is possible to do in `SimpleStore`, but becomes more convoluted because it is performing metadata manipulation. Instead, prefer using `TypedStore` anywhere you may want to use `SimpleStore`. If there is a use-case where `SimpleStore` fits your needs more than `TypedStore`, please [open an issue](https://github.com/grafana/grafana-app-sdk/issues) or [start a discussion](https://github.com/grafana/grafana-app-sdk/discussions) on the topic to let us know and asses the future path for `SimpleStore`.
+
+## List resources on demand
+
+`operator.NewClientLister` wraps an existing `resource.Client` for one-off reads.
+Each `List(ctx)` call fetches every page for the query and returns the objects and
+list resource version. A failed page discards the partial results.
+
+With client-go, use its paginated LIST for full objects or `operator.NewPagedIdentityLister`
+for namespace, name, resource version, and creation time.
+
+For keys-only LIST, `operator.NewIdentityLister` takes a keys adapter and a full-object
+fallback for the same query. If the projection is unsupported, the adapter must yield
+`operator.ErrProjectionUnsupported` from its `ListKeys` iterator and stop. The SDK
+then projects the full LIST results to identities, preserving their creation times.
