@@ -204,6 +204,9 @@ leaving one of those unset never widens anything.
 | `WatchDetailMetadata` | they decide from metadata: labels, finalizers, timestamps |
 | `WatchDetailIdentity` | the key alone is enough, because they re-read whatever they act on |
 
+A change source which can announce *part* of an object's metadata sits between the last two, and is declared with
+`Live.Metadata` below rather than as a fourth detail level.
+
 `Distribution` — how far the work may be divided across the app's instances:
 
 | Value | Declare it when |
@@ -217,6 +220,54 @@ it, while `Sharded` *requires* affinity and only a sharded mechanism provides it
 
 `Resync.Interval` and `Resync.ListPageSize` say how often the resync should run and how large a page anything it
 lists should read. Zero takes the mechanism's own.
+
+`Live.Metadata` — the metadata keys the handlers read off an identity delivery:
+
+```go
+operator.WatchLiveOptions{
+    Detail: operator.WatchDetailIdentity,
+    Ignore: func(current resource.Object) bool {
+        return current.GetAnnotations()["myapp.ext.grafana.app/paused"] == "true"
+    },
+    Metadata: operator.WatchMetadata{
+        Annotations: []string{"myapp.ext.grafana.app/paused"},
+    },
+}
+```
+
+An identity delivery carries only which object changed, so a predicate which reads the object cannot run on one —
+the handler reads the object first, which is the cost the identity delivery was meant to avoid. A change source
+which can announce named metadata alongside the identity closes that gap, and `Metadata` is where a kind says which
+keys its predicates need announced.
+
+Declare what `Ignore` and `IgnoreUnchanged` read, not only what the reconcile body goes on to use: the predicate is
+the part which runs on every delivery. A predicate reading anything outside metadata cannot be served by an
+announcement at all — `AlreadyObserved` compares a status field, so it needs `WatchDetailFullObject`.
+
+It has no bearing on a delivery carrying `WatchDetailMetadata` or more, which carries every key: declaring it costs
+nothing where the deployment has no change source which announces, and is what makes a kind servable by one which
+does. `Resync.Metadata` says the same of a re-delivery, for a mechanism whose resync carries identities rather than
+the objects it listed.
+
+> [!IMPORTANT]
+> Metadata absent from a delivery is **unknown, not empty**. A key which was never announced and a delivery whose
+> metadata the source dropped for payload size both arrive as nothing, so a predicate which reads "no `paused`
+> annotation" out of that skips work it should have done. A mechanism which cannot carry what a kind declared is
+> refused rather than left to guess, which is what this declaration is for.
+
+What a resource announces is one allowlist shared by **every** consumer of it, registered by the resource's owner —
+including apps which watch the kind without owning it, each with its own finalizer and its own annotations. A
+deployment builds its mechanism's `Metadata` from the union of them, with `simple.WatchMetadataFromManifest` for
+what each manifest's `watch.metadata` declares and `operator.WatchMetadata.Union` to merge:
+
+```go
+announced := simple.WatchMetadataFromManifest(ownerManifest)
+for _, consumer := range otherManifests {
+    for gr, md := range simple.WatchMetadataFromManifest(consumer) {
+        announced[gr] = announced[gr].Union(md)
+    }
+}
+```
 
 ### How a mechanism is chosen
 

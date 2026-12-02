@@ -31,6 +31,16 @@ type WatchLiveOptions struct {
 	// IgnoreUnchanged leaves out an update it reports unchanged from the previous object the update carries. Adds and
 	// deletes are always delivered. It is a request: a mechanism that doesn't apply it delivers every update.
 	IgnoreUnchanged WatchUnchangedFunc
+	// Metadata is the object metadata carried alongside an identity delivery: the keys a mechanism announces with
+	// each change, or the keys a kind's handlers read off one. It sits between WatchDetailIdentity and
+	// WatchDetailMetadata, for a change source which can announce part of an object's metadata but not all of it,
+	// and has no bearing on a delivery carrying WatchDetailMetadata or more, which carries every key.
+	//
+	// Declare what Ignore and IgnoreUnchanged read, not only what the handlers go on to use: the predicate runs on
+	// every delivery, and is what an announcement spares a read for. A predicate reading anything outside metadata,
+	// such as AlreadyObserved on a status field, cannot be served by an announcement at any detail below
+	// WatchDetailFullObject.
+	Metadata WatchMetadata
 }
 
 // WatchResyncOptions is one mechanism's periodic re-delivery of every object, or what a kind's handlers need of it.
@@ -58,6 +68,10 @@ type WatchResyncOptions struct {
 	// it reports unchanged. Leave it nil if handlers use the resync to repair drift. It is a request: only a
 	// PreviousComparer applies it, and any other mechanism delivers every object.
 	IgnoreUnchanged WatchUnchangedFunc
+	// Metadata is the object metadata carried alongside an identity re-delivery, read as WatchLiveOptions.Metadata
+	// is. A mechanism which resyncs by listing whole objects, as the SDK's own do, carries every key and leaves it
+	// unset.
+	Metadata WatchMetadata
 }
 
 // SatisfiedBy reports whether a mechanism providing provided can serve handlers needing o. A channel the need leaves
@@ -71,14 +85,16 @@ func (o WatchOptions) SatisfiedBy(provided WatchOptions) bool {
 	if needLive != nil {
 		if haveLive == nil ||
 			!needLive.detail().SatisfiedBy(haveLive.detail()) ||
-			!needLive.distribution().SatisfiedBy(haveLive.distribution()) {
+			!needLive.distribution().SatisfiedBy(haveLive.distribution()) ||
+			!haveLive.announces(needLive.Metadata) {
 			return false
 		}
 	}
 	if needResync != nil {
 		if haveResync == nil ||
 			!needResync.detail().SatisfiedBy(haveResync.detail()) ||
-			!needResync.distribution().SatisfiedBy(haveResync.distribution()) {
+			!needResync.distribution().SatisfiedBy(haveResync.distribution()) ||
+			!haveResync.announces(needResync.Metadata) {
 			return false
 		}
 	}
@@ -99,17 +115,24 @@ func (o WatchOptions) RefusedDeliveries(provided WatchOptions) []string {
 	var refused []string
 	if haveLive != nil {
 		refused = append(refused, floorLive.refuses("Live", haveLive.detail(), haveLive.distribution())...)
+		if !haveLive.announces(floorLive.metadata) {
+			refused = append(refused, unannounced("Live", floorLive.metadata.Missing(haveLive.Metadata)))
+		}
 	}
 	if haveResync != nil {
 		refused = append(refused, floorResync.refuses("Resync", haveResync.detail(), haveResync.distribution())...)
+		if !haveResync.announces(floorResync.metadata) {
+			refused = append(refused, unannounced("Resync", floorResync.metadata.Missing(haveResync.Metadata)))
+		}
 	}
 	return refused
 }
 
 // deliveryFloor is the least a delivery on one channel must carry to reach a kind's handlers.
 type deliveryFloor struct {
-	detail  WatchDetail
-	sharded bool
+	detail   WatchDetail
+	sharded  bool
+	metadata WatchMetadata
 }
 
 // deliveryFloors reads each channel's floor off o: what o declared for it, or for a channel o leaves nil, what o
@@ -117,10 +140,10 @@ type deliveryFloor struct {
 func (o WatchOptions) deliveryFloors() (live, resync deliveryFloor) {
 	needLive, needResync := o.channels()
 	if needLive != nil {
-		live = deliveryFloor{needLive.detail(), needLive.distribution() == WatchDistributionSharded}
+		live = deliveryFloor{needLive.detail(), needLive.distribution() == WatchDistributionSharded, needLive.Metadata}
 	}
 	if needResync != nil {
-		resync = deliveryFloor{needResync.detail(), needResync.distribution() == WatchDistributionSharded}
+		resync = deliveryFloor{needResync.detail(), needResync.distribution() == WatchDistributionSharded, needResync.Metadata}
 	}
 	if needLive == nil {
 		live = resync
@@ -154,6 +177,7 @@ func (o WatchOptions) WithDefaults() WatchOptions {
 			Distribution:    live.distribution(),
 			Ignore:          live.Ignore,
 			IgnoreUnchanged: live.IgnoreUnchanged,
+			Metadata:        live.Metadata,
 		}
 	}
 	if resync != nil {
@@ -164,6 +188,7 @@ func (o WatchOptions) WithDefaults() WatchOptions {
 			ListPageSize:    resync.ListPageSize,
 			Ignore:          resync.Ignore,
 			IgnoreUnchanged: resync.IgnoreUnchanged,
+			Metadata:        resync.Metadata,
 		}
 	}
 	return defaulted
@@ -174,14 +199,25 @@ func (o WatchOptions) String() string {
 	live, resync := o.channels()
 	described := "live=none"
 	if live != nil {
-		described = fmt.Sprintf("live=%s/%s%s", live.detail(), live.distribution(),
-			ignoreMarks(live.Ignore, live.IgnoreUnchanged))
+		described = fmt.Sprintf("live=%s/%s%s%s", live.detail(), live.distribution(),
+			metadataMark(live.Metadata), ignoreMarks(live.Ignore, live.IgnoreUnchanged))
 	}
 	if resync == nil {
 		return described + " resync=none"
 	}
-	return fmt.Sprintf("%s resync=%s/%s%s", described, resync.detail(), resync.distribution(),
-		ignoreMarks(resync.Ignore, resync.IgnoreUnchanged))
+	return fmt.Sprintf("%s resync=%s/%s%s%s", described, resync.detail(), resync.distribution(),
+		metadataMark(resync.Metadata), ignoreMarks(resync.Ignore, resync.IgnoreUnchanged))
+}
+
+func unannounced(channel string, missing WatchMetadata) string {
+	return fmt.Sprintf("%s deliveries which do not announce %s", channel, missing)
+}
+
+func metadataMark(metadata WatchMetadata) string {
+	if metadata.IsZero() {
+		return ""
+	}
+	return "+(" + metadata.String() + ")"
 }
 
 func ignoreMarks(ignore WatchIgnoreFunc, ignoreUnchanged WatchUnchangedFunc) string {
@@ -211,6 +247,18 @@ func (l WatchLiveOptions) detail() WatchDetail {
 	return l.Detail
 }
 
+// announces reports whether this channel's deliveries carry needed. A delivery carrying whole objects or whole
+// metadata carries every key; anything less — an identity delivery, or a detail this build does not recognize —
+// carries only what it announces.
+func (l WatchLiveOptions) announces(needed WatchMetadata) bool {
+	switch l.detail() {
+	case WatchDetailFullObject, WatchDetailMetadata:
+		return true
+	default:
+		return needed.SatisfiedBy(l.Metadata)
+	}
+}
+
 func (l WatchLiveOptions) distribution() WatchDistribution {
 	if l.Distribution == "" {
 		return WatchDistributionAll
@@ -223,6 +271,15 @@ func (r WatchResyncOptions) detail() WatchDetail {
 		return WatchDetailFullObject
 	}
 	return r.Detail
+}
+
+func (r WatchResyncOptions) announces(needed WatchMetadata) bool {
+	switch r.detail() {
+	case WatchDetailFullObject, WatchDetailMetadata:
+		return true
+	default:
+		return needed.SatisfiedBy(r.Metadata)
+	}
 }
 
 func (r WatchResyncOptions) distribution() WatchDistribution {
