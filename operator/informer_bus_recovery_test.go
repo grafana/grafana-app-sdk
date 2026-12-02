@@ -323,7 +323,7 @@ func TestBusRecoveryBuildUsesKindWatchNeeds(t *testing.T) {
 // missed object and that the next live update arrives without another LIST.
 func TestBusRecoverySelectionAndReconnect(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		group := resourcebus.Group{Name: "workers", Delivery: resourcebus.GroupDeliveryRoundRobin}
+		group := resourcebus.Group{Name: "workers"}
 		bus := &reconnectTestBus{}
 
 		type listPage struct {
