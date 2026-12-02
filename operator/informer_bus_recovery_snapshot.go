@@ -82,8 +82,9 @@ func (b *BusInformerWithRecovery) applyLive(ctx context.Context, event resourceb
 }
 
 func (b *BusInformerWithRecovery) relist(ctx context.Context, trigger busRelistTrigger) error {
-	next, version, err := b.readSnapshot(ctx)
-	b.record.RecordList(err)
+	listCtx := b.record.ListContext(ctx)
+	next, version, err := b.readSnapshot(listCtx)
+	informermetrics.RecordListResult(listCtx, err)
 	if err != nil {
 		return err
 	}
@@ -92,7 +93,7 @@ func (b *BusInformerWithRecovery) relist(ctx context.Context, trigger busRelistT
 }
 
 func (b *BusInformerWithRecovery) readSnapshot(ctx context.Context) (map[resource.Identifier]resource.Object, int64, error) {
-	items, rv, err := listWithProjectionMetrics(b.record.ListContext(ctx), b.lister, b.watchDetail())
+	items, rv, err := listWithProjectionMetrics(ctx, b.lister, b.watchDetail())
 	if err != nil {
 		return nil, 0, fmt.Errorf("bus recovery LIST: %w", err)
 	}

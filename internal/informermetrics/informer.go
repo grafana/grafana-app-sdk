@@ -171,16 +171,6 @@ func (r Recorder) Ready(delta float64) {
 	}
 }
 
-func (r Recorder) RecordList(err error) {
-	if r.metrics == nil {
-		return
-	}
-	r.metrics.listRequests.WithLabelValues(r.labels...).Inc()
-	if err != nil {
-		r.metrics.listErrors.WithLabelValues(r.labels...).Inc()
-	}
-}
-
 func (r Recorder) InitializeList() {
 	if r.metrics == nil {
 		return
@@ -203,39 +193,45 @@ type listMetricsContextKey struct{}
 
 type listMetrics struct {
 	Recorder
-	projectionRecorded *atomic.Bool
+	projection atomic.Pointer[string]
 }
 
 func (r Recorder) ListContext(ctx context.Context) context.Context {
 	if r.metrics == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, listMetricsContextKey{}, listMetrics{Recorder: r})
+	return context.WithValue(ctx, listMetricsContextKey{}, &listMetrics{Recorder: r})
 }
 
-// WithIdentityListProjectionMetric lets composed listers report the actual
-// projection once. The outer lister supplies the label if its fallback did not.
-func WithIdentityListProjectionMetric(ctx context.Context) context.Context {
-	r, ok := ctx.Value(listMetricsContextKey{}).(listMetrics)
-	if !ok || r.projectionRecorded != nil {
-		return ctx
+// RecordListResult commits the metrics for the attempt after the informer has
+// validated the LIST result. A rejected snapshot has no successful projection.
+func RecordListResult(ctx context.Context, err error) {
+	list, ok := ctx.Value(listMetricsContextKey{}).(*listMetrics)
+	if !ok {
+		return
 	}
-	r.projectionRecorded = new(atomic.Bool)
-	return context.WithValue(ctx, listMetricsContextKey{}, r)
+	list.metrics.listRequests.WithLabelValues(list.labels...).Inc()
+	if err != nil {
+		list.metrics.listErrors.WithLabelValues(list.labels...).Inc()
+		return
+	}
+	if projection := list.projection.Load(); projection != nil {
+		list.metrics.projections.WithLabelValues(list.labels[0], list.labels[1], list.labels[2], *projection).Inc()
+	}
 }
 
 // RecordInformerListPage counts one request from a paginated ResourceLister or
 // ResourceKeyLister. Call it at the page request boundary, including failures.
 func RecordInformerListPage(ctx context.Context) {
-	if r, ok := ctx.Value(listMetricsContextKey{}).(listMetrics); ok {
-		r.metrics.pages.WithLabelValues(r.labels...).Inc()
+	if list, ok := ctx.Value(listMetricsContextKey{}).(*listMetrics); ok {
+		list.metrics.pages.WithLabelValues(list.labels...).Inc()
 	}
 }
 
-func RecordIdentityListProjection(ctx context.Context, projection string) {
-	r, ok := ctx.Value(listMetricsContextKey{}).(listMetrics)
-	if !ok || r.projectionRecorded != nil && !r.projectionRecorded.CompareAndSwap(false, true) {
-		return
+// SelectIdentityListProjection keeps the first projection reported by a
+// composed lister. A fallback label is used when the inner lister has none.
+func SelectIdentityListProjection(ctx context.Context, projection string) {
+	if list, ok := ctx.Value(listMetricsContextKey{}).(*listMetrics); ok {
+		list.projection.CompareAndSwap(nil, &projection)
 	}
-	r.metrics.projections.WithLabelValues(append(r.labels, projection)...).Inc()
 }

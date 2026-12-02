@@ -91,7 +91,7 @@ func (l identityLister) List(ctx context.Context) ([]resource.Object, string, er
 	if l.keys != nil {
 		items, rv, err := l.listKeys(ctx)
 		if err == nil {
-			informermetrics.RecordIdentityListProjection(ctx, informermetrics.ProjectionKeys)
+			informermetrics.SelectIdentityListProjection(ctx, informermetrics.ProjectionKeys)
 			return items, rv, nil
 		}
 		if !errors.Is(err, ErrProjectionUnsupported) {

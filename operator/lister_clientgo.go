@@ -69,7 +69,7 @@ func (l pagedIdentityLister) List(ctx context.Context) ([]resource.Object, strin
 		return listPage{objects: objects, version: accessor.GetResourceVersion(), next: accessor.GetContinue()}, nil
 	})
 	if err == nil {
-		informermetrics.RecordIdentityListProjection(ctx, projection)
+		informermetrics.SelectIdentityListProjection(ctx, projection)
 	}
 	return objects, version, err
 }

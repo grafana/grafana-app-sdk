@@ -321,7 +321,9 @@ func TestEventMetricsCountNativeListPages(t *testing.T) {
 			require.NoError(t, err)
 			for _, lister := range []ResourceLister{native, fallback} {
 				m := metrics.NewInformerEventMetrics(metrics.InformerEventMetricsConfig{})
-				_, _, err := lister.List(recorder(t, m).ListContext(t.Context()))
+				ctx := recorder(t, m).ListContext(t.Context())
+				_, _, err := lister.List(ctx)
+				informermetrics.RecordListResult(ctx, err)
 				require.NoError(t, err)
 				registry := prometheus.NewRegistry()
 				registry.MustRegister(m.PrometheusCollectors()...)
@@ -408,6 +410,41 @@ func TestEventMetricsCountDirectIdentityLists(t *testing.T) {
 	}
 }
 
+func TestEventMetricsSkipRejectedRecoveryProjections(t *testing.T) {
+	page := &metav1.PartialObjectMetadataList{}
+	lister, err := NewPagedIdentityLister(listerTestKind, func(context.Context, metav1.ListOptions) (runtime.Object, error) {
+		return page, nil
+	}, 0)
+	require.NoError(t, err)
+	subscriber := busSubscribeFunc(func(context.Context, schema.GroupVersionResource, string, func(context.Context, resourcebus.Event), ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
+		return &testBusSubscription{}, nil
+	})
+	informer, err := NewBusInformerWithRecovery(listerTestKind, subscriber, lister, BusInformerOptions{}, BusRecoveryOptions{})
+	require.NoError(t, err)
+	m := metrics.NewInformerEventMetrics(metrics.InformerEventMetricsConfig{})
+	informer.record = recorder(t, m)
+	informer.initializeMetrics()
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(m.PrometheusCollectors()...)
+	const projections = "informer_list_identity_projections_total"
+
+	page.ResourceVersion = "opaque"
+	require.ErrorContains(t, informer.relist(t.Context(), busRelistScheduled), "numeric snapshot resource version")
+	item := metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: "item", ResourceVersion: "1"}}
+	page.ResourceVersion = "2"
+	page.Items = []metav1.PartialObjectMetadata{item, item}
+	require.ErrorContains(t, informer.relist(t.Context(), busRelistScheduled), "duplicate key")
+	require.Zero(t, gatheredCounterValues(t, registry, projections, "projection")["metadata"])
+
+	page.Items = []metav1.PartialObjectMetadata{item}
+	require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
+	require.Equal(t, map[string]float64{"keys": 0, "full": 0, "metadata": 1, "unknown": 0},
+		gatheredCounterValues(t, registry, projections, "projection"))
+	require.EqualValues(t, 3, gatheredMetric(t, registry, "informer_list_requests_total").GetCounter().GetValue())
+	require.EqualValues(t, 3, gatheredMetric(t, registry, "informer_list_page_requests_total").GetCounter().GetValue())
+	require.EqualValues(t, 2, gatheredMetric(t, registry, "informer_list_errors_total").GetCounter().GetValue())
+}
+
 func TestEventMetricsCountIdentityProjection(t *testing.T) {
 	keys := func(err error) ResourceKeyLister {
 		return keyListFunc(func(context.Context) (string, iter.Seq2[ResourceKey, error]) {
@@ -439,7 +476,9 @@ func TestEventMetricsCountIdentityProjection(t *testing.T) {
 			m := metrics.NewInformerEventMetrics(metrics.InformerEventMetricsConfig{})
 			registry := prometheus.NewRegistry()
 			registry.MustRegister(m.PrometheusCollectors()...)
-			_, _, err := candidate.List(recorder(t, m).ListContext(t.Context()))
+			ctx := recorder(t, m).ListContext(t.Context())
+			_, _, err := candidate.List(ctx)
+			informermetrics.RecordListResult(ctx, err)
 			require.NoError(t, err)
 			require.Equal(t, map[string]float64{projection.want: 1}, gatheredCounterValues(t, registry, "informer_list_identity_projections_total", "projection"))
 		}

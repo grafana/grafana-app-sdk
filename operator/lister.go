@@ -105,7 +105,6 @@ func listWithProjectionMetrics(ctx context.Context, lister ResourceLister, detai
 	if detail != WatchDetailIdentity {
 		return lister.List(ctx)
 	}
-	ctx = informermetrics.WithIdentityListProjectionMetric(ctx)
 	items, version, err := lister.List(ctx)
 	if err != nil {
 		return items, version, err
@@ -115,7 +114,7 @@ func listWithProjectionMetrics(ctx context.Context, lister ResourceLister, detai
 	if _, full := lister.(*clientLister); full {
 		projection = informermetrics.ProjectionFull
 	}
-	informermetrics.RecordIdentityListProjection(ctx, projection)
+	informermetrics.SelectIdentityListProjection(ctx, projection)
 	return items, version, nil
 }
 
