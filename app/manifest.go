@@ -1472,31 +1472,7 @@ func oapi3SchemaToKubeSchema(sch *openapi3.SchemaRef, ref common.ReferenceCallba
 			Nullable:    sch.Value.Nullable,
 		},
 	}
-	// Differing types between k8s and openapi3
-	if sch.Value.MinLength != 0 {
-		ml := convertUint64(sch.Value.MinLength)
-		resSchema.MinLength = &ml
-	}
-	if sch.Value.MaxLength != nil {
-		ml := convertUint64(*sch.Value.MaxLength)
-		resSchema.MaxLength = &ml
-	}
-	if sch.Value.MinItems != 0 {
-		mi := convertUint64(sch.Value.MinItems)
-		resSchema.MinItems = &mi
-	}
-	if sch.Value.MaxItems != nil {
-		mi := convertUint64(*sch.Value.MaxItems)
-		resSchema.MaxItems = &mi
-	}
-	if sch.Value.MinProps != 0 {
-		mp := convertUint64(sch.Value.MinProps)
-		resSchema.MinProperties = &mp
-	}
-	if sch.Value.MaxProps != nil {
-		mp := convertUint64(*sch.Value.MaxProps)
-		resSchema.MaxProperties = &mp
-	}
+	applySchemaLimits(&resSchema, sch.Value)
 	// AdditionalProperties
 	if sch.Value.AdditionalProperties.Has != nil {
 		resSchema.AdditionalProperties = &spec.SchemaOrBool{
@@ -1515,17 +1491,7 @@ func oapi3SchemaToKubeSchema(sch *openapi3.SchemaRef, ref common.ReferenceCallba
 	// and no additionalProperties. Pruning treats `additionalProperties: true` differently (it has no schema to check
 	// a value against), so the same kind would otherwise prune and publish differently here than served as a CRD.
 	// An additionalProperties schema that is an empty object, or untyped, is open as well.
-	preserve := false
-	if ap := resSchema.AdditionalProperties; ap != nil {
-		if ap.Schema == nil {
-			preserve = ap.Allows
-		} else {
-			sub := ap.Schema
-			preserve = (len(sub.Type) == 0 || (len(sub.Type) == 1 && sub.Type[0] == "object")) &&
-				len(sub.Properties) == 0 && sub.Ref.String() == "" && sub.AdditionalProperties == nil &&
-				sub.Items == nil && len(sub.AllOf) == 0 && len(sub.AnyOf) == 0 && len(sub.OneOf) == 0 && sub.Not == nil
-		}
-	}
+	preserve := isOpenAdditionalProperties(resSchema.AdditionalProperties)
 	// Handle special case of `x-kubernetes-preserve-unknown-fields: true` on the input.
 	if val, ok := sch.Value.Extensions[extKubernetesPreserveUnknownFields]; ok {
 		if conv, ok := val.(bool); ok && conv {
@@ -1591,6 +1557,50 @@ func oapi3SchemaToKubeSchema(sch *openapi3.SchemaRef, ref common.ReferenceCallba
 		dependencies = nil
 	}
 	return resSchema, dependencies
+}
+
+// applySchemaLimits copies the min/max length, item, and property limits from an openapi3 schema to a kube schema,
+// converting between the differing integer types.
+func applySchemaLimits(dst *spec.Schema, src *openapi3.Schema) {
+	if src.MinLength != 0 {
+		ml := convertUint64(src.MinLength)
+		dst.MinLength = &ml
+	}
+	if src.MaxLength != nil {
+		ml := convertUint64(*src.MaxLength)
+		dst.MaxLength = &ml
+	}
+	if src.MinItems != 0 {
+		mi := convertUint64(src.MinItems)
+		dst.MinItems = &mi
+	}
+	if src.MaxItems != nil {
+		mi := convertUint64(*src.MaxItems)
+		dst.MaxItems = &mi
+	}
+	if src.MinProps != 0 {
+		mp := convertUint64(src.MinProps)
+		dst.MinProperties = &mp
+	}
+	if src.MaxProps != nil {
+		mp := convertUint64(*src.MaxProps)
+		dst.MaxProperties = &mp
+	}
+}
+
+// isOpenAdditionalProperties returns true if the additionalProperties allows arbitrary values:
+// either `true`, or a schema that is an empty object or untyped.
+func isOpenAdditionalProperties(ap *spec.SchemaOrBool) bool {
+	if ap == nil {
+		return false
+	}
+	if ap.Schema == nil {
+		return ap.Allows
+	}
+	sub := ap.Schema
+	return (len(sub.Type) == 0 || (len(sub.Type) == 1 && sub.Type[0] == "object")) &&
+		len(sub.Properties) == 0 && sub.Ref.String() == "" && sub.AdditionalProperties == nil &&
+		sub.Items == nil && len(sub.AllOf) == 0 && len(sub.AnyOf) == 0 && len(sub.OneOf) == 0 && sub.Not == nil
 }
 
 // updateDependencies adds each entry in toAdd to the dependencies slice if absent, and returns the updated slice
