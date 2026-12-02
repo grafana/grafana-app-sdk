@@ -74,6 +74,18 @@ func TestApp_PrometheusCollectors(t *testing.T) {
 			assert.NoError(t, promReg.Register(c))
 		}
 	})
+	t.Run("manual registration also exposed by a runner", func(t *testing.T) {
+		a, err := NewApp(AppConfig{})
+		require.NoError(t, err)
+		before := a.PrometheusCollectors()
+		a.RegisterMetricsCollectors(a.informerController.PrometheusCollectors()...)
+		collected := a.PrometheusCollectors()
+		assert.ElementsMatch(t, before, collected)
+		promReg := prometheus.NewRegistry()
+		for _, collector := range collected {
+			require.NoError(t, promReg.Register(collector))
+		}
+	})
 }
 
 func TestApp_Convert(t *testing.T) {

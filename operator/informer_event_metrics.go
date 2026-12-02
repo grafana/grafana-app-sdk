@@ -14,14 +14,15 @@ import (
 
 // InformerEventMetricsConfig controls the shared informer event collectors.
 type InformerEventMetricsConfig struct {
-	Namespace string
+	MetricsConfig metrics.Config
 	// ResourceVersionTime decodes a provider's resource version. Return a
 	// zero time for a version without a timestamp.
 	ResourceVersionTime func(string) time.Time
 }
 
 // InformerEventMetrics collects events from bus and periodic LIST informers.
-// Construct one per application and pass it to every informer in that app.
+// Share one set across every informer using the same registry and metric
+// namespace. Independent sets in one registry need distinct namespaces.
 type InformerEventMetrics struct {
 	collectors    []prometheus.Collector
 	deliveries    *prometheus.CounterVec
@@ -37,16 +38,17 @@ type InformerEventMetrics struct {
 
 // NewInformerEventMetrics creates a collector set for the caller's registry.
 func NewInformerEventMetrics(cfg InformerEventMetricsConfig) *InformerEventMetrics {
+	namespace := cfg.MetricsConfig.Namespace
 	kind := []string{"group", "version", "kind"}
 	counter := func(name, help string, labels ...string) *prometheus.CounterVec {
-		return prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: cfg.Namespace, Name: name, Help: help},
+		return prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: namespace, Name: name, Help: help},
 			append(slices.Clone(kind), labels...))
 	}
 	m := &InformerEventMetrics{
 		deliveries: counter("informer_event_deliveries_total", "Informer events presented to handlers by source and action.", "source", "action"),
 		drops:      counter("informer_bus_events_dropped_total", "Bus notifications discarded by the informer.", "reason"),
 		reconnects: counter("informer_bus_reconnects_total", "Bus subscriptions that reported a reconnect."),
-		ready: prometheus.NewGaugeVec(prometheus.GaugeOpts{Namespace: cfg.Namespace, Name: "informer_bus_ready_subscriptions",
+		ready: prometheus.NewGaugeVec(prometheus.GaugeOpts{Namespace: namespace, Name: "informer_bus_ready_subscriptions",
 			Help: "Open subscription handles that completed readiness."}, kind),
 		lists:         counter("informer_list_attempts_total", "Complete LIST attempts by outcome.", "outcome"),
 		pages:         counter("informer_list_page_requests_total", "Individual page requests from listers that expose paging."),
@@ -55,10 +57,17 @@ func NewInformerEventMetrics(cfg InformerEventMetricsConfig) *InformerEventMetri
 	}
 	m.collectors = []prometheus.Collector{m.deliveries, m.drops, m.reconnects, m.ready, m.lists, m.pages, m.projections}
 	if m.decodeVersion != nil {
+		// Recovery LISTs can discover events minutes or hours after publication.
+		buckets := slices.Concat(metrics.LatencyBuckets, []float64{200, 300, 450, 600, 900, 1800, 3600, 7200, 21600})
+		slices.Sort(buckets)
 		m.latency = prometheus.NewHistogramVec(prometheus.HistogramOpts{
-			Namespace: cfg.Namespace, Name: "informer_event_delivery_latency_seconds",
-			Help:    "Time from a published resource version to a live delivery or to an object first seen in a bus recovery LIST after startup.",
-			Buckets: metrics.LatencyBuckets,
+			Namespace:                       namespace,
+			Name:                            "informer_event_delivery_latency_seconds",
+			Help:                            "Time from a published resource version to a live delivery or to an object first seen in a bus recovery LIST after startup.",
+			Buckets:                         slices.Compact(buckets),
+			NativeHistogramBucketFactor:     cfg.MetricsConfig.NativeHistogramBucketFactor,
+			NativeHistogramMaxBucketNumber:  cfg.MetricsConfig.NativeHistogramMaxBucketNumber,
+			NativeHistogramMinResetDuration: time.Hour,
 		}, append(slices.Clone(kind), "source"))
 		m.collectors = append(m.collectors, m.latency)
 	}

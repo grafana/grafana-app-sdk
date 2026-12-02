@@ -15,13 +15,15 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"github.com/grafana/grafana-app-sdk/app"
+	"github.com/grafana/grafana-app-sdk/metrics"
 	"github.com/grafana/grafana-app-sdk/resource"
 	"github.com/grafana/grafana-app-sdk/resourcebus"
 )
 
 func TestEventMetricsSharedAcrossSubscriptions(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		metrics := NewInformerEventMetrics(InformerEventMetricsConfig{Namespace: "sdk_test"})
+		metrics := NewInformerEventMetrics(InformerEventMetricsConfig{MetricsConfig: metrics.Config{Namespace: "sdk_test"}})
 		var published []func(context.Context, resourcebus.Event)
 		subscriber := busSubscribeFunc(func(_ context.Context, _ schema.GroupVersionResource, _ string, publish func(context.Context, resourcebus.Event), _ ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
 			published = append(published, publish)
@@ -69,11 +71,67 @@ sdk_test_informer_bus_ready_subscriptions{group="example.grafana.app",kind="Widg
 	})
 }
 
+func TestEventMetricsSharedAcrossControllers(t *testing.T) {
+	eventMetrics := NewInformerEventMetrics(InformerEventMetricsConfig{})
+	newController := func(namespace string) *InformerController {
+		t.Helper()
+		controller := NewInformerController(InformerControllerConfig{MetricsConfig: metrics.Config{Namespace: namespace}})
+		informer, err := NewPeriodicInformer(listerTestKind, staticLister(), PeriodicInformerOptions{Metrics: eventMetrics})
+		require.NoError(t, err)
+		require.NoError(t, controller.AddInformer(informer, "test"))
+		return controller
+	}
+	first, second := newController("first"), newController("second")
+	operator := New()
+	operator.AddController(first)
+	operator.AddController(second)
+	runner := app.NewMultiRunner()
+	runner.AddRunnable(first)
+	runner.AddRunnable(second)
+	dynamic := app.NewDynamicMultiRunner()
+	dynamic.AddRunnable(first)
+	dynamic.AddRunnable(second)
+	for _, provider := range []metrics.Provider{operator, runner, dynamic} {
+		registry := prometheus.NewRegistry()
+		for _, collector := range provider.PrometheusCollectors() {
+			require.NoError(t, registry.Register(collector), "%T", provider)
+		}
+	}
+}
+
+func TestEventMetricsRecoveryLatencyHistogram(t *testing.T) {
+	eventMetrics := NewInformerEventMetrics(InformerEventMetricsConfig{
+		MetricsConfig: metrics.Config{
+			Namespace:                      "sdk_test",
+			NativeHistogramBucketFactor:    1.1,
+			NativeHistogramMaxBucketNumber: 10,
+		},
+		ResourceVersionTime: func(string) time.Time { return time.Now().Add(-6 * time.Minute) },
+	})
+	eventRecorder(eventMetrics, listerTestKind).delivery(string(DeliveryRelist), "add", "1")
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(eventMetrics.latency)
+	families, err := registry.Gather()
+	require.NoError(t, err)
+	require.Len(t, families, 1)
+	require.Equal(t, "sdk_test_informer_event_delivery_latency_seconds", families[0].GetName())
+	require.Len(t, families[0].GetMetric(), 1)
+	histogram := families[0].GetMetric()[0].GetHistogram()
+	require.NotNil(t, histogram.Schema, "native histogram must be enabled")
+	for _, bucket := range histogram.GetBucket() {
+		if bucket.GetUpperBound() == 450 {
+			require.EqualValues(t, 1, bucket.GetCumulativeCount())
+			return
+		}
+	}
+	t.Fatal("expected a finite bucket covering six minutes of recovery latency")
+}
+
 func TestEventMetricsCountNotificationQueueOverflow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		metrics := NewInformerEventMetrics(InformerEventMetricsConfig{Namespace: "sdk_test"})
+		metrics := NewInformerEventMetrics(InformerEventMetricsConfig{MetricsConfig: metrics.Config{Namespace: "sdk_test"}})
 		var publish func(context.Context, resourcebus.Event)
 		subscriber := busSubscribeFunc(func(_ context.Context, _ schema.GroupVersionResource, _ string, handler func(context.Context, resourcebus.Event), _ ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
 			publish = handler

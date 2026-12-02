@@ -332,10 +332,13 @@ native type, the callback adapter hands that native type to the handler.
 
 ### Informer event metrics
 
-Create one `operator.InformerEventMetrics` per application and pass it to
-the bus and periodic informers that share a registry. Supply a resource
-version timestamp decoder to measure latency for live events and objects
-first seen during bus recovery after startup. Periodic sweeps count every
+Share one `operator.InformerEventMetrics` across bus and periodic informers
+that use the same registry and metric namespace, including across applications.
+Use distinct namespaces for independent collector sets in the same registry.
+Set the namespace and native histogram settings in
+`InformerEventMetricsConfig.MetricsConfig`. Supply a resource version timestamp
+decoder to measure latency for live events and objects first seen during bus
+recovery after startup. Periodic sweeps count every
 delivery with source `periodic` and keep no history between sweeps.
 Listers that expose individual page requests can record them with
 `operator.RecordInformerListPage`.

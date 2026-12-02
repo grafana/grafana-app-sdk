@@ -16,6 +16,7 @@ import (
 
 	"github.com/grafana/grafana-app-sdk/app"
 	"github.com/grafana/grafana-app-sdk/health"
+	"github.com/grafana/grafana-app-sdk/internal/metricsutil"
 	"github.com/grafana/grafana-app-sdk/k8s"
 	"github.com/grafana/grafana-app-sdk/logging"
 	"github.com/grafana/grafana-app-sdk/metrics"
@@ -738,7 +739,7 @@ func (a *App) RegisterKindConverter(groupKind schema.GroupKind, converter k8s.Co
 // Attempting to register the Collectors returned by Runner().PrometheusCollectors in addition to the Collectors
 // returned by this function will result in duplicate metrics.
 func (a *App) PrometheusCollectors() []prometheus.Collector {
-	return append(a.collectors, a.runner.PrometheusCollectors()...)
+	return metricsutil.DeduplicateCollectors(slices.Concat(a.collectors, a.runner.PrometheusCollectors()))
 }
 
 func (a *App) HealthChecks() []health.Check {

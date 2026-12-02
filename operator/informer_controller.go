@@ -5,14 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"reflect"
-	"slices"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/grafana/grafana-app-sdk/app"
 	"github.com/grafana/grafana-app-sdk/health"
+	"github.com/grafana/grafana-app-sdk/internal/metricsutil"
 	"github.com/grafana/grafana-app-sdk/logging"
 	"github.com/grafana/grafana-app-sdk/metrics"
 	"github.com/grafana/grafana-app-sdk/resource"
@@ -386,16 +385,7 @@ func (c *InformerController) PrometheusCollectors() []prometheus.Collector {
 			collectors = append(collectors, cast.PrometheusCollectors()...)
 		}
 	})
-	seen := make(map[prometheus.Collector]struct{}, len(collectors))
-	return slices.DeleteFunc(collectors, func(collector prometheus.Collector) bool {
-		// Collectors shared by several informers should be registered once.
-		if !reflect.ValueOf(collector).Comparable() {
-			return false
-		}
-		_, duplicate := seen[collector]
-		seen[collector] = struct{}{}
-		return duplicate
-	})
+	return metricsutil.DeduplicateCollectors(collectors)
 }
 
 // HealthChecks
