@@ -36,10 +36,16 @@ type pagedIdentityLister struct {
 }
 
 func (l pagedIdentityLister) List(ctx context.Context) ([]resource.Object, string, error) {
+	projection := informermetrics.ProjectionMetadata
 	objects, version, err := collectListPages(ctx, func(ctx context.Context, token string) (listPage, error) {
 		page, err := l.read(ctx, metav1.ListOptions{Limit: l.pageSize, Continue: token})
 		if err != nil {
 			return listPage{}, err
+		}
+		// Metadata lists have a dedicated type. Other PageFuncs may return
+		// custom projections that cannot be inferred from their list type.
+		if _, metadata := page.(*metav1.PartialObjectMetadataList); !metadata {
+			projection = informermetrics.ProjectionUnknown
 		}
 		accessor, err := meta.ListAccessor(page)
 		if err != nil {
@@ -63,7 +69,7 @@ func (l pagedIdentityLister) List(ctx context.Context) ([]resource.Object, strin
 		return listPage{objects: objects, version: accessor.GetResourceVersion(), next: accessor.GetContinue()}, nil
 	})
 	if err == nil {
-		informermetrics.RecordIdentityListProjection(ctx, "full")
+		informermetrics.RecordIdentityListProjection(ctx, projection)
 	}
 	return objects, version, err
 }

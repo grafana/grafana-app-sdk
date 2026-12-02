@@ -181,8 +181,12 @@ func (b *BusInformerWithRecovery) Run(ctx context.Context) error {
 
 func (b *BusInformerWithRecovery) initializeMetrics() {
 	b.record.InitializeList()
+	b.record.InitializeDeliveries(string(DeliveryLive), "add", "update", "delete")
+	b.record.InitializeDeliveries(string(DeliveryRelist), "add", "update", "delete")
 	b.record.InitializeDrops(informermetrics.DropInvalidVersion, informermetrics.DropSuperseded)
-	if b.getObject != nil {
+	if b.getObject == nil {
+		b.record.InitializeIdentityProjections()
+	} else {
 		b.record.InitializeDrops(informermetrics.DropUnreadable, informermetrics.DropUnavailableDeletePayload)
 	}
 }
@@ -541,14 +545,13 @@ func (d busDelivery) observation() (action, version string) {
 }
 
 func (b *BusInformerWithRecovery) dispatchChange(d busDelivery) {
-	if d.ctx.Err() != nil || len(b.handlers) == 0 {
-		return
-	}
-	action, version := d.observation()
-	b.record.Delivery(string(DeliveryFromContext(d.ctx)), action, version)
-	for _, handler := range b.handlers {
+	for i, handler := range b.handlers {
 		if d.ctx.Err() != nil {
 			return
+		}
+		if i == 0 {
+			action, version := d.observation()
+			b.record.Delivery(string(DeliveryFromContext(d.ctx)), action, version)
 		}
 		err := withInformerEventTimeout(d.ctx, b.timeout, handler, func(ctx context.Context) error {
 			// The snapshot and queued deliveries own their objects. A watcher may

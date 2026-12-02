@@ -171,6 +171,10 @@ func (p *PeriodicInformer) Run(ctx context.Context) error {
 	defer close(p.stopped)
 	p.record = informermetrics.NewRecorder(ctx, p.kind)
 	p.record.InitializeList()
+	if p.detail == WatchDetailIdentity {
+		p.record.InitializeIdentityProjections()
+	}
+	p.record.InitializeDeliveries("periodic", "add")
 
 	for ctx.Err() == nil {
 		delay := p.opts.ResyncInterval
@@ -204,16 +208,16 @@ func (p *PeriodicInformer) sweep(ctx context.Context) error {
 		if ctx.Err() != nil {
 			break
 		}
-		if len(p.handlers) > 0 {
-			p.record.Delivery("periodic", "add", "")
-		}
-		for _, handler := range p.handlers {
+		for i, handler := range p.handlers {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			delivered := obj
 			if len(p.handlers) > 1 {
 				delivered = obj.Copy()
+			}
+			if i == 0 {
+				p.record.Delivery("periodic", "add", "")
 			}
 			err := withInformerEventTimeout(ctx, p.opts.EventTimeout, handler, func(eventCtx context.Context) error {
 				return handler.Add(eventCtx, delivered)

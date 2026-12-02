@@ -49,6 +49,8 @@ func TestEventMetricsSharedAcrossSubscriptions(t *testing.T) {
 		go func() { done <- controller.Run(ctx) }()
 		require.NoError(t, b1.WaitForSync(ctx))
 		require.NoError(t, b2.WaitForSync(ctx))
+		const deliveries = "sdk_test_informer_event_deliveries_total"
+		require.Equal(t, map[string]float64{"add": 0, "delete": 0}, gatheredCounterValues(t, registry, deliveries, "action"))
 		for range 2 {
 			publish := <-published
 			publish(ctx, resourcebus.Event{Verb: resourcebus.VerbAdded, Name: "item"})
@@ -57,7 +59,7 @@ func TestEventMetricsSharedAcrossSubscriptions(t *testing.T) {
 		// Initializing another informer must leave other ready handles counted.
 		informermetrics.NewBusRecorder(ctx, listerTestKind)
 		require.EqualValues(t, 2, gatheredMetric(t, registry, family).GetGauge().GetValue())
-		require.EqualValues(t, 2, gatheredMetric(t, registry, "sdk_test_informer_event_deliveries_total").GetCounter().GetValue())
+		require.Equal(t, map[string]float64{"add": 2, "delete": 0}, gatheredCounterValues(t, registry, deliveries, "action"))
 		cancel()
 		require.NoError(t, <-done)
 		require.Zero(t, gatheredMetric(t, registry, family).GetGauge().GetValue())
@@ -118,6 +120,35 @@ func TestEventMetricsCountNotificationQueueOverflow(t *testing.T) {
 		cancel()
 		require.NoError(t, <-done)
 	})
+}
+
+func TestEventMetricsSkipCanceledNotifications(t *testing.T) {
+	eventMetrics := metrics.NewInformerEventMetrics(metrics.InformerEventMetricsConfig{
+		ResourceVersionTime: func(string) time.Time { return time.Now().Add(-time.Second) },
+	})
+	subscriber := busSubscribeFunc(func(context.Context, schema.GroupVersionResource, string, func(context.Context, resourcebus.Event), ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
+		return &testBusSubscription{}, nil
+	})
+	informer, err := newBusInformer(listerTestKind, subscriber, BusInformerOptions{})
+	require.NoError(t, err)
+	handler := func(context.Context, resource.Object) error {
+		t.Error("canceled notification reached the handler")
+		return nil
+	}
+	require.NoError(t, informer.AddEventHandler(&SimpleWatcher{AddFunc: handler, DeleteFunc: handler}))
+	informer.record = recorder(t, eventMetrics)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, verb := range []resourcebus.Verb{resourcebus.VerbAdded, resourcebus.VerbDeleted} {
+		informer.handleNotification(ctx, resourcebus.Event{Verb: verb, Name: "item", ResourceVersion: "1"})
+	}
+
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(eventMetrics.PrometheusCollectors()...)
+	families, err := registry.Gather()
+	require.NoError(t, err)
+	require.Empty(t, families, "canceled notifications must record neither deliveries nor latency")
 }
 
 func TestEventMetricsCountInvalidNotifications(t *testing.T) {
@@ -186,7 +217,7 @@ func TestEventMetricsExposeListFailuresBeforeFirstAttempt(t *testing.T) {
 				var informer Informer
 				var err error
 				if mode == "periodic" {
-					informer, err = NewPeriodicInformer(listerTestKind, lister, PeriodicInformerOptions{ErrorHandler: ignoreError})
+					informer, err = NewIdentityPeriodicInformer(listerTestKind, lister, PeriodicInformerOptions{ErrorHandler: ignoreError})
 				} else {
 					informer, err = NewBusInformerWithRecovery(listerTestKind, subscriber, lister, BusInformerOptions{ErrorHandler: ignoreError}, BusRecoveryOptions{})
 				}
@@ -199,6 +230,9 @@ func TestEventMetricsExposeListFailuresBeforeFirstAttempt(t *testing.T) {
 				const requests, failures = "informer_list_requests_total", "informer_list_errors_total"
 				require.Zero(t, gatheredMetric(t, registry, requests).GetCounter().GetValue())
 				require.Zero(t, gatheredMetric(t, registry, failures).GetCounter().GetValue())
+				require.Zero(t, gatheredMetric(t, registry, "informer_list_page_requests_total").GetCounter().GetValue())
+				require.Equal(t, map[string]float64{"keys": 0, "full": 0, "metadata": 0, "unknown": 0},
+					gatheredCounterValues(t, registry, "informer_list_identity_projections_total", "projection"))
 				close(finish)
 				synctest.Wait()
 				require.EqualValues(t, 1, gatheredMetric(t, registry, requests).GetCounter().GetValue())
@@ -267,24 +301,34 @@ func TestEventMetricsCountActualPages(t *testing.T) {
 }
 
 func TestEventMetricsCountNativeListPages(t *testing.T) {
-	native, err := NewPagedIdentityLister(listerTestKind, func(_ context.Context, opts metav1.ListOptions) (runtime.Object, error) {
-		page := &resource.UntypedList{}
-		if opts.Continue == "" {
-			page.SetContinue("next")
-		}
-		return page, nil
-	}, 0)
-	require.NoError(t, err)
-	fallback, err := NewIdentityLister(listerTestKind, nil, native)
-	require.NoError(t, err)
-	for _, lister := range []ResourceLister{native, fallback} {
-		m := metrics.NewInformerEventMetrics(metrics.InformerEventMetricsConfig{})
-		_, _, err := lister.List(recorder(t, m).ListContext(t.Context()))
-		require.NoError(t, err)
-		registry := prometheus.NewRegistry()
-		registry.MustRegister(m.PrometheusCollectors()...)
-		require.EqualValues(t, 2, gatheredMetric(t, registry, "informer_list_page_requests_total").GetCounter().GetValue())
-		require.Equal(t, map[string]float64{"full": 1}, gatheredCounterValues(t, registry, "informer_list_identity_projections_total", "projection"))
+	for _, projection := range []string{"metadata", "unknown"} {
+		t.Run(projection, func(t *testing.T) {
+			native, err := NewPagedIdentityLister(listerTestKind, func(_ context.Context, opts metav1.ListOptions) (runtime.Object, error) {
+				var page interface {
+					runtime.Object
+					metav1.ListInterface
+				} = &metav1.PartialObjectMetadataList{}
+				if projection == "unknown" && opts.Continue != "" {
+					page = &resource.UntypedList{}
+				}
+				if opts.Continue == "" {
+					page.SetContinue("next")
+				}
+				return page, nil
+			}, 0)
+			require.NoError(t, err)
+			fallback, err := NewIdentityLister(listerTestKind, nil, native)
+			require.NoError(t, err)
+			for _, lister := range []ResourceLister{native, fallback} {
+				m := metrics.NewInformerEventMetrics(metrics.InformerEventMetricsConfig{})
+				_, _, err := lister.List(recorder(t, m).ListContext(t.Context()))
+				require.NoError(t, err)
+				registry := prometheus.NewRegistry()
+				registry.MustRegister(m.PrometheusCollectors()...)
+				require.EqualValues(t, 2, gatheredMetric(t, registry, "informer_list_page_requests_total").GetCounter().GetValue())
+				require.Equal(t, map[string]float64{projection: 1}, gatheredCounterValues(t, registry, "informer_list_identity_projections_total", "projection"))
+			}
+		})
 	}
 }
 
@@ -316,14 +360,22 @@ func TestEventMetricsCountIdentityProjection(t *testing.T) {
 			}
 		})
 	}
+	stock, err := NewClientLister(mockListWatchClient{ListIntoFunc: func(_ context.Context, _ string, _ resource.ListOptions, into resource.ListObject) error {
+		into.SetItems([]resource.Object{listerObj("item")})
+		return nil
+	}}, listerTestKind, ClientListerOptions{})
+	require.NoError(t, err)
+	custom := staticLister(listerObj("item"))
 	for _, projection := range []struct {
-		keys ResourceKeyLister
-		want string
+		keys     ResourceKeyLister
+		fallback ResourceLister
+		want     string
 	}{
-		{keys: keys(nil), want: "keys"},
-		{keys: keys(ErrProjectionUnsupported), want: "full"},
+		{keys: keys(nil), fallback: stock, want: "keys"},
+		{keys: keys(ErrProjectionUnsupported), fallback: stock, want: "full"},
+		{keys: keys(ErrProjectionUnsupported), fallback: custom, want: "unknown"},
 	} {
-		lister, err := NewIdentityLister(listerTestKind, projection.keys, staticLister(listerObj("item")))
+		lister, err := NewIdentityLister(listerTestKind, projection.keys, projection.fallback)
 		require.NoError(t, err)
 		wrapped, err := NewIdentityLister(listerTestKind, nil, lister)
 		require.NoError(t, err)

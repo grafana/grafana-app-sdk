@@ -21,6 +21,13 @@ const (
 	DropUnavailableDeletePayload = "unavailable_delete_payload"
 )
 
+const (
+	ProjectionKeys     = "keys"
+	ProjectionFull     = "full"
+	ProjectionMetadata = "metadata"
+	ProjectionUnknown  = "unknown"
+)
+
 // Collectors holds the Prometheus vectors shared across informers.
 type Collectors struct {
 	collectors    []prometheus.Collector
@@ -109,6 +116,15 @@ func NewBusRecorder(ctx context.Context, kind resource.Kind) Recorder {
 
 func (r Recorder) Enabled() bool { return r.metrics != nil }
 
+func (r Recorder) InitializeDeliveries(source string, actions ...string) {
+	if r.metrics == nil {
+		return
+	}
+	for _, action := range actions {
+		r.metrics.deliveries.WithLabelValues(r.labels[0], r.labels[1], r.labels[2], source, action)
+	}
+}
+
 func (r Recorder) Delivery(source, action, version string) {
 	if r.metrics == nil {
 		return
@@ -166,9 +182,20 @@ func (r Recorder) RecordList(err error) {
 }
 
 func (r Recorder) InitializeList() {
-	if r.metrics != nil {
-		r.metrics.listRequests.WithLabelValues(r.labels...)
-		r.metrics.listErrors.WithLabelValues(r.labels...)
+	if r.metrics == nil {
+		return
+	}
+	r.metrics.listRequests.WithLabelValues(r.labels...)
+	r.metrics.listErrors.WithLabelValues(r.labels...)
+	r.metrics.pages.WithLabelValues(r.labels...)
+}
+
+func (r Recorder) InitializeIdentityProjections() {
+	if r.metrics == nil {
+		return
+	}
+	for _, projection := range []string{ProjectionKeys, ProjectionFull, ProjectionMetadata, ProjectionUnknown} {
+		r.metrics.projections.WithLabelValues(r.labels[0], r.labels[1], r.labels[2], projection)
 	}
 }
 

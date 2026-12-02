@@ -189,6 +189,7 @@ func (b *busInformer) runOnce(ctx context.Context, run func(context.Context) err
 }
 
 func (b *busInformer) run(ctx context.Context) error {
+	b.record.InitializeDeliveries(string(DeliveryLive), "add", "delete")
 	sub, err := b.subscribe(ctx, busSubscriptionHooks{})
 	if err != nil {
 		if ctx.Err() != nil {
@@ -315,7 +316,7 @@ func (b *busInformer) enqueue(ctx context.Context, event resourcebus.Event, onOv
 }
 
 func (b *busInformer) handleNotification(ctx context.Context, event resourcebus.Event) {
-	if !b.acceptEvent(event) {
+	if ctx.Err() != nil || !b.acceptEvent(event) {
 		return
 	}
 	ctx = ContextWithAnnouncedVersion(ContextWithDelivery(ctx, DeliveryLive), event.ResourceVersion)
@@ -323,24 +324,16 @@ func (b *busInformer) handleNotification(ctx context.Context, event resourcebus.
 	obj := b.kind.NewIdentityObject(id, event.ResourceVersion)
 	switch event.Verb {
 	case resourcebus.VerbAdded, resourcebus.VerbModified:
-		b.recordNotification("add", event.ResourceVersion)
-		b.dispatch(ctx, obj, func(ctx context.Context, w ResourceWatcher, target resource.Object) error {
+		b.dispatch(ctx, obj, "add", func(ctx context.Context, w ResourceWatcher, target resource.Object) error {
 			return w.Add(ctx, target)
 		})
 	case resourcebus.VerbDeleted:
-		b.recordNotification("delete", event.ResourceVersion)
-		b.dispatch(ctx, obj, func(ctx context.Context, w ResourceWatcher, target resource.Object) error {
+		b.dispatch(ctx, obj, "delete", func(ctx context.Context, w ResourceWatcher, target resource.Object) error {
 			return w.Delete(ctx, target)
 		})
 	default:
 		b.record.Drop(informermetrics.DropUnsupportedVerb)
 		b.reportError(ctx, fmt.Errorf("unknown bus verb %q", event.Verb))
-	}
-}
-
-func (b *busInformer) recordNotification(action, version string) {
-	if len(b.handlers) > 0 {
-		b.record.Delivery(string(DeliveryLive), action, version)
 	}
 }
 
@@ -355,14 +348,17 @@ func (b *busInformer) acceptEvent(event resourcebus.Event) bool {
 	return true
 }
 
-func (b *busInformer) dispatch(ctx context.Context, obj resource.Object, fn func(context.Context, ResourceWatcher, resource.Object) error) {
-	for _, handler := range b.handlers {
+func (b *busInformer) dispatch(ctx context.Context, obj resource.Object, action string, fn func(context.Context, ResourceWatcher, resource.Object) error) {
+	for i, handler := range b.handlers {
 		if ctx.Err() != nil {
 			return
 		}
 		target := obj
 		if len(b.handlers) > 1 {
 			target = obj.Copy()
+		}
+		if i == 0 {
+			b.record.Delivery(string(DeliveryLive), action, AnnouncedVersionFromContext(ctx))
 		}
 		err := withInformerEventTimeout(ctx, b.timeout, handler, func(eventCtx context.Context) error {
 			return fn(eventCtx, handler, target)
