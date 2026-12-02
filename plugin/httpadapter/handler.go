@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/textproto"
+	"slices"
 	"strings"
 
 	"google.golang.org/grpc/codes"
@@ -71,44 +73,88 @@ func isCredentialHeader(key string) bool {
 	return false
 }
 
-func requestFromHTTP(r *http.Request) (*pluginv3.CallRouteRequest, error) {
-	var body []byte
-	if r.Body != nil {
-		var err error
-		body, err = io.ReadAll(r.Body)
+// maxBodyPrealloc bounds how much of a request body's declared length is
+// allocated before it is read, so a request can't claim a large body to make
+// the host allocate memory it never sends.
+const maxBodyPrealloc = 1 << 20
+
+// readBody uses the declared length as a bounded allocation hint. It still
+// reads to EOF when the body is longer or shorter than declared.
+func readBody(r *http.Request) ([]byte, error) {
+	if r.Body == nil || r.Body == http.NoBody {
+		return nil, nil
+	}
+	if r.ContentLength <= 0 {
+		return io.ReadAll(r.Body)
+	}
+	// One byte more than the body, so reading it to EOF does not grow the
+	// buffer.
+	b := make([]byte, 0, min(r.ContentLength, maxBodyPrealloc)+1)
+	for {
+		n, err := r.Body.Read(b[len(b):cap(b)])
+		b = b[:len(b)+n]
 		if err != nil {
-			return nil, err
+			// As io.ReadAll, which a wrapped EOF does not end either.
+			if err == io.EOF { //nolint:errorlint // Read returns io.EOF itself.
+				return b, nil
+			}
+			return b, err
 		}
+		if len(b) == cap(b) {
+			// Double capacity to avoid repeatedly copying large bodies.
+			b = slices.Grow(b, cap(b))
+		}
+	}
+}
+
+// requestStrings holds a request's string fields, which the generated
+// messages keep as pointers, so they take one allocation instead of one
+// each.
+type requestStrings struct {
+	method, path, url, group, version, namespace string
+}
+
+func requestFromHTTP(r *http.Request) (*pluginv3.CallRouteRequest, error) {
+	body, err := readBody(r)
+	if err != nil {
+		return nil, err
 	}
 
 	headers := make(map[string]*pluginv3.StringList, len(r.Header))
+	// Allocated together rather than one per header. The messages are never
+	// copied, only referenced in place.
+	lists := make([]pluginv3.StringList, len(r.Header))
 	for key, values := range r.Header {
 		if isCredentialHeader(key) {
 			continue
 		}
-		headers[key] = pluginv3.StringList_builder{Values: values}.Build()
+		list := &lists[len(headers)]
+		list.SetValues(values)
+		headers[key] = list
 	}
 
-	req := &pluginv3.CallRouteRequest{}
-	req.SetMethod(r.Method)
-	// Use the URL path as a generic fallback. App Platform hosts override this
-	// below with the path relative to the registered route.
-	req.SetPath(r.URL.Path)
-	req.SetUrl(r.URL.String())
-	req.SetHeaders(headers)
+	strs := &requestStrings{
+		method: r.Method,
+		// The URL path is a generic fallback. App Platform hosts set the path
+		// relative to the registered route in the RouteInfo.
+		path: r.URL.Path,
+		url:  r.URL.String(),
+	}
+	build := pluginv3.CallRouteRequest_builder{
+		Method:  &strs.method,
+		Path:    &strs.path,
+		Url:     &strs.url,
+		Headers: headers,
+	}
 	if len(body) > 0 {
-		req.SetBody(body)
+		build.Body = body
 	}
 	if info, ok := RouteInfoFromContext(r.Context()); ok {
-		req.SetGroup(info.Group)
-		req.SetVersion(info.Version)
-		req.SetNamespace(info.Namespace)
-		req.SetPath(info.Path)
-		if info.Parent != nil {
-			req.SetParent(info.Parent)
-		}
+		strs.group, strs.version, strs.namespace, strs.path = info.Group, info.Version, info.Namespace, info.Path
+		build.Group, build.Version, build.Namespace = &strs.group, &strs.version, &strs.namespace
+		build.Parent = info.Parent
 	}
-	return req, nil
+	return build.Build(), nil
 }
 
 func forwardResponse(w http.ResponseWriter, stream pluginv3.RouteService_CallRouteClient) {
@@ -136,7 +182,8 @@ func forwardResponse(w http.ResponseWriter, stream pluginv3.RouteService_CallRou
 			wroteHeader = true
 		}
 
-		if _, err := w.Write(resp.GetBody()); err != nil {
+		// The plugin writes its own response, which the adapter forwards as is.
+		if _, err := w.Write(resp.GetBody()); err != nil { //nolint:gosec // G705: see above
 			return
 		}
 		// Flushing is best effort: a writer that can't flush still receives
@@ -212,11 +259,20 @@ func writeResponseHeader(w http.ResponseWriter, resp *pluginv3.CallRouteResponse
 		return errors.New("invalid HTTP status code")
 	}
 
-	for key, values := range resp.GetHeaders() {
-		for _, value := range values.GetValues() {
-			w.Header().Add(key, value)
-		}
-	}
+	addHeaders(w.Header(), resp.GetHeaders())
 	w.WriteHeader(code)
 	return nil
+}
+
+// addHeaders appends each header's values in one operation, preserving any
+// values already set by the host without aliasing the plugin's slices.
+func addHeaders(h http.Header, headers map[string]*pluginv3.StringList) {
+	for key, list := range headers {
+		values := list.GetValues()
+		if len(values) == 0 {
+			continue
+		}
+		key = textproto.CanonicalMIMEHeaderKey(key)
+		h[key] = append(h[key], values...)
+	}
 }
