@@ -72,6 +72,7 @@ func keysListerFor(kind resource.Kind, factory KeyListerFactory, full ResourceLi
 
 // NewIdentityLister returns identities from keys, or projects the fallback LIST
 // when keys is nil or the adapter explicitly reports unsupported projection.
+// The fallback preserves creation timestamps when the full objects carry them.
 func NewIdentityLister(kind resource.Kind, keys ResourceKeyLister, fallback ResourceLister) (ResourceLister, error) {
 	if kind.Schema == nil || fallback == nil {
 		return nil, errors.New("identity lister requires a kind and fallback lister")
@@ -99,7 +100,9 @@ func (l identityLister) List(ctx context.Context) ([]resource.Object, string, er
 	}
 	identities := make([]resource.Object, 0, len(items))
 	for _, obj := range items {
-		identities = append(identities, newIdentityObject(l.kind, obj.GetNamespace(), obj.GetName(), obj.GetResourceVersion()))
+		identity := l.kind.NewIdentityObject(obj.GetStaticMetadata().Identifier(), obj.GetResourceVersion())
+		identity.SetCreationTimestamp(obj.GetCreationTimestamp())
+		identities = append(identities, identity)
 	}
 	return identities, rv, nil
 }
@@ -117,19 +120,11 @@ func (l identityLister) listKeys(ctx context.Context) ([]resource.Object, string
 		if key.Name == "" {
 			return nil, "", fmt.Errorf("keys snapshot at %q contains an empty name", rv)
 		}
-		items = append(items, newIdentityObject(l.kind, key.Namespace, key.Name, key.ResourceVersion))
+		id := resource.Identifier{Namespace: key.Namespace, Name: key.Name}
+		items = append(items, l.kind.NewIdentityObject(id, key.ResourceVersion))
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}
 	return items, rv, nil
-}
-
-func newIdentityObject(kind resource.Kind, namespace, name, rv string) resource.Object {
-	obj := kind.ZeroValue()
-	obj.SetGroupVersionKind(kind.GroupVersionKind())
-	obj.SetNamespace(namespace)
-	obj.SetName(name)
-	obj.SetResourceVersion(rv)
-	return obj
 }

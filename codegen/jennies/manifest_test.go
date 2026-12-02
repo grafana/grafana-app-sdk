@@ -267,6 +267,42 @@ func TestProcessKindVersion_Extensions(t *testing.T) {
 	}
 }
 
+func TestProcessKindVersion_UI(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		ui       *codegen.KindUI
+		expected *app.ManifestVersionKindUI
+	}{
+		{name: "unset"},
+		{name: "empty", ui: &codegen.KindUI{}},
+		{
+			name: "set",
+			ui: &codegen.KindUI{
+				Icon: "apps", Route: "/a/foo/widgets/{name}", CreateRoute: "/a/foo/widgets/new", Label: "widget", LabelPlural: "widgets",
+			},
+			expected: &app.ManifestVersionKindUI{
+				Icon: "apps", Route: "/a/foo/widgets/{name}", CreateRoute: "/a/foo/widgets/new", Label: "widget", LabelPlural: "widgets",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mver, err := processKindVersion(codegen.VersionedKind{
+				Kind:         "Foo",
+				PluralName:   "Foos",
+				Scope:        "Namespaced",
+				FolderScoped: true,
+				Extensions:   &codegen.KindExtensions{UI: tc.ui},
+			}, "v1", false)
+			require.NoError(t, err)
+			var ui *app.ManifestVersionKindUI
+			if mver.Extensions != nil {
+				ui = mver.Extensions.UI
+			}
+			assert.Equal(t, tc.expected, ui)
+		})
+	}
+}
+
 func TestProcessKindVersion_Embed(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
