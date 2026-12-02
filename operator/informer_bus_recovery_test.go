@@ -9,6 +9,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -137,6 +139,7 @@ func TestBusRecoveryDegradedStartAndReconnect(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
+		eventMetrics := NewInformerEventMetrics(InformerEventMetricsConfig{})
 		var attempts atomic.Int64
 		recovered := &testBusSubscription{}
 		subscriber := busSubscribeFunc(func(context.Context, schema.GroupVersionResource, string, func(context.Context, resourcebus.Event), ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
@@ -149,23 +152,32 @@ func TestBusRecoveryDegradedStartAndReconnect(t *testing.T) {
 		informer, err := NewBusInformerWithRecovery(listerTestKind, subscriber, listerFunc(func(context.Context) ([]resource.Object, string, error) {
 			lists.Add(1)
 			return nil, "100", nil
-		}), BusInformerOptions{ErrorHandler: func(context.Context, error) {}}, BusRecoveryOptions{
+		}), BusInformerOptions{ErrorHandler: func(context.Context, error) {}, Metrics: eventMetrics}, BusRecoveryOptions{
 			AllowDegradedStart: true,
 			ResyncInterval:     time.Hour,
 		})
 		require.NoError(t, err)
+		registry := prometheus.NewRegistry()
+		registry.MustRegister(informer.PrometheusCollectors()...)
 		done := make(chan error, 1)
 		go func() { done <- informer.Run(ctx) }()
 		require.NoError(t, informer.WaitForSync(ctx))
 		synctest.Wait()
 		require.Equal(t, int64(1), lists.Load())
+		count, err := testutil.GatherAndCount(registry, "informer_bus_ready_subscriptions")
+		require.NoError(t, err)
+		require.Equal(t, 1, count, "the zero gauge must already be published")
+		ready := eventMetrics.ready.WithLabelValues(metricKindLabels(listerTestKind)...)
+		require.Zero(t, testutil.ToFloat64(ready))
 		time.Sleep(busRetryInterval * 2)
 		synctest.Wait()
 		require.Equal(t, int64(2), attempts.Load())
 		require.Equal(t, int64(2), lists.Load())
+		require.Equal(t, float64(1), testutil.ToFloat64(ready))
 		cancel()
 		require.NoError(t, <-done)
 		require.True(t, recovered.closed)
+		require.Zero(t, testutil.ToFloat64(ready))
 	})
 }
 
