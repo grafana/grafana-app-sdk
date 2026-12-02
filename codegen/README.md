@@ -3,9 +3,9 @@
 The `codegen` package (and its child packages) is responsible for all app-sdk code generation.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../docs/diagrams/codegen_dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="../docs/diagrams/codegen_light.png">
-  <img alt="A diagram of how aspects of a kind are encapsulated" src="../docs/diagrams/codegen_light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/grafana/grafana-app-sdk/v0.63.7/docs/diagrams/codegen_dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/grafana/grafana-app-sdk/v0.63.7/docs/diagrams/codegen_light.png">
+  <img alt="A diagram of how aspects of a kind are encapsulated" src="https://raw.githubusercontent.com/grafana/grafana-app-sdk/v0.63.7/docs/diagrams/codegen_light.png">
 </picture>
 
 To add new codegen functionality, you will need to add a jenny in `codegen/jennies`, and then add that jenny to a generator function for each source type (right now, only [cuekind/generators.go](cuekind/generators.go)).
