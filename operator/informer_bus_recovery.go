@@ -433,11 +433,14 @@ func withFallbackGVK(gvk, fallback schema.GroupVersionKind) schema.GroupVersionK
 }
 
 type busDelivery struct {
-	ctx              context.Context
-	old              resource.Object
-	current          resource.Object
-	flushed          chan struct{}
-	priorIncarnation bool
+	ctx     context.Context
+	old     resource.Object
+	current resource.Object
+	flushed chan struct{}
+
+	// replacementDelete marks the synthetic delete for the old UID when a new
+	// object takes its name. The announced version dates the new object.
+	replacementDelete bool
 }
 
 func (b *BusInformerWithRecovery) startDeliveryWorkers(ctx context.Context, workers *sync.WaitGroup) {
@@ -486,7 +489,7 @@ func (b *BusInformerWithRecovery) waitForInitialDeliveries(ctx context.Context) 
 
 func (b *BusInformerWithRecovery) deliverChange(ctx context.Context, old, current resource.Object) {
 	if busObjectReplaced(old, current) {
-		b.queueDelivery(busDelivery{ctx: ctx, old: old, priorIncarnation: true})
+		b.queueDelivery(busDelivery{ctx: ctx, old: old, replacementDelete: true})
 		old = nil
 	}
 	b.queueDelivery(busDelivery{ctx: ctx, old: old, current: current})
@@ -518,8 +521,7 @@ func (d busDelivery) observation() (action, version string) {
 	version = AnnouncedVersionFromContext(d.ctx)
 	switch {
 	case d.current == nil:
-		if d.priorIncarnation {
-			// A replacement announcement dates the new object.
+		if d.replacementDelete {
 			version = ""
 		}
 		return "delete", version
