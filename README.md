@@ -11,16 +11,15 @@ The `grafana-app-sdk` is an SDK for building apps on the Grafana App Platform. I
 
 ## Documentation
 
-**Start with the [Grafana App Platform developer guide](https://github.com/grafana/deployment_tools/blob/master/docs/grafana-app-platform/developer-guide/index.md).** It covers building, deploying, and operating apps on the App Platform, and it replaces the docs that used to live in this repository.
+> ## [Grafana App Platform developer guide →](https://github.com/grafana/deployment_tools/blob/master/docs/grafana-app-platform/developer-guide/index.md)
+>
+> **Start here.** The guide covers building, deploying, and operating apps on the App Platform, and it replaces the docs that used to live in this repository.
 
 For Go API documentation, see [pkg.go.dev](https://pkg.go.dev/github.com/grafana/grafana-app-sdk#section-directories). Many packages also have a `README.md` with usage examples.
 
 ### Previous documentation
 
-The docs that used to be in this repository are no longer maintained. They are kept at the [`v0.63.7` tag](https://github.com/grafana/grafana-app-sdk/tree/v0.63.7/docs) for reference, and may not match the current SDK:
-
-- [Issue tracker tutorial](https://github.com/grafana/grafana-app-sdk/tree/v0.63.7/docs/tutorials/issue-tracker)
-- [CLI reference](https://github.com/grafana/grafana-app-sdk/blob/v0.63.7/docs/cli.md)
+The docs that used to be in this repository are no longer maintained. They are kept at the [`v0.63.7` tag](https://github.com/grafana/grafana-app-sdk/tree/v0.63.7/docs) for reference.
 
 Migration guides for breaking changes stay in this repository, in [docs/migrations](docs/migrations/README.md).
 
