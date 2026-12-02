@@ -338,12 +338,30 @@ SchemaWithOperatorState: Schema & {
 #KindExtensions: {
 	// provisioning declares whether provisioning (Git Sync) manages this kind.
 	provisioning?: #KindProvisioning
+	// ui declares how user interfaces display this kind.
+	ui?: #KindUI
 }
 
 // #KindProvisioning declares whether provisioning (Git Sync) manages a kind.
 #KindProvisioning: {
 	// enabled declares whether provisioning manages resources of this kind.
 	enabled: bool | *false
+}
+
+// #KindUI declares how user interfaces display a kind.
+#KindUI: {
+	// icon is the name of a Grafana UI icon for the kind.
+	icon?: string
+	// route is the path of the page of one resource, such as "/a/my-app/widgets/{name}".
+	// User interfaces replace {name} with the name of the resource.
+	route?: string
+	// createRoute is the path of the page that creates a resource of the kind, such as "/a/my-app/widgets/new".
+	createRoute?: string
+	// label is the English name of the kind as it reads inside a sentence, such as "widget".
+	// Without it, user interfaces use kind.
+	label?: string
+	// labelPlural is the plural of label, such as "widgets". Without it, user interfaces use pluralName.
+	labelPlural?: string
 }
 
 // #KindEmbed defines the embedding document independently of search fields.

@@ -126,11 +126,21 @@ type KindSearch struct {
 // TODO: keep untyped keys for app-defined extensions, such as "kgatlas.ext.grafana.app".
 type KindExtensions struct {
 	Provisioning *KindProvisioning `json:"provisioning,omitempty"`
+	UI           *KindUI           `json:"ui,omitempty"`
 }
 
 // KindProvisioning declares whether provisioning (Git Sync) manages a kind.
 type KindProvisioning struct {
 	Enabled bool `json:"enabled"`
+}
+
+// KindUI declares how user interfaces display a kind.
+type KindUI struct {
+	Icon        string `json:"icon,omitempty"`
+	Route       string `json:"route,omitempty"`
+	CreateRoute string `json:"createRoute,omitempty"`
+	Label       string `json:"label,omitempty"`
+	LabelPlural string `json:"labelPlural,omitempty"`
 }
 
 // KindEmbed defines the embedding document independently of search fields.

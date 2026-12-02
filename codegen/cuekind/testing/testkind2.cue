@@ -14,7 +14,16 @@ testKind2: {
 		}
 	}
 	search: trash: false
-	extensions: provisioning: enabled: true
+	extensions: {
+		provisioning: enabled: true
+		ui: {
+			icon:        "apps"
+			route:       "/a/test-app/testkind2s/{name}"
+			createRoute: "/a/test-app/testkind2s/new"
+			label:       "test kind"
+			labelPlural: "test kinds"
+		}
+	}
 	versions: {
 		"v1": {
 			watch: {
