@@ -346,28 +346,7 @@ func TestPeriodicInformerControllerRetriesWithFreshTimeout(t *testing.T) {
 }
 
 func TestPeriodicListThroughRESTClient(t *testing.T) {
-	var sweep atomic.Int64
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, http.MethodGet, r.Method)
-		assert.Equal(t, "/apis/example.grafana.app/v1/namespaces/default/widgets", r.URL.Path)
-		query := r.URL.Query()
-		assert.Equal(t, "app=test", query.Get("labelSelector"))
-		assert.Equal(t, "1", query.Get("limit"))
-		name, next := "first", "page-2"
-		if token := query.Get("continue"); token != "" {
-			assert.Equal(t, "page-2", token)
-			name, next = "second", ""
-		} else {
-			sweep.Add(1)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"apiVersion":"example.grafana.app/v1","kind":"WidgetList",
-			"metadata":{"resourceVersion":"20","continue":%q},
-			"items":[{"apiVersion":"example.grafana.app/v1","kind":"Widget",
-				"metadata":{"namespace":"default","name":%q},"spec":{"body":"from LIST"}}]}`, next, fmt.Sprintf("%s-%d", name, sweep.Load()))
-	}))
-	t.Cleanup(server.Close)
-	t.Cleanup(server.Client().CloseIdleConnections)
+	server := newPeriodicListTestServer(t)
 
 	kind := listerTestKind
 	kind.Codecs = map[resource.KindEncoding]resource.Codec{resource.KindEncodingJSON: resource.NewJSONCodec()}
@@ -418,87 +397,165 @@ func TestPeriodicListThroughRESTClient(t *testing.T) {
 	}
 }
 
-func TestPeriodicKeysListSelectionAndDelivery(t *testing.T) {
-	synctest.Test(t, testPeriodicKeysListDelivery)
+func newPeriodicListTestServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	var sweep atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodGet, r.Method)
+		assert.Equal(t, "/apis/example.grafana.app/v1/namespaces/default/widgets", r.URL.Path)
+		query := r.URL.Query()
+		assert.Equal(t, "app=test", query.Get("labelSelector"))
+		assert.Equal(t, "1", query.Get("limit"))
+		name, next := "first", "page-2"
+		if token := query.Get("continue"); token != "" {
+			assert.Equal(t, "page-2", token)
+			name, next = "second", ""
+		} else {
+			sweep.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"apiVersion":"example.grafana.app/v1","kind":"WidgetList",
+			"metadata":{"resourceVersion":"20","continue":%q},
+			"items":[{"apiVersion":"example.grafana.app/v1","kind":"Widget",
+				"metadata":{"namespace":"default","name":%q},"spec":{"body":"from LIST"}}]}`, next, fmt.Sprintf("%s-%d", name, sweep.Load()))
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(server.Client().CloseIdleConnections)
+	return server
 }
 
-func testPeriodicKeysListDelivery(t *testing.T) {
-	t.Helper()
-	const (
-		interval = time.Minute
-		retry    = 20 * time.Second
-		pageSize = 1
-		pageTwo  = "page-2"
-	)
-	query := ListWatchOptions{Namespace: listerTestNamespace, LabelFilters: []string{"app=test"}}
-	created := metav1.NewTime(time.Unix(123, 0))
-	pageErr := errors.New("second keys page failed")
-	type addition struct {
-		name, version string
-		created       metav1.Time
-		initial       bool
-	}
-	type fullPage string
-	var mu sync.Mutex
-	var observed []any
-	record := func(event any) {
-		mu.Lock()
-		defer mu.Unlock()
-		observed = append(observed, event)
-	}
-	take := func() []any {
-		synctest.Wait()
-		mu.Lock()
-		defer mu.Unlock()
-		events := observed
-		observed = nil
-		return events
-	}
+func TestPeriodicKeysListSelectionAndDelivery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const interval = time.Minute
+		const retry = 20 * time.Second
+		fixture := &periodicKeysFixture{created: metav1.NewTime(time.Unix(123, 0))}
+		registration := startPeriodicKeysInformer(t, fixture, interval, retry)
 
+		expectedKeys := []periodicAddition{{name: "key-first", version: "15"}, {name: "key-second", version: "16"}}
+		initialKeys := append([]periodicAddition(nil), expectedKeys...)
+		for i := range initialKeys {
+			initialKeys[i].initial = true
+		}
+		require.Equal(t, periodicSweep{keysRequests: 1, additions: initialKeys}, fixture.takeSweep())
+		require.True(t, registration.HasSynced())
+
+		// Each interval may be jittered by up to 10 percent.
+		time.Sleep(interval + interval/10)
+		require.Equal(t, periodicSweep{keysRequests: 1, additions: expectedKeys}, fixture.takeSweep())
+
+		pageError := errors.New("second keys page failed")
+		fixture.setKeysError(pageError)
+		time.Sleep(interval + interval/10)
+		failed := fixture.takeSweep()
+		require.ErrorIs(t, failed.err, pageError)
+		failed.err = nil
+		require.Equal(t, periodicSweep{keysRequests: 1}, failed, "a failed later page must not dispatch or fall back")
+
+		fixture.setKeysError(fmt.Errorf("keys route: %w", ErrProjectionUnsupported))
+		time.Sleep(retry + retry/10)
+		require.Equal(t, periodicSweep{
+			keysRequests: 1,
+			fullPages:    []string{"", "page-2"},
+			additions: []periodicAddition{
+				{name: "full-first", version: "11", created: fixture.created},
+				{name: "full-second", version: "12", created: fixture.created},
+			},
+		}, fixture.takeSweep(), "unsupported projection uses the paginated fallback")
+	})
+}
+
+type periodicAddition struct {
+	name, version string
+	created       metav1.Time
+	initial       bool
+}
+
+type periodicSweep struct {
+	keysRequests int
+	fullPages    []string
+	additions    []periodicAddition
+	err          error
+}
+
+type periodicKeysFixture struct {
+	created   metav1.Time
+	mu        sync.Mutex
+	keysError error
+	sweep     periodicSweep
+}
+
+func (f *periodicKeysFixture) setKeysError(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.keysError = err
+}
+
+func (f *periodicKeysFixture) takeSweep() periodicSweep {
+	synctest.Wait()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	sweep := f.sweep
+	f.sweep = periodicSweep{}
+	return sweep
+}
+
+func (f *periodicKeysFixture) listKeys(_ context.Context) (string, iter.Seq2[ResourceKey, error]) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sweep.keysRequests++
+	keysError := f.keysError
+	return "20", func(yield func(ResourceKey, error) bool) {
+		if errors.Is(keysError, ErrProjectionUnsupported) {
+			yield(ResourceKey{}, keysError)
+			return
+		}
+		if !yield(ResourceKey{Namespace: listerTestNamespace, Name: "key-first", ResourceVersion: "15"}, nil) {
+			return
+		}
+		if keysError != nil {
+			yield(ResourceKey{}, keysError)
+			return
+		}
+		yield(ResourceKey{Namespace: listerTestNamespace, Name: "key-second", ResourceVersion: "16"}, nil)
+	}
+}
+
+func (f *periodicKeysFixture) listFull(opts resource.ListOptions, into resource.ListObject) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sweep.fullPages = append(f.sweep.fullPages, opts.Continue)
+	var obj *resource.UntypedObject
+	switch opts.Continue {
+	case "":
+		into.SetContinue("page-2")
+		obj = listerObj("full-first")
+		obj.SetResourceVersion("11")
+	case "page-2":
+		obj = listerObj("full-second")
+		obj.SetResourceVersion("12")
+	default:
+		return fmt.Errorf("unexpected continue token %q", opts.Continue)
+	}
+	obj.SetCreationTimestamp(f.created)
+	obj.Spec = map[string]any{"body": "from LIST"}
+	into.SetItems([]resource.Object{obj})
+	return nil
+}
+
+func startPeriodicKeysInformer(t *testing.T, fixture *periodicKeysFixture, interval, retry time.Duration) cache.ResourceEventHandlerRegistration {
+	t.Helper()
+	const pageSize = 1
+	query := ListWatchOptions{Namespace: listerTestNamespace, LabelFilters: []string{"app=test"}}
 	client := keyListerFallbackClient{list: func(_ context.Context, namespace string, opts resource.ListOptions, into resource.ListObject) error {
 		assert.Equal(t, query.Namespace, namespace)
 		assert.Equal(t, query.LabelFilters, opts.LabelFilters)
 		assert.Equal(t, pageSize, opts.Limit)
-		record(fullPage(opts.Continue))
-		var obj *resource.UntypedObject
-		switch opts.Continue {
-		case "":
-			into.SetContinue(pageTwo)
-			obj = listerObj("full-first")
-			obj.SetResourceVersion("11")
-		case pageTwo:
-			obj = listerObj("full-second")
-			obj.SetResourceVersion("12")
-		default:
-			return fmt.Errorf("unexpected continue token %q", opts.Continue)
-		}
-		obj.SetCreationTimestamp(created)
-		obj.Spec = map[string]any{"body": "from LIST"}
-		into.SetItems([]resource.Object{obj})
-		return nil
+		return fixture.listFull(opts, into)
 	}}
 	factory := func(kind resource.Kind, opts ClientListerOptions) (ResourceKeyLister, error) {
 		require.Equal(t, listerTestKind, kind)
 		require.Equal(t, ClientListerOptions{ListWatchOptions: query, PageSize: pageSize}, opts)
-		var pass int
-		return keyListFunc(func(context.Context) (string, iter.Seq2[ResourceKey, error]) {
-			pass++
-			record("keys LIST")
-			return "20", func(yield func(ResourceKey, error) bool) {
-				if pass == 4 {
-					yield(ResourceKey{}, fmt.Errorf("keys route: %w", ErrProjectionUnsupported))
-					return
-				}
-				if !yield(ResourceKey{Namespace: query.Namespace, Name: "key-first", ResourceVersion: "15"}, nil) {
-					return
-				}
-				if pass == 3 {
-					yield(ResourceKey{}, pageErr)
-					return
-				}
-				yield(ResourceKey{Namespace: query.Namespace, Name: "key-second", ResourceVersion: "16"}, nil)
-			}
-		}), nil
+		return keyListFunc(fixture.listKeys), nil
 	}
 	defaults := PeriodicListOptions{RetryInterval: retry}
 	informer, err := BuildInformer(InformerRequest{
@@ -512,8 +569,9 @@ func testPeriodicKeysListDelivery(t *testing.T) {
 				Detail: WatchDetailIdentity, Interval: interval, ListPageSize: pageSize,
 			}},
 			ErrorHandler: func(_ context.Context, err error) {
-				assert.ErrorIs(t, err, pageErr)
-				record("LIST error")
+				fixture.mu.Lock()
+				defer fixture.mu.Unlock()
+				fixture.sweep.err = err
 			},
 		},
 	})
@@ -528,7 +586,14 @@ func testPeriodicKeysListDelivery(t *testing.T) {
 			}
 			assert.Equal(t, query.Namespace, obj.GetNamespace())
 			assert.Empty(t, obj.Spec)
-			record(addition{obj.GetName(), obj.GetResourceVersion(), obj.GetCreationTimestamp(), initial})
+			fixture.mu.Lock()
+			defer fixture.mu.Unlock()
+			if errors.Is(fixture.keysError, ErrProjectionUnsupported) {
+				assert.Equal(t, []string{"", "page-2"}, fixture.sweep.fullPages, "both pages must be read before dispatch")
+			}
+			fixture.sweep.additions = append(fixture.sweep.additions, periodicAddition{
+				name: obj.GetName(), version: obj.GetResourceVersion(), created: obj.GetCreationTimestamp(), initial: initial,
+			})
 		},
 		UpdateFunc: func(_, _ any) { t.Error("unexpected update during periodic LIST") },
 		DeleteFunc: func(_ any) { t.Error("unexpected delete during periodic LIST") },
@@ -537,37 +602,9 @@ func testPeriodicKeysListDelivery(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- source.RunWithContext(ctx) }()
-	defer func() {
+	t.Cleanup(func() {
 		cancel()
 		assert.NoError(t, <-done)
-	}()
-
-	fullSweep := func(initial bool) []any {
-		return []any{
-			fullPage(""), fullPage(pageTwo),
-			addition{name: "full-first", version: "11", created: created, initial: initial},
-			addition{name: "full-second", version: "12", created: created, initial: initial},
-		}
-	}
-	selectedSweep := func(initial bool) []any {
-		return []any{
-			"keys LIST",
-			addition{name: "key-first", version: "15", initial: initial},
-			addition{name: "key-second", version: "16", initial: initial},
-		}
-	}
-
-	require.Equal(t, selectedSweep(true), take())
-	require.True(t, registration.HasSynced())
-	// Each delay is jittered by up to 10 percent.
-	time.Sleep(interval + interval/10)
-	require.Equal(t, selectedSweep(false), take())
-
-	// Across two intervals, the jitter allowance can put the clock up to 12 seconds
-	// past the failed sweep. The retry delay leaves time to inspect it separately.
-	time.Sleep(interval + interval/10)
-	require.Equal(t, []any{"keys LIST", "LIST error"}, take(), "a failed page must report an error without deliveries or fallback")
-
-	time.Sleep(retry + retry/10)
-	require.Equal(t, append([]any{"keys LIST"}, fullSweep(false)...), take(), "unsupported projection uses the paginated fallback")
+	})
+	return registration
 }
