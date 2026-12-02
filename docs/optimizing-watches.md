@@ -284,8 +284,9 @@ This works like `NewPeriodicList`, but it delivers only identities. Use it for h
 before they act.
 
 Pass an `operator.KeyListerFactory` to read only keys from the API, which costs less than reading whole objects.
-If the factory is `nil`, or if it returns `operator.ErrProjectionUnsupported` for the kind or query, the mechanism
-does a normal LIST and keeps only the identities and their creation times. So an age-based cleanup can decide what to
+If the factory is `nil`, or if the keys cannot be listed for the kind or query, the mechanism does a normal LIST and
+keeps only the identities and their creation times. To report that keys cannot be listed, the factory returns
+`operator.ErrProjectionUnsupported`, or the `ListKeys` iterator yields that error and stops. So an age-based cleanup can decide what to
 delete from the creation time, without reading each object.
 
 ### Bus notifications: `NewBusNotifications`
@@ -487,6 +488,9 @@ The mechanisms above are built from smaller parts that you can also use directly
 | `ContextWithDelivery`, `ContextWithAnnouncedVersion` | record how a delivery arrived, so handlers can read it as for the built-in informers |
 
 Every `ResourceLister` must return a complete snapshot or an error. If one page fails, the whole LIST must fail.
+
+The listers also work on their own, without an informer. For example, call `List(ctx)` on a `NewClientLister` to read
+every object for a query once. See [List resources on demand](./resource-stores.md#list-resources-on-demand).
 
 ## What the app rejects
 
