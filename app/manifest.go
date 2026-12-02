@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -1275,6 +1276,9 @@ func KubeOpenAPIReferenceReplacerFunc(pkgPrefix string, gvk schema.GroupVersionK
 // Definitions are included in the returned map as types, but are not included as fields (alongside "spec","status", etc.) in the kind object.
 // When secureValues are provided, a secure object property is added with an optional InlineSecureValue property for each key.
 //
+// Open maps declared with additionalProperties: true, {}, or {"type":"object"}
+// use x-kubernetes-preserve-unknown-fields instead. Constrained value schemas are retained.
+//
 // It will error if the underlying schema cannot be parsed as valid openAPI.
 //
 //nolint:funlen
@@ -1487,19 +1491,14 @@ func oapi3SchemaToKubeSchema(sch *openapi3.SchemaRef, ref common.ReferenceCallba
 		}
 		dependencies = updateDependencies(dependencies, deps)
 	}
-	// Open objects are published the way AsCRDMap publishes them: with `x-kubernetes-preserve-unknown-fields: true`
-	// and no additionalProperties. Pruning treats `additionalProperties: true` differently (it has no schema to check
-	// a value against), so the same kind would otherwise prune and publish differently here than served as a CRD.
-	// An additionalProperties schema that is an empty object, or untyped, is open as well.
-	preserve := isOpenAdditionalProperties(resSchema.AdditionalProperties)
-	// Handle special case of `x-kubernetes-preserve-unknown-fields: true` on the input.
-	if val, ok := sch.Value.Extensions[extKubernetesPreserveUnknownFields]; ok {
-		if conv, ok := val.(bool); ok && conv {
-			preserve = true
-		}
-	}
-	if preserve {
+	// Publish open objects with the same extension as AsCRDMap. Inspect the
+	// input so that rewriting an inner map does not make its parent look empty.
+	if isOpenAdditionalProperties(sch.Value.AdditionalProperties) {
 		resSchema.AdditionalProperties = nil
+		resSchema.AddExtension(extKubernetesPreserveUnknownFields, true)
+	}
+	// Explicit preservation does not replace a schema for known map values.
+	if preserve, ok := sch.Value.Extensions[extKubernetesPreserveUnknownFields].(bool); ok && preserve {
 		resSchema.AddExtension(extKubernetesPreserveUnknownFields, true)
 	}
 
@@ -1588,19 +1587,24 @@ func applySchemaLimits(dst *spec.Schema, src *openapi3.Schema) {
 	}
 }
 
-// isOpenAdditionalProperties returns true if the additionalProperties allows arbitrary values:
-// either `true`, or a schema that is an empty object or untyped.
-func isOpenAdditionalProperties(ap *spec.SchemaOrBool) bool {
-	if ap == nil {
+// isOpenAdditionalProperties recognizes true, {}, and {"type":"object"}.
+// Schemas with constraints, defaults, or other metadata must be retained.
+func isOpenAdditionalProperties(ap openapi3.AdditionalProperties) bool {
+	if ap.Schema == nil {
+		return ap.Has != nil && *ap.Has
+	}
+	if ap.Schema.Ref != "" || ap.Schema.Value == nil {
 		return false
 	}
-	if ap.Schema == nil {
-		return ap.Allows
+	sub := ap.Schema.Value
+	if len(sub.Type.Slice()) > 0 && !sub.Type.Is(openapi3.TypeObject) {
+		return false
 	}
-	sub := ap.Schema
-	return (len(sub.Type) == 0 || (len(sub.Type) == 1 && sub.Type[0] == "object")) &&
-		len(sub.Properties) == 0 && sub.Ref.String() == "" && sub.AdditionalProperties == nil &&
-		sub.Items == nil && len(sub.AllOf) == 0 && len(sub.AnyOf) == 0 && len(sub.OneOf) == 0 && sub.Not == nil
+	// Only the optional object type may be set. Check a copy so the input
+	// schema remains unchanged.
+	remainder := *sub
+	remainder.Type = nil
+	return reflect.ValueOf(remainder).IsZero()
 }
 
 // updateDependencies adds each entry in toAdd to the dependencies slice if absent, and returns the updated slice
