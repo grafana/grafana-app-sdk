@@ -464,6 +464,8 @@ func (AppManifestManifestVersionKindWatchMetadata) OpenAPIModelName() string {
 type AppManifestManifestVersionKindExtensions struct {
 	// provisioning declares whether provisioning (Git Sync) manages this kind.
 	Provisioning *AppManifestManifestVersionKindProvisioning `json:"provisioning,omitempty"`
+	// ui declares how user interfaces display this kind.
+	Ui *AppManifestManifestVersionKindUI `json:"ui,omitempty"`
 }
 
 // NewAppManifestManifestVersionKindExtensions creates a new AppManifestManifestVersionKindExtensions object.
@@ -492,6 +494,32 @@ func NewAppManifestManifestVersionKindProvisioning() *AppManifestManifestVersion
 // OpenAPIModelName returns the OpenAPI model name for AppManifestManifestVersionKindProvisioning.
 func (AppManifestManifestVersionKindProvisioning) OpenAPIModelName() string {
 	return "com.github.grafana.grafana-app-sdk.app.appmanifest.v1alpha2.AppManifestManifestVersionKindProvisioning"
+}
+
+// +k8s:openapi-gen=true
+type AppManifestManifestVersionKindUI struct {
+	// icon is the name of a Grafana UI icon for the kind.
+	Icon *string `json:"icon,omitempty"`
+	// route is the path of the page of one resource, such as "/a/my-app/widgets/{name}".
+	// User interfaces replace {name} with the name of the resource.
+	Route *string `json:"route,omitempty"`
+	// createRoute is the path of the page that creates a resource of the kind, such as "/a/my-app/widgets/new".
+	CreateRoute *string `json:"createRoute,omitempty"`
+	// label is the English name of the kind as it reads inside a sentence, such as "widget".
+	// Without it, user interfaces use kind.
+	Label *string `json:"label,omitempty"`
+	// labelPlural is the plural of label, such as "widgets". Without it, user interfaces use plural.
+	LabelPlural *string `json:"labelPlural,omitempty"`
+}
+
+// NewAppManifestManifestVersionKindUI creates a new AppManifestManifestVersionKindUI object.
+func NewAppManifestManifestVersionKindUI() *AppManifestManifestVersionKindUI {
+	return &AppManifestManifestVersionKindUI{}
+}
+
+// OpenAPIModelName returns the OpenAPI model name for AppManifestManifestVersionKindUI.
+func (AppManifestManifestVersionKindUI) OpenAPIModelName() string {
+	return "com.github.grafana.grafana-app-sdk.app.appmanifest.v1alpha2.AppManifestManifestVersionKindUI"
 }
 
 // Deprecated: custom routes are moved to the openapi section

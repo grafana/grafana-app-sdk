@@ -194,6 +194,13 @@ var appManifestData = app.ManifestData{
                 Extensions: &app.ManifestVersionKindExtensions{ {{ if .Extensions.Provisioning }}
                     Provisioning: &app.ManifestVersionKindProvisioning{
                         Enabled: {{ goBoolPtr .Extensions.Provisioning.Enabled }},
+                    },{{ end }}{{ if .Extensions.UI }}
+                    UI: &app.ManifestVersionKindUI{ {{ if .Extensions.UI.Icon }}
+                        Icon: {{ goString .Extensions.UI.Icon }},{{ end }}{{ if .Extensions.UI.Route }}
+                        Route: {{ goString .Extensions.UI.Route }},{{ end }}{{ if .Extensions.UI.CreateRoute }}
+                        CreateRoute: {{ goString .Extensions.UI.CreateRoute }},{{ end }}{{ if .Extensions.UI.Label }}
+                        Label: {{ goString .Extensions.UI.Label }},{{ end }}{{ if .Extensions.UI.LabelPlural }}
+                        LabelPlural: {{ goString .Extensions.UI.LabelPlural }},{{ end }}
                     },{{ end }}
                 }, {{ end }}{{ if .Admission }}
                 Admission: &app.AdmissionCapabilities{

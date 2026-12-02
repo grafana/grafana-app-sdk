@@ -200,6 +200,7 @@ SchemaWithOperatorState: Schema & {
 	// extensions are all openAPI extensions that you wish to apply to this route.
 	extensions: {
 		[=~"^x-(.+)$"]: _
+		"x-grafana-proxy"?: #ProxyTarget
 	}
 	// authz declares the authorization attributes which are checked for this route.
 	// If present, each provided field is emitted as an openAPI extension on the route
@@ -211,6 +212,28 @@ SchemaWithOperatorState: Schema & {
 	// the app answers itself, or whose object only exists once it is written. It is emitted as
 	// the openAPI extension x-grafana-allow-missing-parent.
 	allowMissingParent?: bool
+}
+#ProxyTarget: {
+	// The path and method come from the operation, not the proxy target.
+	reqRole?: "" | "None" | "Viewer" | "Editor" | "Admin" | "none" | "viewer" | "editor" | "admin"
+	reqAction?: string
+	// An omitted URL uses the data source URL. Templates are evaluated at runtime.
+	url?: string
+	urlParams?: [...#ProxyNameContent]
+	headers?: [...#ProxyNameContent]
+	authType?: "" | "azure" | "gce" | "jwt"
+	tokenAuth?: #ProxyTokenAuth
+	jwtTokenAuth?: #ProxyTokenAuth
+	body?: _
+}
+#ProxyNameContent: {
+	name: string & strings.MinRunes(1)
+	content: string
+}
+#ProxyTokenAuth: {
+	url?: string
+	scopes?: [...string]
+	params?: [string]: string
 }
 #CustomRouteAuthz: {
 	// resource is the resource the authz check is performed against.
@@ -315,12 +338,30 @@ SchemaWithOperatorState: Schema & {
 #KindExtensions: {
 	// provisioning declares whether provisioning (Git Sync) manages this kind.
 	provisioning?: #KindProvisioning
+	// ui declares how user interfaces display this kind.
+	ui?: #KindUI
 }
 
 // #KindProvisioning declares whether provisioning (Git Sync) manages a kind.
 #KindProvisioning: {
 	// enabled declares whether provisioning manages resources of this kind.
 	enabled: bool | *false
+}
+
+// #KindUI declares how user interfaces display a kind.
+#KindUI: {
+	// icon is the name of a Grafana UI icon for the kind.
+	icon?: string
+	// route is the path of the page of one resource, such as "/a/my-app/widgets/{name}".
+	// User interfaces replace {name} with the name of the resource.
+	route?: string
+	// createRoute is the path of the page that creates a resource of the kind, such as "/a/my-app/widgets/new".
+	createRoute?: string
+	// label is the English name of the kind as it reads inside a sentence, such as "widget".
+	// Without it, user interfaces use kind.
+	label?: string
+	// labelPlural is the plural of label, such as "widgets". Without it, user interfaces use pluralName.
+	labelPlural?: string
 }
 
 // #Watch declares what a kind's change notifications should carry.

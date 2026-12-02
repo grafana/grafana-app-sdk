@@ -312,6 +312,16 @@ func TestExtensionsConversion(t *testing.T) {
 	}{
 		{name: "unset"},
 		{name: "empty", extensions: &app.ManifestVersionKindExtensions{}},
+		{name: "partial ui", extensions: &app.ManifestVersionKindExtensions{UI: &app.ManifestVersionKindUI{Icon: "apps"}}},
+		{
+			name: "provisioning and ui",
+			extensions: &app.ManifestVersionKindExtensions{
+				Provisioning: &app.ManifestVersionKindProvisioning{Enabled: new(true)},
+				UI: &app.ManifestVersionKindUI{
+					Icon: "apps", Route: "/a/foo/widgets/{name}", CreateRoute: "/a/foo/widgets/new", Label: "widget", LabelPlural: "widgets",
+				},
+			},
+		},
 		{
 			name: "empty blocks",
 			extensions: &app.ManifestVersionKindExtensions{

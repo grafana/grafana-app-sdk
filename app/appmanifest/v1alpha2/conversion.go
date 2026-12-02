@@ -1,6 +1,7 @@
 package v1alpha2
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -182,6 +183,24 @@ func (s *AppManifestSpec) ToManifestData() (app.ManifestData, error) {
 				k.Extensions = &app.ManifestVersionKindExtensions{}
 				if kind.Extensions.Provisioning != nil {
 					k.Extensions.Provisioning = &app.ManifestVersionKindProvisioning{Enabled: kind.Extensions.Provisioning.Enabled}
+				}
+				if ui := kind.Extensions.Ui; ui != nil {
+					k.Extensions.UI = &app.ManifestVersionKindUI{}
+					if ui.Icon != nil {
+						k.Extensions.UI.Icon = *ui.Icon
+					}
+					if ui.Route != nil {
+						k.Extensions.UI.Route = *ui.Route
+					}
+					if ui.CreateRoute != nil {
+						k.Extensions.UI.CreateRoute = *ui.CreateRoute
+					}
+					if ui.Label != nil {
+						k.Extensions.UI.Label = *ui.Label
+					}
+					if ui.LabelPlural != nil {
+						k.Extensions.UI.LabelPlural = *ui.LabelPlural
+					}
 				}
 			}
 			// Schema
@@ -543,6 +562,24 @@ func SpecFromManifestData(data app.ManifestData) (*AppManifestSpec, error) {
 				if kind.Extensions.Provisioning != nil {
 					k.Extensions.Provisioning = &AppManifestManifestVersionKindProvisioning{Enabled: kind.Extensions.Provisioning.Enabled}
 				}
+				if ui := kind.Extensions.UI; ui != nil {
+					k.Extensions.Ui = &AppManifestManifestVersionKindUI{}
+					if ui.Icon != "" {
+						k.Extensions.Ui.Icon = &ui.Icon
+					}
+					if ui.Route != "" {
+						k.Extensions.Ui.Route = &ui.Route
+					}
+					if ui.CreateRoute != "" {
+						k.Extensions.Ui.CreateRoute = &ui.CreateRoute
+					}
+					if ui.Label != "" {
+						k.Extensions.Ui.Label = &ui.Label
+					}
+					if ui.LabelPlural != "" {
+						k.Extensions.Ui.LabelPlural = &ui.LabelPlural
+					}
+				}
 			}
 			// Routes
 			if kind.Routes != nil {
@@ -558,7 +595,10 @@ func SpecFromManifestData(data app.ManifestData) (*AppManifestSpec, error) {
 			if err != nil {
 				return nil, err
 			}
-			if err := json.Unmarshal(raw, &ver.Openapi); err != nil {
+			// Preserve large integers instead of rounding them through float64.
+			decoder := json.NewDecoder(bytes.NewReader(raw))
+			decoder.UseNumber()
+			if err := decoder.Decode(&ver.Openapi); err != nil {
 				return nil, err
 			}
 			// paths is required by the schema, so never serialize it as null

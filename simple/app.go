@@ -101,6 +101,7 @@ func (v *Validator) Validate(ctx context.Context, req *app.AdmissionRequest) err
 type App struct {
 	informerController *operator.InformerController
 	runner             *app.MultiRunner
+	namedRunners       map[string]app.Runnable
 	clientGenerator    resource.ClientGenerator
 	kinds              map[string]AppManagedKind
 	gvrToGVK           map[string]string
@@ -111,6 +112,7 @@ type App struct {
 	patcher            *k8s.DynamicPatcher
 	collectors         []prometheus.Collector
 	handler            http.Handler
+	watches            sharedWatches
 
 	// Admission metrics (validate/mutate)
 	admissionLatency  *prometheus.HistogramVec
@@ -156,10 +158,10 @@ type AppConfig struct {
 	MetricsConfig metrics.Config
 }
 
-// InformerSupplier is a function which creates an operator.Informer for a kind, given a ClientGenerator and ListWatchOptions
-type InformerSupplier func(
-	kind resource.Kind, clients resource.ClientGenerator, options operator.InformerOptions,
-) (operator.Informer, error)
+// InformerSupplier is a function which creates an operator.Informer for a kind, given a ClientGenerator and
+// InformerOptions. It is an alias: the type lives in operator, so wiring which does not use simple.App can take and
+// return one without importing this package.
+type InformerSupplier = operator.InformerSupplier
 
 // DefaultInformerSupplier is a default InformerSupplier function which creates a basic operator.KubernetesBasedInformer.
 // Note: This supplier does NOT respect WatchListPageSize or UseWatchList configuration.
@@ -236,7 +238,10 @@ type AppInformerConfig struct {
 	// By default, this is "<app name>-wip"
 	InProgressFinalizerSupplier operator.FinalizerSupplier
 	// InformerSupplier can be set to specify a function for creating informers for kinds.
-	// If left unset, DefaultInformerSupplier will be used.
+	// If left unset, DefaultInformerSupplier will be used, which builds the API watch.
+	//
+	// It is given each kind's declared needs as InformerOptions.WatchNeeds, so a supplier can both configure what it
+	// builds and choose what to build; operator.NewSelectingInformerSupplier is one which chooses.
 	InformerSupplier InformerSupplier
 	// RetryProcessorConfig enables the concurrent retry processor when non-nil.
 	// When set, a RetryProcessor is created and its Prometheus metrics are included in PrometheusCollectors().
@@ -292,6 +297,13 @@ type UnmanagedKindReconcileOptions struct {
 	// If true, the app must have permission to add finalizers to the unmanaged Kind, and if
 	// the AppUnmanagedKind is ever removed from the app, the finalizers added should be cleaned up.
 	UseOpinionated bool
+	// WatchNeeds is what the Reconciler or Watcher needs of the changes it is watched by. The App hands it to the
+	// supplier building this kind's informer, as the operator.InformerOptions field of the same name, and checks
+	// what was built against it. Its zero value needs live deliveries carrying the whole object, every instance
+	// receiving all of them, which is what the API watch gives a kind today.
+	//
+	// Experimental: this API may change in a minor release.
+	WatchNeeds operator.WatchOptions
 }
 
 // BasicReconcileOptions are settings for the ListWatch and informer setup for a reconciliation loop
@@ -304,6 +316,13 @@ type BasicReconcileOptions struct {
 	FieldSelectors []string
 	// UsePlain can be set to true to avoid wrapping the Reconciler or Watcher in its Opinionated variant.
 	UsePlain bool
+	// WatchNeeds is what the Reconciler or Watcher needs of the changes it is watched by. The App hands it to the
+	// supplier building this kind's informer, as the operator.InformerOptions field of the same name, and checks
+	// what was built against it. Its zero value needs live deliveries carrying the whole object, every instance
+	// receiving all of them, which is what the API watch gives a kind today.
+	//
+	// Experimental: this API may change in a minor release.
+	WatchNeeds operator.WatchOptions
 }
 
 type AppCustomRouteMethod string
@@ -491,6 +510,7 @@ func NewApp(config AppConfig) (*App, error) {
 		a.RegisterKindConverter(gk, converter)
 	}
 	a.runner.AddRunnable(a.informerController)
+	a.namedRunners = map[string]app.Runnable{RunnerNameInformers: a.informerController}
 	return a, nil
 }
 
@@ -557,6 +577,37 @@ func (a *App) AddRunnable(runner app.Runnable) {
 	a.runner.AddRunnable(runner)
 }
 
+const (
+	// RunnerNameInformers is the name of the Runnable which runs the App's informers (and thus its reconcilers and watchers).
+	RunnerNameInformers = "informers"
+	// RunnerNameAll is reserved for running every runnable of the App, and cannot be used as a runnable name.
+	RunnerNameAll = "all"
+)
+
+// AddNamedRunnable adds a Runnable to the App like AddRunnable, and additionally registers it under name,
+// so that it can be run on its own (for example, by selecting it as the target of plugin.Run).
+// It is still run as part of Runner(). It returns an error if the name is empty, reserved, or already in use.
+func (a *App) AddNamedRunnable(name string, runner app.Runnable) error {
+	if name == "" || name == RunnerNameAll {
+		return fmt.Errorf("invalid runnable name %q", name)
+	}
+	if runner == nil {
+		return errors.New("runnable cannot be nil")
+	}
+	if _, ok := a.namedRunners[name]; ok {
+		return fmt.Errorf("runnable %q already exists", name)
+	}
+	a.namedRunners[name] = runner
+	a.runner.AddRunnable(runner)
+	return nil
+}
+
+// NamedRunners implements app.NamedRunnerProvider. It always contains RunnerNameInformers,
+// plus any runnables added via AddNamedRunnable.
+func (a *App) NamedRunners() map[string]app.Runnable {
+	return a.namedRunners
+}
+
 // manageKind introduces a new kind to manage.
 func (a *App) manageKind(kind AppManagedKind) error {
 	if kind.Kind.Schema == nil {
@@ -591,10 +642,37 @@ func (a *App) manageKind(kind AppManagedKind) error {
 				LabelFilters:   kind.ReconcileOptions.LabelFilters,
 				FieldSelectors: kind.ReconcileOptions.FieldSelectors,
 				UseOpinionated: !kind.ReconcileOptions.UsePlain,
+				WatchNeeds:     kind.ReconcileOptions.WatchNeeds,
 			},
 		})
 	}
 	return nil
+}
+
+// addInformerFor builds the informer for a kind the App manages or watches, and adds it to the controller.
+func (a *App) addInformerFor(kind AppUnmanagedKind) error {
+	opts := a.cfg.InformerConfig.InformerOptions
+	if opts.MetricsConfig == (metrics.Config{}) {
+		opts.MetricsConfig = a.cfg.InformerConfig.MetricsConfig
+	}
+	supplier := a.cfg.InformerConfig.InformerSupplier
+	if supplier == nil {
+		supplier = DefaultInformerSupplier
+	}
+	opts.WatchNeeds = kind.ReconcileOptions.WatchNeeds
+	opts.ListWatchOptions = operator.ListWatchOptions{
+		Namespace:      kind.ReconcileOptions.Namespace,
+		LabelFilters:   kind.ReconcileOptions.LabelFilters,
+		FieldSelectors: kind.ReconcileOptions.FieldSelectors,
+	}
+	return a.watches.register(kind.Kind.GroupVersionKind().String(), operator.InformerRequest{
+		Kind:            kind.Kind,
+		Clients:         a.clientGenerator,
+		Supplier:        supplier,
+		Options:         opts,
+		Opinionated:     kind.ReconcileOptions.UseOpinionated,
+		DiscardsResyncs: kind.ReconcileOptions.UseOpinionated && kind.Watcher != nil,
+	}, a.informerController.AddInformer)
 }
 
 func (a *App) watchKind(kind AppUnmanagedKind) error {
@@ -605,28 +683,8 @@ func (a *App) watchKind(kind AppUnmanagedKind) error {
 		return errors.New("please provide either Watcher or Reconciler, not both")
 	}
 	if kind.Reconciler != nil || kind.Watcher != nil {
-		infSupplier := a.cfg.InformerConfig.InformerSupplier
-		if infSupplier == nil {
-			infSupplier = DefaultInformerSupplier
-		}
-
-		opts := a.cfg.InformerConfig.InformerOptions
-		opts.ListWatchOptions = operator.ListWatchOptions{
-			Namespace:      kind.ReconcileOptions.Namespace,
-			LabelFilters:   kind.ReconcileOptions.LabelFilters,
-			FieldSelectors: kind.ReconcileOptions.FieldSelectors,
-		}
-		if opts.MetricsConfig == (metrics.Config{}) {
-			opts.MetricsConfig = a.cfg.InformerConfig.MetricsConfig
-		}
-
-		inf, err := infSupplier(kind.Kind, a.clientGenerator, opts)
-		if err != nil {
+		if err := a.addInformerFor(kind); err != nil {
 			return err
-		}
-		err = a.informerController.AddInformer(inf, kind.Kind.GroupVersionKind().String())
-		if err != nil {
-			return fmt.Errorf("could not add informer to controller: %v", err)
 		}
 		if kind.Reconciler != nil {
 			reconciler := kind.Reconciler
@@ -638,7 +696,7 @@ func (a *App) watchKind(kind AppUnmanagedKind) error {
 				op.Wrap(kind.Reconciler)
 				reconciler = op
 			}
-			err = a.informerController.AddReconciler(reconciler, kind.Kind.GroupVersionKind().String())
+			err := a.informerController.AddReconciler(reconciler, kind.Kind.GroupVersionKind().String())
 			if err != nil {
 				return fmt.Errorf("could not add reconciler to controller: %v", err)
 			}
@@ -646,7 +704,7 @@ func (a *App) watchKind(kind AppUnmanagedKind) error {
 		if kind.Watcher != nil {
 			watcher := kind.Watcher
 			if kind.ReconcileOptions.UseOpinionated {
-				op, err := operator.NewOpinionatedWatcher(kind.Kind, &watchPatcher{a.patcher.ForKind(kind.Kind.GroupVersionKind().GroupKind())}, operator.OpinionatedWatcherConfig{
+				op, err := operator.NewOpinionatedWatcher(kind.Kind, newWatcherPatcher(a.patcher, a.clientGenerator, kind.Kind), operator.OpinionatedWatcherConfig{
 					Finalizer:           a.getFinalizer,
 					InProgressFinalizer: a.getInProgressFinalizer,
 				})
@@ -661,7 +719,7 @@ func (a *App) watchKind(kind AppUnmanagedKind) error {
 				}
 				watcher = op
 			}
-			err = a.informerController.AddWatcher(watcher, kind.Kind.GroupVersionKind().String())
+			err := a.informerController.AddWatcher(watcher, kind.Kind.GroupVersionKind().String())
 			if err != nil {
 				return fmt.Errorf("could not add watcher to controller: %v", err)
 			}
@@ -955,6 +1013,29 @@ var _ operator.PatchClient = &watchPatcher{}
 
 type watchPatcher struct {
 	patcher *k8s.DynamicKindPatcher
+}
+
+type watcherPatcher struct {
+	watchPatcher
+	clients resource.ClientGenerator
+	kind    resource.Kind
+}
+
+func newWatcherPatcher(patcher *k8s.DynamicPatcher, clients resource.ClientGenerator, kind resource.Kind) *watcherPatcher {
+	return &watcherPatcher{
+		watchPatcher: watchPatcher{patcher: patcher.ForKind(kind.GroupVersionKind().GroupKind())},
+		clients:      clients,
+		kind:         kind,
+	}
+}
+
+// Get reads the full object for a watcher callback using the watched version.
+func (w *watcherPatcher) Get(ctx context.Context, id resource.Identifier) (resource.Object, error) {
+	client, err := w.clients.ClientFor(w.kind)
+	if err != nil {
+		return nil, err
+	}
+	return client.Get(ctx, id)
 }
 
 func (w *watchPatcher) PatchInto(ctx context.Context, identifier resource.Identifier, req resource.PatchRequest, options resource.PatchOptions, into resource.Object) error {
