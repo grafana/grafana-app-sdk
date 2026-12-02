@@ -2,6 +2,7 @@ package operator
 
 import (
 	"context"
+	"errors"
 	"iter"
 	"strings"
 	"testing"
@@ -156,10 +157,101 @@ func TestEventMetricsCountNotificationQueueOverflow(t *testing.T) {
 		require.NoError(t, testutil.GatherAndCompare(registry, strings.NewReader(`# HELP sdk_test_informer_bus_events_dropped_total Bus notifications discarded by the informer.
 # TYPE sdk_test_informer_bus_events_dropped_total counter
 sdk_test_informer_bus_events_dropped_total{group="example.grafana.app",kind="Widget",reason="queue_full",version="v1"} 2
+sdk_test_informer_bus_events_dropped_total{group="example.grafana.app",kind="Widget",reason="missing_name",version="v1"} 0
+sdk_test_informer_bus_events_dropped_total{group="example.grafana.app",kind="Widget",reason="unsupported_verb",version="v1"} 0
 `), family))
 		cancel()
 		require.NoError(t, <-done)
 	})
+}
+
+func TestEventMetricsCountInvalidNotifications(t *testing.T) {
+	subscriber := busSubscribeFunc(func(context.Context, schema.GroupVersionResource, string, func(context.Context, resourcebus.Event), ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
+		return &testBusSubscription{}, nil
+	})
+	for _, mode := range []string{"notifications", "recovery"} {
+		t.Run(mode, func(t *testing.T) {
+			metrics := NewInformerEventMetrics(InformerEventMetricsConfig{})
+			bus, err := newBusInformer(listerTestKind, subscriber, BusInformerOptions{
+				Namespace: listerTestNamespace, Metrics: metrics,
+				ErrorHandler: func(context.Context, error) {},
+			})
+			require.NoError(t, err)
+			handle := bus.handleNotification
+			expected := map[string]float64{
+				"queue_full": 0, "missing_name": 0, "unsupported_verb": 0,
+			}
+			if mode == "recovery" {
+				recovery := wrapBusWithRecovery(bus, staticLister(), BusRecoveryOptions{},
+					func(context.Context, resource.Identifier) (resource.Object, error) { return nil, nil })
+				handle = recovery.applyLive
+				expected["invalid_version"] = 0
+				expected["superseded"] = 0
+				expected["unreadable"] = 0
+				expected["unavailable_delete_payload"] = 0
+			}
+			registry := prometheus.NewRegistry()
+			registry.MustRegister(bus.PrometheusCollectors()...)
+			const family = "informer_bus_events_dropped_total"
+			require.Equal(t, expected, gatheredCounterValues(t, registry, family, "reason"))
+
+			handle(t.Context(), resourcebus.Event{Namespace: "other", Verb: resourcebus.VerbAdded, ResourceVersion: "1"})
+			handle(t.Context(), resourcebus.Event{Namespace: listerTestNamespace, Verb: resourcebus.VerbAdded, ResourceVersion: "1"})
+			handle(t.Context(), resourcebus.Event{Namespace: listerTestNamespace, Name: "item", Verb: "unknown", ResourceVersion: "1"})
+			expected["missing_name"] = 1
+			expected["unsupported_verb"] = 1
+			require.Equal(t, expected, gatheredCounterValues(t, registry, family, "reason"))
+		})
+	}
+}
+
+func TestEventMetricsExposeListFailuresBeforeFirstAttempt(t *testing.T) {
+	subscriber := busSubscribeFunc(func(context.Context, schema.GroupVersionResource, string, func(context.Context, resourcebus.Event), ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
+		return &testBusSubscription{}, nil
+	})
+	listError := errors.New("LIST failed")
+	lister := listerFunc(func(context.Context) ([]resource.Object, string, error) { return nil, "", listError })
+	for _, mode := range []string{"periodic", "recovery"} {
+		t.Run(mode, func(t *testing.T) {
+			eventMetrics := NewInformerEventMetrics(InformerEventMetricsConfig{})
+			var runList func(context.Context) error
+			if mode == "periodic" {
+				informer, err := NewPeriodicInformer(listerTestKind, lister, PeriodicInformerOptions{Metrics: eventMetrics})
+				require.NoError(t, err)
+				runList = informer.sweep
+			} else {
+				informer, err := NewBusInformerWithRecovery(listerTestKind, subscriber, lister, BusInformerOptions{Metrics: eventMetrics}, BusRecoveryOptions{})
+				require.NoError(t, err)
+				runList = func(ctx context.Context) error { return informer.relist(ctx, busRelistScheduled) }
+			}
+			registry := prometheus.NewRegistry()
+			registry.MustRegister(eventMetrics.PrometheusCollectors()...)
+			const family = "informer_list_attempts_total"
+			require.Equal(t, map[string]float64{"success": 0, "error": 0}, gatheredCounterValues(t, registry, family, "outcome"))
+			require.ErrorIs(t, runList(t.Context()), listError)
+			require.Equal(t, map[string]float64{"success": 0, "error": 1}, gatheredCounterValues(t, registry, family, "outcome"))
+		})
+	}
+}
+
+func gatheredCounterValues(t *testing.T, registry *prometheus.Registry, familyName, labelName string) map[string]float64 {
+	t.Helper()
+	families, err := registry.Gather()
+	require.NoError(t, err)
+	values := make(map[string]float64)
+	for _, family := range families {
+		if family.GetName() != familyName {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			for _, label := range metric.GetLabel() {
+				if label.GetName() == labelName {
+					values[label.GetValue()] = metric.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	return values
 }
 
 func TestEventMetricsCountActualPages(t *testing.T) {

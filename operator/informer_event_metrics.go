@@ -12,6 +12,19 @@ import (
 	"github.com/grafana/grafana-app-sdk/resource"
 )
 
+const (
+	dropQueueFull                = "queue_full"
+	dropMissingName              = "missing_name"
+	dropUnsupportedVerb          = "unsupported_verb"
+	dropInvalidVersion           = "invalid_version"
+	dropSuperseded               = "superseded"
+	dropUnreadable               = "unreadable"
+	dropUnavailableDeletePayload = "unavailable_delete_payload"
+
+	listSuccess = "success"
+	listError   = "error"
+)
+
 // InformerEventMetricsConfig controls the shared informer event collectors.
 type InformerEventMetricsConfig struct {
 	MetricsConfig metrics.Config
@@ -104,8 +117,9 @@ func busEventRecorder(m *InformerEventMetrics, kind resource.Kind) informerEvent
 	record := eventRecorder(m, kind)
 	if m != nil {
 		// Subscriber callbacks can increment these without locking metric vectors.
-		record.queueFullCounter = m.drops.WithLabelValues(append(record.labels, "queue_full")...)
+		record.queueFullCounter = m.drops.WithLabelValues(append(record.labels, dropQueueFull)...)
 		record.reconnectCounter = m.reconnects.WithLabelValues(record.labels...)
+		record.initializeDrops(dropMissingName, dropUnsupportedVerb)
 	}
 	return record
 }
@@ -126,6 +140,15 @@ func (r informerEventRecorder) delivery(source, action, version string) {
 func (r informerEventRecorder) drop(reason string) {
 	if r.metrics != nil {
 		r.metrics.drops.WithLabelValues(r.labels[0], r.labels[1], r.labels[2], reason).Inc()
+	}
+}
+
+func (r informerEventRecorder) initializeDrops(reasons ...string) {
+	if r.metrics == nil {
+		return
+	}
+	for _, reason := range reasons {
+		r.metrics.drops.WithLabelValues(r.labels[0], r.labels[1], r.labels[2], reason)
 	}
 }
 
@@ -151,11 +174,18 @@ func (r informerEventRecorder) listOutcome(err error) {
 	if r.metrics == nil {
 		return
 	}
-	outcome := "success"
+	outcome := listSuccess
 	if err != nil {
-		outcome = "error"
+		outcome = listError
 	}
 	r.metrics.lists.WithLabelValues(r.labels[0], r.labels[1], r.labels[2], outcome).Inc()
+}
+
+func (r informerEventRecorder) initializeListOutcomes() {
+	if r.metrics != nil {
+		r.metrics.lists.WithLabelValues(r.labels[0], r.labels[1], r.labels[2], listSuccess)
+		r.metrics.lists.WithLabelValues(r.labels[0], r.labels[1], r.labels[2], listError)
+	}
 }
 
 type listMetricsContextKey struct{}

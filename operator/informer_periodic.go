@@ -105,7 +105,9 @@ func newPeriodicInformer(kind resource.Kind, lister ResourceLister, opts Periodi
 	if opts.ErrorHandler == nil {
 		opts.ErrorHandler = DefaultErrorHandler
 	}
-	return &PeriodicInformer{kind: kind, lister: lister, opts: opts, detail: detail, record: eventRecorder(opts.Metrics, kind),
+	record := eventRecorder(opts.Metrics, kind)
+	record.initializeListOutcomes()
+	return &PeriodicInformer{kind: kind, lister: lister, opts: opts, detail: detail, record: record,
 		synced: make(chan struct{}), stopped: make(chan struct{})}, nil
 }
 

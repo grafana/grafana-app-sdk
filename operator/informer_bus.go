@@ -341,6 +341,7 @@ func (b *busInformer) handleNotification(ctx context.Context, event resourcebus.
 			return w.Delete(ctx, target)
 		})
 	default:
+		b.record.drop(dropUnsupportedVerb)
 		b.reportError(ctx, fmt.Errorf("unknown bus verb %q", event.Verb))
 	}
 }
@@ -352,7 +353,14 @@ func (b *busInformer) recordNotification(action, version string) {
 }
 
 func (b *busInformer) acceptEvent(event resourcebus.Event) bool {
-	return event.Name != "" && (b.namespace == "" || b.namespace == event.Namespace)
+	if b.namespace != "" && b.namespace != event.Namespace {
+		return false
+	}
+	if event.Name == "" {
+		b.record.drop(dropMissingName)
+		return false
+	}
+	return true
 }
 
 func (b *busInformer) dispatch(ctx context.Context, obj resource.Object, fn func(context.Context, ResourceWatcher, resource.Object) error) {

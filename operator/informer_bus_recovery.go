@@ -118,6 +118,11 @@ func wrapBusWithRecovery(
 	if opts.ResyncInterval <= 0 {
 		opts.ResyncInterval = defaultPeriodicInterval
 	}
+	bus.record.initializeListOutcomes()
+	bus.record.initializeDrops(dropInvalidVersion, dropSuperseded)
+	if getObject != nil {
+		bus.record.initializeDrops(dropUnreadable, dropUnavailableDeletePayload)
+	}
 	return &BusInformerWithRecovery{
 		busInformer: bus, lister: lister, opts: opts, getObject: getObject,
 		relistRequests: make(chan struct{}, 1), overflows: make(chan struct{}, 1),
