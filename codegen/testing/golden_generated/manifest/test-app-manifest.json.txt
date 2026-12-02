@@ -796,7 +796,8 @@
                                                 }
                                             }
                                         }
-                                    }
+                                    },
+                                    "x-grafana-long-running": true
                                 }
                             },
                             "/reconcile": {
@@ -1503,7 +1504,8 @@
                                         },
                                         "description": "Default OK response"
                                     }
-                                }
+                                },
+                                "x-grafana-long-running": true
                             },
                             "parameters": [
                                 {
