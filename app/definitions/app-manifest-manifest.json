@@ -520,7 +520,14 @@
                                         "description": "ExtraPermissions contains additional permissions needed for an app's backend component to operate.\nApps implicitly have all permissions for kinds they managed (defined in `kinds`).",
                                         "properties": {
                                             "accessKinds": {
-                                                "description": "accessKinds is a list of KindPermission objects for accessing additional kinds provided by other apps",
+                                                "description": "accessKinds is a list of KindPermission objects for accessing additional kinds provided by other apps.\nThey are granted to the app's own identity, and delegated on tokens issued on behalf of a caller.",
+                                                "items": {
+                                                    "$ref": "#/components/schemas/KindPermission"
+                                                },
+                                                "type": "array"
+                                            },
+                                            "delegatedAccessKinds": {
+                                                "description": "delegatedAccessKinds is a list of KindPermission objects delegated on tokens issued on behalf of a caller only,\nwhere they narrow what the caller may do. They are never granted to the app's own identity.",
                                                 "items": {
                                                     "$ref": "#/components/schemas/KindPermission"
                                                 },
@@ -1458,7 +1465,14 @@
                                         "description": "ExtraPermissions contains additional permissions needed for an app's backend component to operate.\nApps implicitly have all permissions for kinds they managed (defined in `kinds`).",
                                         "properties": {
                                             "accessKinds": {
-                                                "description": "accessKinds is a list of KindPermission objects for accessing additional kinds provided by other apps",
+                                                "description": "accessKinds is a list of KindPermission objects for accessing additional kinds provided by other apps.\nThey are granted to the app's own identity, and delegated on tokens issued on behalf of a caller.",
+                                                "items": {
+                                                    "$ref": "#/components/schemas/KindPermission"
+                                                },
+                                                "type": "array"
+                                            },
+                                            "delegatedAccessKinds": {
+                                                "description": "delegatedAccessKinds is a list of KindPermission objects delegated on tokens issued on behalf of a caller only,\nwhere they narrow what the caller may do. They are never granted to the app's own identity.",
                                                 "items": {
                                                     "$ref": "#/components/schemas/KindPermission"
                                                 },
