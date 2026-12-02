@@ -7,7 +7,6 @@ import (
 
 	"github.com/grafana/grafana-app-sdk/app"
 	"github.com/grafana/grafana-app-sdk/health"
-	"github.com/grafana/grafana-app-sdk/internal/metricsutil"
 	"github.com/grafana/grafana-app-sdk/metrics"
 )
 
@@ -54,7 +53,7 @@ func (o *Operator) PrometheusCollectors() []prometheus.Collector {
 			collectors = append(collectors, provider.PrometheusCollectors()...)
 		}
 	}
-	return metricsutil.DeduplicateCollectors(collectors)
+	return collectors
 }
 
 func (o *Operator) HealthChecks() []health.Check {

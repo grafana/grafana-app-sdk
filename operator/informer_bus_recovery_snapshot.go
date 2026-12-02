@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 
+	"github.com/grafana/grafana-app-sdk/internal/informermetrics"
 	"github.com/grafana/grafana-app-sdk/resource"
 	"github.com/grafana/grafana-app-sdk/resourcebus"
 )
@@ -30,13 +31,13 @@ func (b *BusInformerWithRecovery) applyLive(ctx context.Context, event resourceb
 	old := b.items[id]
 	version := numericVersion(event.ResourceVersion)
 	if version == 0 {
-		b.record.drop(dropInvalidVersion)
+		b.record.Drop(informermetrics.DropInvalidVersion)
 		b.reportError(ctx, fmt.Errorf("bus recovery notification for %v has an invalid resource version %q", id, event.ResourceVersion))
 		return
 	}
 	if version <= b.listVersion || version <= b.deleted[id] ||
 		(old != nil && version <= numericVersion(old.GetResourceVersion())) {
-		b.record.drop(dropSuperseded)
+		b.record.Drop(informermetrics.DropSuperseded)
 		return
 	}
 
@@ -45,7 +46,7 @@ func (b *BusInformerWithRecovery) applyLive(ctx context.Context, event resourceb
 		obj, err := b.liveObject(ctx, event, id)
 		if err != nil {
 			if ctx.Err() == nil {
-				b.record.drop(dropUnreadable)
+				b.record.Drop(informermetrics.DropUnreadable)
 				b.reportError(ctx, fmt.Errorf("read bus event %s/%s: %w", id.Namespace, id.Name, err))
 				b.requestRateLimitedRelist()
 			}
@@ -68,21 +69,21 @@ func (b *BusInformerWithRecovery) applyLive(ctx context.Context, event resourceb
 		if old == nil {
 			if b.getObject != nil {
 				// The object is gone and the informer never held a safe payload.
-				b.record.drop(dropUnavailableDeletePayload)
+				b.record.Drop(informermetrics.DropUnavailableDeletePayload)
 				return
 			}
 			old = b.kind.NewIdentityObject(id, event.ResourceVersion)
 		}
 		b.deliverChange(ctx, old, nil)
 	default:
-		b.record.drop(dropUnsupportedVerb)
+		b.record.Drop(informermetrics.DropUnsupportedVerb)
 		b.reportError(ctx, fmt.Errorf("unknown bus verb %q", event.Verb))
 	}
 }
 
 func (b *BusInformerWithRecovery) relist(ctx context.Context, trigger busRelistTrigger) error {
 	next, version, err := b.readSnapshot(ctx)
-	b.record.listOutcome(err)
+	b.record.RecordList(err)
 	if err != nil {
 		return err
 	}
@@ -91,7 +92,7 @@ func (b *BusInformerWithRecovery) relist(ctx context.Context, trigger busRelistT
 }
 
 func (b *BusInformerWithRecovery) readSnapshot(ctx context.Context) (map[resource.Identifier]resource.Object, int64, error) {
-	items, rv, err := b.lister.List(withListMetrics(ctx, b.record.metrics, b.kind))
+	items, rv, err := b.lister.List(b.record.ListContext(ctx))
 	if err != nil {
 		return nil, 0, fmt.Errorf("bus recovery LIST: %w", err)
 	}

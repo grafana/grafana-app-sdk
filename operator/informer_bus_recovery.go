@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/wait"
 
+	"github.com/grafana/grafana-app-sdk/internal/informermetrics"
 	"github.com/grafana/grafana-app-sdk/resource"
 	"github.com/grafana/grafana-app-sdk/resourcebus"
 )
@@ -118,11 +119,6 @@ func wrapBusWithRecovery(
 	if opts.ResyncInterval <= 0 {
 		opts.ResyncInterval = defaultPeriodicInterval
 	}
-	bus.record.initializeListOutcomes()
-	bus.record.initializeDrops(dropInvalidVersion, dropSuperseded)
-	if getObject != nil {
-		bus.record.initializeDrops(dropUnreadable, dropUnavailableDeletePayload)
-	}
 	return &BusInformerWithRecovery{
 		busInformer: bus, lister: lister, opts: opts, getObject: getObject,
 		relistRequests: make(chan struct{}, 1), overflows: make(chan struct{}, 1),
@@ -183,7 +179,16 @@ func (b *BusInformerWithRecovery) Run(ctx context.Context) error {
 	return b.runOnce(ctx, b.run)
 }
 
+func (b *BusInformerWithRecovery) initializeMetrics() {
+	b.record.InitializeList()
+	b.record.InitializeDrops(informermetrics.DropInvalidVersion, informermetrics.DropSuperseded)
+	if b.getObject != nil {
+		b.record.InitializeDrops(informermetrics.DropUnreadable, informermetrics.DropUnavailableDeletePayload)
+	}
+}
+
 func (b *BusInformerWithRecovery) run(parent context.Context) error {
+	b.initializeMetrics()
 	ctx, cancel := context.WithCancelCause(parent)
 	var workers sync.WaitGroup
 	b.startDeliveryWorkers(ctx, &workers)
@@ -540,7 +545,7 @@ func (b *BusInformerWithRecovery) dispatchChange(d busDelivery) {
 		return
 	}
 	action, version := d.observation()
-	b.record.delivery(string(DeliveryFromContext(d.ctx)), action, version)
+	b.record.Delivery(string(DeliveryFromContext(d.ctx)), action, version)
 	for _, handler := range b.handlers {
 		if d.ctx.Err() != nil {
 			return

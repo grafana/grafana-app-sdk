@@ -9,7 +9,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/grafana/grafana-app-sdk/health"
-	"github.com/grafana/grafana-app-sdk/internal/metricsutil"
 	"github.com/grafana/grafana-app-sdk/logging"
 	"github.com/grafana/grafana-app-sdk/metrics"
 )
@@ -119,7 +118,7 @@ func (m *MultiRunner) PrometheusCollectors() []prometheus.Collector {
 			collectors = append(collectors, cast.PrometheusCollectors()...)
 		}
 	}
-	return metricsutil.DeduplicateCollectors(collectors)
+	return collectors
 }
 
 // HealthChecks implements health.Checker
@@ -370,7 +369,7 @@ func (d *DynamicMultiRunner) PrometheusCollectors() []prometheus.Collector {
 			collectors = append(collectors, cast.PrometheusCollectors()...)
 		}
 	}
-	return metricsutil.DeduplicateCollectors(collectors)
+	return collectors
 }
 
 // HealthChecks implements health.Checker

@@ -7,10 +7,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/wait"
 
+	"github.com/grafana/grafana-app-sdk/internal/informermetrics"
 	"github.com/grafana/grafana-app-sdk/resource"
 	"github.com/grafana/grafana-app-sdk/resourcebus"
 )
@@ -61,7 +61,6 @@ func busWatchOptions(group resourcebus.Group) WatchOptions {
 
 // BusInformerOptions configures the subscription and its event handlers.
 type BusInformerOptions struct {
-	Metrics      *InformerEventMetrics
 	Namespace    string
 	Group        resourcebus.Group
 	EventTimeout time.Duration
@@ -71,7 +70,6 @@ type BusInformerOptions struct {
 func busOptionsFor(group resourcebus.Group, opts InformerOptions) BusInformerOptions {
 	return BusInformerOptions{
 		Namespace:    opts.ListWatchOptions.Namespace,
-		Metrics:      opts.EventMetrics,
 		Group:        group,
 		EventTimeout: opts.EventTimeout,
 		ErrorHandler: opts.ErrorHandler,
@@ -79,7 +77,7 @@ func busOptionsFor(group resourcebus.Group, opts InformerOptions) BusInformerOpt
 }
 
 type busInformer struct {
-	record      informerEventRecorder
+	record      informermetrics.Recorder
 	kind        resource.Kind
 	subscriber  resourcebus.Subscriber
 	group       resourcebus.Group
@@ -107,9 +105,7 @@ func newBusInformer(kind resource.Kind, subscriber resourcebus.Subscriber, opts 
 	if report == nil {
 		report = DefaultErrorHandler
 	}
-	record := busEventRecorder(opts.Metrics, kind)
-	record.ready(0)
-	return &busInformer{record: record, kind: kind, subscriber: subscriber, group: opts.Group, namespace: opts.Namespace,
+	return &busInformer{kind: kind, subscriber: subscriber, group: opts.Group, namespace: opts.Namespace,
 		timeout: opts.EventTimeout, reportError: report, events: make(chan resourcebus.Event, busQueueSize),
 		synced: make(chan struct{}), stopped: make(chan struct{})}, nil
 }
@@ -186,6 +182,7 @@ func (b *busInformer) runOnce(ctx context.Context, run func(context.Context) err
 	b.started = true
 	b.mu.Unlock()
 
+	b.record = informermetrics.NewBusRecorder(ctx, b.kind)
 	b.runErr = run(ctx)
 	close(b.stopped)
 	return b.runErr
@@ -238,12 +235,12 @@ func (b *busInformer) subscribe(ctx context.Context, hooks busSubscriptionHooks)
 func (b *busInformer) openSubscription(ctx context.Context, hooks busSubscriptionHooks) (resourcebus.Subscription, error) {
 	attemptCtx, cancelAttempt := context.WithCancel(ctx)
 	opts := []resourcebus.SubscribeOption{resourcebus.WithGroup(b.group)}
-	if hooks.onReconnect != nil || b.record.metrics != nil {
+	if hooks.onReconnect != nil || b.record.Enabled() {
 		opts = append(opts, resourcebus.WithOnReconnect(func() {
 			if attemptCtx.Err() != nil {
 				return
 			}
-			b.record.reconnect()
+			b.record.Reconnect()
 			if hooks.onReconnect != nil {
 				hooks.onReconnect()
 			}
@@ -273,7 +270,7 @@ func (b *busInformer) openSubscription(ctx context.Context, hooks busSubscriptio
 		b.closeSubscription(ctx, active)
 		return nil, fmt.Errorf("wait for subscription readiness: %w", err)
 	}
-	b.record.ready(1)
+	b.record.Ready(1)
 	return active, nil
 }
 
@@ -287,13 +284,8 @@ func (s busSubscription) Close() error {
 	return s.Subscription.Close()
 }
 
-// PrometheusCollectors returns the event collectors shared by this informer.
-func (b *busInformer) PrometheusCollectors() []prometheus.Collector {
-	return b.record.metrics.PrometheusCollectors()
-}
-
 func (b *busInformer) closeReadySubscription(ctx context.Context, sub resourcebus.Subscription) {
-	defer b.record.ready(-1)
+	defer b.record.Ready(-1)
 	b.closeSubscription(ctx, sub)
 }
 
@@ -315,7 +307,7 @@ func (b *busInformer) enqueue(ctx context.Context, event resourcebus.Event, onOv
 	select {
 	case b.events <- event:
 	default:
-		b.record.queueFull()
+		b.record.QueueFull()
 		if onOverflow != nil {
 			onOverflow()
 		}
@@ -341,14 +333,14 @@ func (b *busInformer) handleNotification(ctx context.Context, event resourcebus.
 			return w.Delete(ctx, target)
 		})
 	default:
-		b.record.drop(dropUnsupportedVerb)
+		b.record.Drop(informermetrics.DropUnsupportedVerb)
 		b.reportError(ctx, fmt.Errorf("unknown bus verb %q", event.Verb))
 	}
 }
 
 func (b *busInformer) recordNotification(action, version string) {
 	if len(b.handlers) > 0 {
-		b.record.delivery(string(DeliveryLive), action, version)
+		b.record.Delivery(string(DeliveryLive), action, version)
 	}
 }
 
@@ -357,7 +349,7 @@ func (b *busInformer) acceptEvent(event resourcebus.Event) bool {
 		return false
 	}
 	if event.Name == "" {
-		b.record.drop(dropMissingName)
+		b.record.Drop(informermetrics.DropMissingName)
 		return false
 	}
 	return true

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/grafana/grafana-app-sdk/metrics"
 	"github.com/grafana/grafana-app-sdk/resource"
 )
 
@@ -112,7 +113,7 @@ func collectListPages(ctx context.Context, read func(context.Context, string) (l
 		if err := ctx.Err(); err != nil {
 			return nil, "", err
 		}
-		RecordInformerListPage(ctx)
+		metrics.RecordInformerListPage(ctx)
 		page, err := read(ctx, token)
 		if err != nil {
 			return nil, "", err

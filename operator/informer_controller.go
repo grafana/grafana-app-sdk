@@ -11,7 +11,6 @@ import (
 
 	"github.com/grafana/grafana-app-sdk/app"
 	"github.com/grafana/grafana-app-sdk/health"
-	"github.com/grafana/grafana-app-sdk/internal/metricsutil"
 	"github.com/grafana/grafana-app-sdk/logging"
 	"github.com/grafana/grafana-app-sdk/metrics"
 	"github.com/grafana/grafana-app-sdk/resource"
@@ -385,7 +384,7 @@ func (c *InformerController) PrometheusCollectors() []prometheus.Collector {
 			collectors = append(collectors, cast.PrometheusCollectors()...)
 		}
 	})
-	return metricsutil.DeduplicateCollectors(collectors)
+	return collectors
 }
 
 // HealthChecks

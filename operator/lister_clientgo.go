@@ -8,6 +8,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
+	"github.com/grafana/grafana-app-sdk/internal/informermetrics"
 	"github.com/grafana/grafana-app-sdk/resource"
 )
 
@@ -62,7 +63,7 @@ func (l pagedIdentityLister) List(ctx context.Context) ([]resource.Object, strin
 		return listPage{objects: objects, version: accessor.GetResourceVersion(), next: accessor.GetContinue()}, nil
 	})
 	if err == nil {
-		recordIdentityListProjection(ctx, "full")
+		informermetrics.RecordIdentityListProjection(ctx, "full")
 	}
 	return objects, version, err
 }
