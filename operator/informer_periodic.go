@@ -195,7 +195,7 @@ func (p *PeriodicInformer) Run(ctx context.Context) error {
 }
 
 func (p *PeriodicInformer) sweep(ctx context.Context) error {
-	objects, _, err := p.lister.List(p.record.ListContext(ctx))
+	objects, _, err := listWithProjectionMetrics(p.record.ListContext(ctx), p.lister, p.detail)
 	p.record.RecordList(err)
 	if err != nil {
 		return fmt.Errorf("periodic LIST: %w", err)

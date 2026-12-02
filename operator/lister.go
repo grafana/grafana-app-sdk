@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/grafana/grafana-app-sdk/internal/informermetrics"
 	"github.com/grafana/grafana-app-sdk/metrics"
 	"github.com/grafana/grafana-app-sdk/resource"
 )
@@ -98,6 +99,24 @@ func (l *clientLister) List(ctx context.Context) ([]resource.Object, string, err
 		}
 		return listPage{objects: page.GetItems(), version: page.GetResourceVersion(), next: page.GetContinue()}, nil
 	})
+}
+
+func listWithProjectionMetrics(ctx context.Context, lister ResourceLister, detail WatchDetail) ([]resource.Object, string, error) {
+	if detail != WatchDetailIdentity {
+		return lister.List(ctx)
+	}
+	ctx = informermetrics.WithIdentityListProjectionMetric(ctx)
+	items, version, err := lister.List(ctx)
+	if err != nil {
+		return items, version, err
+	}
+	// A composed lister can already have recorded its own projection.
+	projection := informermetrics.ProjectionUnknown
+	if _, full := lister.(*clientLister); full {
+		projection = informermetrics.ProjectionFull
+	}
+	informermetrics.RecordIdentityListProjection(ctx, projection)
+	return items, version, nil
 }
 
 type listPage struct {

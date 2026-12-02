@@ -352,6 +352,62 @@ func TestEventMetricsDistinguishPeriodicSweeps(t *testing.T) {
 	require.Zero(t, gatheredMetric(t, registry, "informer_list_errors_total").GetCounter().GetValue())
 }
 
+func TestEventMetricsCountDirectIdentityLists(t *testing.T) {
+	stock, err := NewClientLister(mockListWatchClient{ListIntoFunc: func(_ context.Context, _ string, _ resource.ListOptions, into resource.ListObject) error {
+		into.SetResourceVersion("1")
+		return nil
+	}}, listerTestKind, ClientListerOptions{})
+	require.NoError(t, err)
+	custom := listerFunc(func(context.Context) ([]resource.Object, string, error) {
+		return nil, "1", nil
+	})
+	metadata, err := NewPagedIdentityLister(listerTestKind, func(context.Context, metav1.ListOptions) (runtime.Object, error) {
+		return &metav1.PartialObjectMetadataList{ListMeta: metav1.ListMeta{ResourceVersion: "1"}}, nil
+	}, 0)
+	require.NoError(t, err)
+	subscriber := busSubscribeFunc(func(context.Context, schema.GroupVersionResource, string, func(context.Context, resourcebus.Event), ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
+		return &testBusSubscription{}, nil
+	})
+
+	for _, tc := range []struct {
+		projection string
+		lister     ResourceLister
+	}{
+		{projection: "full", lister: stock},
+		{projection: "unknown", lister: custom},
+		{projection: "metadata", lister: metadata},
+	} {
+		for _, mode := range []string{"periodic", "recovery"} {
+			t.Run(mode+"/"+tc.projection, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					m := metrics.NewInformerEventMetrics(metrics.InformerEventMetricsConfig{})
+					registry := prometheus.NewRegistry()
+					registry.MustRegister(m.PrometheusCollectors()...)
+					var informer Informer
+					var err error
+					if mode == "periodic" {
+						informer, err = NewIdentityPeriodicInformer(listerTestKind, tc.lister, PeriodicInformerOptions{})
+					} else {
+						informer, err = NewBusInformerWithRecovery(listerTestKind, subscriber, tc.lister, BusInformerOptions{}, BusRecoveryOptions{})
+					}
+					require.NoError(t, err)
+					ctx, cancel := context.WithCancel(metrics.WithInformerEventMetrics(t.Context(), m))
+					defer cancel()
+					done := make(chan error, 1)
+					go func() { done <- informer.Run(ctx) }()
+					require.NoError(t, informer.WaitForSync(ctx))
+
+					expected := map[string]float64{"keys": 0, "full": 0, "metadata": 0, "unknown": 0}
+					expected[tc.projection] = 1
+					require.Equal(t, expected, gatheredCounterValues(t, registry, "informer_list_identity_projections_total", "projection"))
+					cancel()
+					require.NoError(t, <-done)
+				})
+			})
+		}
+	}
+}
+
 func TestEventMetricsCountIdentityProjection(t *testing.T) {
 	keys := func(err error) ResourceKeyLister {
 		return keyListFunc(func(context.Context) (string, iter.Seq2[ResourceKey, error]) {

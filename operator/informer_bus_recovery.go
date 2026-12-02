@@ -146,11 +146,14 @@ type BusInformerWithRecovery struct {
 
 // WatchOptions describes the live and scheduled deliveries provided by the informer.
 func (b *BusInformerWithRecovery) WatchOptions() WatchOptions {
-	detail := WatchDetailIdentity
+	return recoveryWatchOptions(b.group, b.watchDetail())
+}
+
+func (b *BusInformerWithRecovery) watchDetail() WatchDetail {
 	if b.getObject != nil {
-		detail = WatchDetailFullObject
+		return WatchDetailFullObject
 	}
-	return recoveryWatchOptions(b.group, detail)
+	return WatchDetailIdentity
 }
 
 // Schema returns the kind served by the informer.

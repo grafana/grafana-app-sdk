@@ -88,7 +88,6 @@ type identityLister struct {
 }
 
 func (l identityLister) List(ctx context.Context) ([]resource.Object, string, error) {
-	ctx = informermetrics.WithIdentityListProjectionMetric(ctx)
 	if l.keys != nil {
 		items, rv, err := l.listKeys(ctx)
 		if err == nil {
@@ -100,7 +99,7 @@ func (l identityLister) List(ctx context.Context) ([]resource.Object, string, er
 		}
 	}
 
-	items, rv, err := l.fallback.List(ctx)
+	items, rv, err := listWithProjectionMetrics(ctx, l.fallback, WatchDetailIdentity)
 	if err != nil {
 		return nil, "", err
 	}
@@ -110,13 +109,6 @@ func (l identityLister) List(ctx context.Context) ([]resource.Object, string, er
 		identity.SetCreationTimestamp(obj.GetCreationTimestamp())
 		identities = append(identities, identity)
 	}
-	// Only the SDK client lister promises full objects. A composed lister
-	// can already have recorded its own projection.
-	projection := informermetrics.ProjectionUnknown
-	if _, full := l.fallback.(*clientLister); full {
-		projection = informermetrics.ProjectionFull
-	}
-	informermetrics.RecordIdentityListProjection(ctx, projection)
 	return identities, rv, nil
 }
 
