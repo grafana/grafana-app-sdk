@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/textproto"
+	"slices"
 	"strings"
 
 	"google.golang.org/grpc/codes"
@@ -65,7 +66,7 @@ var credentialHeaders = []string{
 // maps with non-canonical keys.
 func isCredentialHeader(key string) bool {
 	for _, name := range credentialHeaders {
-		if len(key) == len(name) && strings.EqualFold(key, name) {
+		if strings.EqualFold(key, name) {
 			return true
 		}
 	}
@@ -77,8 +78,8 @@ func isCredentialHeader(key string) bool {
 // the host allocate memory it never sends.
 const maxBodyPrealloc = 1 << 20
 
-// readBody reads the request body as io.ReadAll does, but into a buffer sized
-// from the declared length, so a body is not copied as the buffer grows.
+// readBody uses the declared length as a bounded allocation hint. It still
+// reads to EOF when the body is longer or shorter than declared.
 func readBody(r *http.Request) ([]byte, error) {
 	if r.Body == nil || r.Body == http.NoBody {
 		return nil, nil
@@ -100,7 +101,8 @@ func readBody(r *http.Request) ([]byte, error) {
 			return b, err
 		}
 		if len(b) == cap(b) {
-			b = append(b, 0)[:len(b)]
+			// Double capacity to avoid repeatedly copying large bodies.
+			b = slices.Grow(b, cap(b))
 		}
 	}
 }
@@ -262,28 +264,15 @@ func writeResponseHeader(w http.ResponseWriter, resp *pluginv3.CallRouteResponse
 	return nil
 }
 
-// addHeaders adds every value to h, as h.Add does one at a time, with the
-// values of keys h does not have yet in one allocation.
+// addHeaders appends each header's values in one operation, preserving any
+// values already set by the host without aliasing the plugin's slices.
 func addHeaders(h http.Header, headers map[string]*pluginv3.StringList) {
-	n := 0
-	for _, values := range headers {
-		n += len(values.GetValues())
-	}
-	shared := make([]string, 0, n)
 	for key, list := range headers {
 		values := list.GetValues()
 		if len(values) == 0 {
 			continue
 		}
 		key = textproto.CanonicalMIMEHeaderKey(key)
-		if existing, ok := h[key]; ok {
-			h[key] = append(existing, values...)
-			continue
-		}
-		start := len(shared)
-		shared = append(shared, values...)
-		// Capped, so appending to one key's values copies them rather than
-		// overwriting the next key's.
-		h[key] = shared[start:len(shared):len(shared)]
+		h[key] = append(h[key], values...)
 	}
 }

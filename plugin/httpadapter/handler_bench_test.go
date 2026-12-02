@@ -53,7 +53,7 @@ func benchmarkRequest(method string, body []byte) *http.Request {
 }
 
 func BenchmarkRequestFromHTTP(b *testing.B) {
-	body := bytes.Repeat([]byte(`{"key":"value"},`), 256) // 4 KiB
+	body := bytes.Repeat([]byte("x"), 4<<10)
 	for _, bc := range []struct {
 		name   string
 		method string
@@ -65,17 +65,45 @@ func BenchmarkRequestFromHTTP(b *testing.B) {
 		b.Run(bc.name, func(b *testing.B) {
 			req := benchmarkRequest(bc.method, bc.body)
 			reader := bytes.NewReader(bc.body)
+			if bc.body != nil {
+				req.Body = io.NopCloser(reader)
+			}
 			b.ReportAllocs()
 			for b.Loop() {
 				if bc.body != nil {
 					reader.Reset(bc.body)
-					req.Body = io.NopCloser(reader)
 				}
 				if _, err := requestFromHTTP(req); err != nil {
 					b.Fatal(err)
 				}
 			}
 		})
+	}
+}
+
+func BenchmarkReadBody(b *testing.B) {
+	for _, size := range []int{64, 4 << 10, 1 << 20, 2 << 20} {
+		body := bytes.Repeat([]byte("x"), size)
+		for _, knownLength := range []bool{true, false} {
+			length := int64(-1)
+			name := strconv.Itoa(size) + "/unknown"
+			if knownLength {
+				length = int64(size)
+				name = strconv.Itoa(size) + "/known"
+			}
+			b.Run(name, func(b *testing.B) {
+				reader := bytes.NewReader(body)
+				req := &http.Request{Body: io.NopCloser(reader), ContentLength: length}
+				b.ReportAllocs()
+				b.SetBytes(int64(size))
+				for b.Loop() {
+					reader.Reset(body)
+					if _, err := readBody(req); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		}
 	}
 }
 
