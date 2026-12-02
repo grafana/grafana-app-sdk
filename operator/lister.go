@@ -11,28 +11,29 @@ import (
 // DefaultListerPageSize is the page size the default ResourceLister requests when none is configured.
 const DefaultListerPageSize = 500
 
-// ResourceLister reads every object of one kind. A successful result must be a complete snapshot.
+// ResourceLister reads every object of one kind, for an informer with no watch. A successful result represents a complete snapshot.
 //
-// listResourceVersion is the resourceVersion of the snapshot. NewBusRecovery uses it to order the LIST against bus
-// notifications. The periodic LIST does not use it.
+// listResourceVersion dates the snapshot, for an informer which arbitrates a list against changes that raced it. Periodic delivery does not require the version.
 //
 // Experimental: this API may change in a minor release.
 type ResourceLister interface {
 	List(ctx context.Context) (objs []resource.Object, listResourceVersion string, err error)
 }
 
-// ClientListerOptions configures NewClientLister.
+// ClientListerOptions configures a ResourceLister.
 //
 // Experimental: this API may change in a minor release.
 type ClientListerOptions struct {
-	// ListWatchOptions holds the namespace and the selectors for the LIST request.
+	// ListWatchOptions are the namespace and filters to apply to the list request.
 	ListWatchOptions ListWatchOptions
-	// PageSize is the number of objects per page. Zero uses DefaultListerPageSize.
+	// PageSize is the number of items per page. An empty value uses DefaultListerPageSize.
 	PageSize int64
 }
 
-// NewClientLister returns a ResourceLister that reads full objects with client. It reads every page. If any page
-// fails, the whole List fails, because a partial snapshot would look like deleted objects.
+// NewClientLister returns a ResourceLister reading whole objects over a ListWatchClient.
+//
+// It pages to the end of the set and fails the whole list on any page's error: a truncated snapshot does not read as
+// stale to the informer reading it, which takes the missing objects for deleted or skips them outright.
 //
 // Experimental: this API may change in a minor release.
 func NewClientLister(client ListWatchClient, kind resource.Kind, opts ClientListerOptions) (ResourceLister, error) {
@@ -49,14 +50,18 @@ func NewClientLister(client ListWatchClient, kind resource.Kind, opts ClientList
 }
 
 func clientListerFor(kind resource.Kind, clients resource.ClientGenerator, opts ClientListerOptions) (ResourceLister, error) {
-	if clients == nil {
-		return nil, errors.New("a client generator is required to list the kind")
-	}
-	client, err := clients.ClientFor(kind)
+	client, err := clientForList(kind, clients)
 	if err != nil {
 		return nil, err
 	}
 	return NewClientLister(client, kind, opts)
+}
+
+func clientForList(kind resource.Kind, clients resource.ClientGenerator) (resource.Client, error) {
+	if clients == nil {
+		return nil, errors.New("a client generator is required to list the kind")
+	}
+	return clients.ClientFor(kind)
 }
 
 func listOptionsFor(opts InformerOptions, defaultPageSize int64) ClientListerOptions {
@@ -79,31 +84,45 @@ type clientLister struct {
 var _ ResourceLister = (*clientLister)(nil)
 
 func (l *clientLister) List(ctx context.Context) ([]resource.Object, string, error) {
-	var (
-		out         []resource.Object
-		listRV      string
-		continueTok string
-	)
-	for {
+	return collectListPages(ctx, func(ctx context.Context, token string) (listPage, error) {
 		page := l.kind.ZeroListValue()
 		err := l.client.ListInto(ctx, l.opts.ListWatchOptions.Namespace, resource.ListOptions{
 			LabelFilters:   l.opts.ListWatchOptions.LabelFilters,
 			FieldSelectors: l.opts.ListWatchOptions.FieldSelectors,
 			Limit:          int(l.opts.PageSize),
-			Continue:       continueTok,
+			Continue:       token,
 		}, page)
 		if err != nil {
-			return nil, "", fmt.Errorf("failed to list %s: %w", l.kind.GroupVersionKind().String(), err)
+			return listPage{}, fmt.Errorf("failed to list %s: %w", l.kind.GroupVersionKind().String(), err)
 		}
-		// The continue token keeps one version across pages, so the first page's version is the snapshot's.
-		if continueTok == "" {
-			listRV = page.GetResourceVersion()
+		return listPage{objects: page.GetItems(), version: page.GetResourceVersion(), next: page.GetContinue()}, nil
+	})
+}
+
+type listPage struct {
+	objects []resource.Object
+	version string
+	next    string
+}
+
+func collectListPages(ctx context.Context, read func(context.Context, string) (listPage, error)) ([]resource.Object, string, error) {
+	var out []resource.Object
+	var version, token string
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
 		}
-		out = append(out, page.GetItems()...)
-		continueTok = page.GetContinue()
-		if continueTok == "" {
-			break
+		page, err := read(ctx, token)
+		if err != nil {
+			return nil, "", err
 		}
+		if token == "" {
+			version = page.version
+		}
+		out = append(out, page.objects...)
+		if page.next == "" {
+			return out, version, nil
+		}
+		token = page.next
 	}
-	return out, listRV, nil
 }

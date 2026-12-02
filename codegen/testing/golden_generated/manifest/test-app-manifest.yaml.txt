@@ -129,6 +129,12 @@ spec:
       extensions:
         provisioning:
           enabled: true
+        ui:
+          createRoute: /a/test-app/testkind2s/new
+          icon: apps
+          label: test kind
+          labelPlural: test kinds
+          route: /a/test-app/testkind2s/{name}
       fixedNames:
       - current
       kind: TestKind2

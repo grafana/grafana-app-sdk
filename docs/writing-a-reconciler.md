@@ -291,7 +291,41 @@ the handler as an add, including objects it saw on the previous sweep. The next
 interval starts after dispatch finishes. A failed LIST triggers a retry and its
 partial results are discarded.
 
-Use a periodic LIST for work that needs to revisit existing objects, such as
-age-based cleanup. Use a live watch for work that needs to observe changes or
+Use a periodic LIST with a reconciler or plain watcher for work that needs to
+revisit existing objects, such as age-based cleanup. Use a live watch for work that needs to observe changes or
 deletions. A finalizer-aware handler can only process a pending deletion while
 the object still matches its LIST selectors.
+
+### Resource change bus
+
+Install `operator.NewBusNotifications` for plain handlers that treat
+notifications as wake-ups and tolerate missed events. It needs no LIST and uses
+`Add` for creates and modifications. Install `operator.NewBusRecovery` when
+the handler needs the initial state or recovery after dropped events. The
+recovery mechanism re-lists periodically and after reconnects. Offer recovery
+ahead of notification-only when both could satisfy a kind and it needs
+recovery. Use the API watch for kinds configured with selectors.
+
+Set `BusRecoveryDefaults.Detail` to `WatchDetailFullObject` when a handler
+needs full objects. `NewBusRecovery` uses the same client to GET the current
+object for live writes and to run a full LIST for recovery. The GET uses the
+configured event timeout, or 30 seconds by default. A failed GET requests a
+recovery LIST using the same 30-second cooldown as queue overflow. A delete
+carries the last known object when one is available.
+
+If multiple replicas share a subscription group, each instance can miss a live
+event. Recovery catches up each replica's local snapshot.
+
+### Using client-go event handlers
+
+`operator.NewDeltaSource` adapts a bus or periodic informer to the
+`cache.ResourceEventHandler` callbacks used by client-go controllers. Register
+handlers before starting the source. The registration reports sync after the
+initial LIST callbacks complete. A deletion inferred from a re-list is passed
+as a client-go tombstone.
+
+`operator.NewPagedIdentityLister` reads a typed or dynamic client-go LIST a page
+at a time. It keeps each object's identity, resource version, and creation time
+for handlers that only need those fields. For example, a periodic cleanup can
+use the creation time to decide when to delete an object. When the kind wraps a
+native type, the callback adapter hands that native type to the handler.

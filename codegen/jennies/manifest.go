@@ -623,10 +623,24 @@ func manifestKindExtensions(extensions *codegen.KindExtensions) *app.ManifestVer
 		return nil
 	}
 	provisioning := manifestKindProvisioning(extensions.Provisioning)
-	if provisioning == nil {
+	ui := manifestKindUI(extensions.UI)
+	if provisioning == nil && ui == nil {
 		return nil
 	}
-	return &app.ManifestVersionKindExtensions{Provisioning: provisioning}
+	return &app.ManifestVersionKindExtensions{Provisioning: provisioning, UI: ui}
+}
+
+func manifestKindUI(ui *codegen.KindUI) *app.ManifestVersionKindUI {
+	if ui == nil || *ui == (codegen.KindUI{}) {
+		return nil
+	}
+	return &app.ManifestVersionKindUI{
+		Icon:        ui.Icon,
+		Route:       ui.Route,
+		CreateRoute: ui.CreateRoute,
+		Label:       ui.Label,
+		LabelPlural: ui.LabelPlural,
+	}
 }
 
 func manifestKindProvisioning(provisioning *codegen.KindProvisioning) *app.ManifestVersionKindProvisioning {
