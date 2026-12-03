@@ -1283,7 +1283,8 @@ func KubeOpenAPIReferenceReplacerFunc(pkgPrefix string, gvk schema.GroupVersionK
 // When secureValues are provided, a secure object property is added with an optional InlineSecureValue property for each key.
 //
 // Open maps declared with additionalProperties: true, {}, or {"type":"object"}
-// use x-kubernetes-preserve-unknown-fields instead. Constrained value schemas are retained.
+// also get x-kubernetes-preserve-unknown-fields, and keep their additionalProperties.
+// Constrained value schemas are retained.
 //
 // It will error if the underlying schema cannot be parsed as valid openAPI.
 //
@@ -1497,10 +1498,12 @@ func oapi3SchemaToKubeSchema(sch *openapi3.SchemaRef, ref common.ReferenceCallba
 		}
 		dependencies = updateDependencies(dependencies, deps)
 	}
-	// Publish open objects with the same extension as AsCRDMap. Inspect the
-	// input so that rewriting an inner map does not make its parent look empty.
+	// Publish open objects with the same extension as AsCRDMap, and keep
+	// additionalProperties alongside it: the extension is what keeps unknown
+	// fields when pruning, while consumers that read the OpenAPI document, such as
+	// client generators, only look at additionalProperties. Inspect the input so
+	// that rewriting an inner map does not make its parent look empty.
 	if isOpenAdditionalProperties(sch.Value.AdditionalProperties) {
-		resSchema.AdditionalProperties = nil
 		resSchema.AddExtension(extKubernetesPreserveUnknownFields, true)
 	}
 	// Explicit preservation does not replace a schema for known map values.
