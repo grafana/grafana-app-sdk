@@ -303,17 +303,10 @@ func buildManifestData(m codegen.AppManifest, includeSchemas bool) (*app.Manifes
 		manifest.Versions = append(manifest.Versions, ver)
 	}
 
-	if len(m.Properties().ExtraPermissions.AccessKinds) > 0 {
-		perms := make([]app.KindPermission, len(m.Properties().ExtraPermissions.AccessKinds))
-		for i, p := range m.Properties().ExtraPermissions.AccessKinds {
-			perms[i] = app.KindPermission{
-				Group:    p.Group,
-				Resource: p.Resource,
-				Actions:  toKindPermissionActions(p.Actions),
-			}
-		}
+	if extra := m.Properties().ExtraPermissions; len(extra.AccessKinds) > 0 || len(extra.DelegatedAccessKinds) > 0 {
 		manifest.ExtraPermissions = &app.Permissions{
-			AccessKinds: perms,
+			AccessKinds:          toKindPermissions(extra.AccessKinds),
+			DelegatedAccessKinds: toKindPermissions(extra.DelegatedAccessKinds),
 		}
 	}
 
@@ -877,6 +870,21 @@ func sanitizeAdmissionOperations(operations []codegen.KindAdmissionCapabilityOpe
 		sanitized = append(sanitized, translated)
 	}
 	return sanitized, nil
+}
+
+func toKindPermissions(kinds []codegen.AppManifestKindPermission) []app.KindPermission {
+	if len(kinds) == 0 {
+		return nil
+	}
+	perms := make([]app.KindPermission, len(kinds))
+	for i, p := range kinds {
+		perms[i] = app.KindPermission{
+			Group:    p.Group,
+			Resource: p.Resource,
+			Actions:  toKindPermissionActions(p.Actions),
+		}
+	}
+	return perms
 }
 
 func toKindPermissionActions(actions []string) []app.KindPermissionAction {

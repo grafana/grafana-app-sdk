@@ -146,20 +146,10 @@ func (s *AppManifestSpec) ToManifestData() (app.ManifestData, error) {
 		data.PreferredVersion = s.Versions[len(s.Versions)-1].Name
 	}
 	// Permissions
-	if s.ExtraPermissions != nil && s.ExtraPermissions.AccessKinds != nil {
+	if s.ExtraPermissions != nil && (s.ExtraPermissions.AccessKinds != nil || s.ExtraPermissions.DelegatedAccessKinds != nil) {
 		data.ExtraPermissions = &app.Permissions{
-			AccessKinds: make([]app.KindPermission, len(s.ExtraPermissions.AccessKinds)),
-		}
-		for idx, access := range s.ExtraPermissions.AccessKinds {
-			perm := app.KindPermission{
-				Group:    access.Group,
-				Resource: access.Resource,
-				Actions:  make([]app.KindPermissionAction, len(access.Actions)),
-			}
-			for aidx, action := range access.Actions {
-				perm.Actions[aidx] = app.KindPermissionAction(action)
-			}
-			data.ExtraPermissions.AccessKinds[idx] = perm
+			AccessKinds:          kindPermissionsToManifestData(s.ExtraPermissions.AccessKinds),
+			DelegatedAccessKinds: kindPermissionsToManifestData(s.ExtraPermissions.DelegatedAccessKinds),
 		}
 	}
 	// Operator Info
@@ -350,20 +340,14 @@ func SpecFromManifestData(data app.ManifestData) (*AppManifestSpec, error) {
 		spec.Versions = append(spec.Versions, ver)
 	}
 	// Permissions
-	if data.ExtraPermissions != nil && data.ExtraPermissions.AccessKinds != nil {
+	if data.ExtraPermissions != nil && (data.ExtraPermissions.AccessKinds != nil || data.ExtraPermissions.DelegatedAccessKinds != nil) {
 		spec.ExtraPermissions = &AppManifestV1alpha1SpecExtraPermissions{
-			AccessKinds: make([]AppManifestKindPermission, len(data.ExtraPermissions.AccessKinds)),
+			// accessKinds is required in the spec, so it is never null.
+			AccessKinds:          kindPermissionsFromManifestData(data.ExtraPermissions.AccessKinds),
+			DelegatedAccessKinds: kindPermissionsFromManifestData(data.ExtraPermissions.DelegatedAccessKinds),
 		}
-		for idx, access := range data.ExtraPermissions.AccessKinds {
-			perm := AppManifestKindPermission{
-				Group:    access.Group,
-				Resource: access.Resource,
-				Actions:  make([]string, len(access.Actions)),
-			}
-			for aidx, action := range access.Actions {
-				perm.Actions[aidx] = string(action)
-			}
-			spec.ExtraPermissions.AccessKinds[idx] = perm
+		if spec.ExtraPermissions.AccessKinds == nil {
+			spec.ExtraPermissions.AccessKinds = []AppManifestKindPermission{}
 		}
 	}
 	// Operator Info
@@ -460,6 +444,46 @@ func namingStrategyFromManifestData(in *app.ManifestKindNamingStrategy) *AppMani
 		if in.Owner.AllowOrgAdmin {
 			out.Owner.AllowOrgAdmin = new(true)
 		}
+	}
+	return out
+}
+
+// kindPermissionsToManifestData converts spec kind permissions to app.KindPermission, keeping a nil list nil.
+func kindPermissionsToManifestData(in []AppManifestKindPermission) []app.KindPermission {
+	if in == nil {
+		return nil
+	}
+	out := make([]app.KindPermission, len(in))
+	for idx, access := range in {
+		perm := app.KindPermission{
+			Group:    access.Group,
+			Resource: access.Resource,
+			Actions:  make([]app.KindPermissionAction, len(access.Actions)),
+		}
+		for aidx, action := range access.Actions {
+			perm.Actions[aidx] = app.KindPermissionAction(action)
+		}
+		out[idx] = perm
+	}
+	return out
+}
+
+// kindPermissionsFromManifestData converts app.KindPermission to spec kind permissions, keeping a nil list nil.
+func kindPermissionsFromManifestData(in []app.KindPermission) []AppManifestKindPermission {
+	if in == nil {
+		return nil
+	}
+	out := make([]AppManifestKindPermission, len(in))
+	for idx, access := range in {
+		perm := AppManifestKindPermission{
+			Group:    access.Group,
+			Resource: access.Resource,
+			Actions:  make([]string, len(access.Actions)),
+		}
+		for aidx, action := range access.Actions {
+			perm.Actions[aidx] = string(action)
+		}
+		out[idx] = perm
 	}
 	return out
 }

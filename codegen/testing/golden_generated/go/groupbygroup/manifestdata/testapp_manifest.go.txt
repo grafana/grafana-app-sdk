@@ -1166,6 +1166,16 @@ var appManifestData = app.ManifestData{
 				},
 			},
 		},
+		DelegatedAccessKinds: []app.KindPermission{
+			{
+				Group:    "foo.bar",
+				Resource: "bars",
+				Actions: []app.KindPermissionAction{
+					"create",
+					"update",
+				},
+			},
+		},
 	},
 	Operator: &app.ManifestOperatorInfo{
 		URL: "https://foo.bar:8443",

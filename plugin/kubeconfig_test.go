@@ -28,6 +28,10 @@ func TestTokenExchangeAudiences(t *testing.T) {
 				{Group: "other.test"},
 				{Group: "example.test"},
 			},
+			DelegatedAccessKinds: []app.KindPermission{
+				{Group: "delegated.test"},
+				{Group: "other.test"},
+			},
 		},
 	}
 	tests := []struct {
@@ -39,19 +43,19 @@ func TestTokenExchangeAudiences(t *testing.T) {
 		{
 			name:     "manifest audiences are preserved",
 			manifest: manifest,
-			want:     []string{"example.test", "grafana", "other.test"},
+			want:     []string{"example.test", "grafana", "other.test", "delegated.test"},
 		},
 		{
 			name:      "additional audience is appended",
 			manifest:  manifest,
 			additions: []string{"router.test"},
-			want:      []string{"example.test", "grafana", "other.test", "router.test"},
+			want:      []string{"example.test", "grafana", "other.test", "delegated.test", "router.test"},
 		},
 		{
 			name:      "duplicate and empty additions are ignored",
 			manifest:  manifest,
-			additions: []string{"other.test", "router.test", "", "router.test"},
-			want:      []string{"example.test", "grafana", "other.test", "router.test"},
+			additions: []string{"other.test", "delegated.test", "router.test", "", "router.test"},
+			want:      []string{"example.test", "grafana", "other.test", "delegated.test", "router.test"},
 		},
 		{
 			name: "empty manifest group retains existing behavior",
