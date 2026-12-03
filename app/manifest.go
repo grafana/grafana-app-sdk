@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -1281,6 +1282,9 @@ func KubeOpenAPIReferenceReplacerFunc(pkgPrefix string, gvk schema.GroupVersionK
 // Definitions are included in the returned map as types, but are not included as fields (alongside "spec","status", etc.) in the kind object.
 // When secureValues are provided, a secure object property is added with an optional InlineSecureValue property for each key.
 //
+// Open maps declared with additionalProperties: true, {}, or {"type":"object"}
+// use x-kubernetes-preserve-unknown-fields instead. Constrained value schemas are retained.
+//
 // It will error if the underlying schema cannot be parsed as valid openAPI.
 //
 //nolint:funlen
@@ -1478,31 +1482,7 @@ func oapi3SchemaToKubeSchema(sch *openapi3.SchemaRef, ref common.ReferenceCallba
 			Nullable:    sch.Value.Nullable,
 		},
 	}
-	// Differing types between k8s and openapi3
-	if sch.Value.MinLength != 0 {
-		ml := convertUint64(sch.Value.MinLength)
-		resSchema.MinLength = &ml
-	}
-	if sch.Value.MaxLength != nil {
-		ml := convertUint64(*sch.Value.MaxLength)
-		resSchema.MaxLength = &ml
-	}
-	if sch.Value.MinItems != 0 {
-		mi := convertUint64(sch.Value.MinItems)
-		resSchema.MinItems = &mi
-	}
-	if sch.Value.MaxItems != nil {
-		mi := convertUint64(*sch.Value.MaxItems)
-		resSchema.MaxItems = &mi
-	}
-	if sch.Value.MinProps != 0 {
-		mp := convertUint64(sch.Value.MinProps)
-		resSchema.MinProperties = &mp
-	}
-	if sch.Value.MaxProps != nil {
-		mp := convertUint64(*sch.Value.MaxProps)
-		resSchema.MaxProperties = &mp
-	}
+	applySchemaLimits(&resSchema, sch.Value)
 	// AdditionalProperties
 	if sch.Value.AdditionalProperties.Has != nil {
 		resSchema.AdditionalProperties = &spec.SchemaOrBool{
@@ -1517,15 +1497,15 @@ func oapi3SchemaToKubeSchema(sch *openapi3.SchemaRef, ref common.ReferenceCallba
 		}
 		dependencies = updateDependencies(dependencies, deps)
 	}
-	// Handle special case of `x-kubernetes-preserve-unknown-fields: true` to make AdditionalProperties an empty object
-	if sch.Value.Extensions != nil {
-		if val, ok := sch.Value.Extensions["x-kubernetes-preserve-unknown-fields"]; ok {
-			if conv, ok := val.(bool); ok && conv {
-				resSchema.AdditionalProperties = &spec.SchemaOrBool{
-					Allows: true,
-				}
-			}
-		}
+	// Publish open objects with the same extension as AsCRDMap. Inspect the
+	// input so that rewriting an inner map does not make its parent look empty.
+	if isOpenAdditionalProperties(sch.Value.AdditionalProperties) {
+		resSchema.AdditionalProperties = nil
+		resSchema.AddExtension(extKubernetesPreserveUnknownFields, true)
+	}
+	// Explicit preservation does not replace a schema for known map values.
+	if preserve, ok := sch.Value.Extensions[extKubernetesPreserveUnknownFields].(bool); ok && preserve {
+		resSchema.AddExtension(extKubernetesPreserveUnknownFields, true)
 	}
 
 	// AllOf, AnyOf, OneOf, Not
@@ -1582,6 +1562,55 @@ func oapi3SchemaToKubeSchema(sch *openapi3.SchemaRef, ref common.ReferenceCallba
 		dependencies = nil
 	}
 	return resSchema, dependencies
+}
+
+// applySchemaLimits copies the min/max length, item, and property limits from an openapi3 schema to a kube schema,
+// converting between the differing integer types.
+func applySchemaLimits(dst *spec.Schema, src *openapi3.Schema) {
+	if src.MinLength != 0 {
+		ml := convertUint64(src.MinLength)
+		dst.MinLength = &ml
+	}
+	if src.MaxLength != nil {
+		ml := convertUint64(*src.MaxLength)
+		dst.MaxLength = &ml
+	}
+	if src.MinItems != 0 {
+		mi := convertUint64(src.MinItems)
+		dst.MinItems = &mi
+	}
+	if src.MaxItems != nil {
+		mi := convertUint64(*src.MaxItems)
+		dst.MaxItems = &mi
+	}
+	if src.MinProps != 0 {
+		mp := convertUint64(src.MinProps)
+		dst.MinProperties = &mp
+	}
+	if src.MaxProps != nil {
+		mp := convertUint64(*src.MaxProps)
+		dst.MaxProperties = &mp
+	}
+}
+
+// isOpenAdditionalProperties recognizes true, {}, and {"type":"object"}.
+// Schemas with constraints, defaults, or other metadata must be retained.
+func isOpenAdditionalProperties(ap openapi3.AdditionalProperties) bool {
+	if ap.Schema == nil {
+		return ap.Has != nil && *ap.Has
+	}
+	if ap.Schema.Ref != "" || ap.Schema.Value == nil {
+		return false
+	}
+	sub := ap.Schema.Value
+	if len(sub.Type.Slice()) > 0 && !sub.Type.Is(openapi3.TypeObject) {
+		return false
+	}
+	// Only the optional object type may be set. Check a copy so the input
+	// schema remains unchanged.
+	remainder := *sub
+	remainder.Type = nil
+	return reflect.ValueOf(remainder).IsZero()
 }
 
 // updateDependencies adds each entry in toAdd to the dependencies slice if absent, and returns the updated slice
