@@ -16,6 +16,12 @@ spec:
       - watch
       group: foo.bar
       resource: foos
+    delegatedAccessKinds:
+    - actions:
+      - create
+      - update
+      group: foo.bar
+      resource: bars
   group: testapp.ext.grafana.app
   operator:
     url: https://foo.bar:8443

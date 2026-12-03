@@ -2150,6 +2150,16 @@
                         "watch"
                     ]
                 }
+            ],
+            "delegatedAccessKinds": [
+                {
+                    "group": "foo.bar",
+                    "resource": "bars",
+                    "actions": [
+                        "create",
+                        "update"
+                    ]
+                }
             ]
         },
         "operator": {
