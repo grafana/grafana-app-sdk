@@ -123,7 +123,7 @@ type ManifestData struct {
 	// PreferredVersion is the preferred version for API use. If empty, it will use the latest from versions.
 	// For CRDs, this also dictates which version is used for storage.
 	PreferredVersion string `json:"preferredVersion" yaml:"preferredVersion"`
-	// Permissions is the extra permissions for non-owned kinds this app needs to operate its backend.
+	// ExtraPermissions is the extra permissions for non-owned kinds this app needs to operate its backend.
 	// It may be nil if no extra permissions are required.
 	ExtraPermissions *Permissions `json:"extraPermissions,omitempty" yaml:"extraPermissions,omitempty"`
 	// Operator has information about the operator being run for the app, if there is one.
@@ -962,8 +962,14 @@ const (
 	AdmissionOperationConnect AdmissionOperation = "CONNECT"
 )
 
+// Permissions are the permissions an app needs on kinds it does not own.
 type Permissions struct {
+	// AccessKinds are granted to the app's own identity, and delegated on tokens
+	// issued on behalf of a caller.
 	AccessKinds []KindPermission `json:"accessKinds,omitempty" yaml:"accessKinds,omitempty"`
+	// DelegatedAccessKinds are delegated on tokens issued on behalf of a caller only,
+	// where they narrow what the caller may do. They are never granted to the app's own identity.
+	DelegatedAccessKinds []KindPermission `json:"delegatedAccessKinds,omitempty" yaml:"delegatedAccessKinds,omitempty"`
 }
 
 type KindPermissionAction string

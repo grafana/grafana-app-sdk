@@ -648,3 +648,55 @@ func TestNamingStrategyConversion(t *testing.T) {
 		})
 	}
 }
+
+func TestExtraPermissionsConversion(t *testing.T) {
+	kind := func(group, resource string, actions ...app.KindPermissionAction) app.KindPermission {
+		return app.KindPermission{Group: group, Resource: resource, Actions: actions}
+	}
+	tests := []struct {
+		name     string
+		perms    *app.Permissions
+		wantSpec bool
+	}{
+		{name: "nil", perms: nil},
+		{name: "empty lists", perms: &app.Permissions{}},
+		{
+			name:     "access kinds only",
+			perms:    &app.Permissions{AccessKinds: []app.KindPermission{kind("foo.test", "foos", "get", "list")}},
+			wantSpec: true,
+		},
+		{
+			name:     "delegated access kinds only",
+			perms:    &app.Permissions{DelegatedAccessKinds: []app.KindPermission{kind("bar.test", "bars", "create")}},
+			wantSpec: true,
+		},
+		{
+			name: "both",
+			perms: &app.Permissions{
+				AccessKinds:          []app.KindPermission{kind("foo.test", "foos", "get")},
+				DelegatedAccessKinds: []app.KindPermission{kind("bar.test", "bars", "create", "update")},
+			},
+			wantSpec: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			data := app.ManifestData{AppName: "test", Group: "test.ext.grafana.app", ExtraPermissions: tt.perms}
+			spec, err := SpecFromManifestData(data)
+			require.NoError(t, err)
+			if !tt.wantSpec {
+				assert.Nil(t, spec.ExtraPermissions)
+				return
+			}
+			require.NotNil(t, spec.ExtraPermissions)
+			// accessKinds is required by the schema, so it must never be null.
+			assert.NotNil(t, spec.ExtraPermissions.AccessKinds)
+
+			got, err := spec.ToManifestData()
+			require.NoError(t, err)
+			require.NotNil(t, got.ExtraPermissions)
+			assert.ElementsMatch(t, tt.perms.AccessKinds, got.ExtraPermissions.AccessKinds)
+			assert.Equal(t, tt.perms.DelegatedAccessKinds, got.ExtraPermissions.DelegatedAccessKinds)
+		})
+	}
+}

@@ -110,10 +110,13 @@ func TokenExchangeAudiences(manifestData app.ManifestData, additionalAudiences .
 	audiences = append(audiences, grafanaAudience)
 
 	if manifestData.ExtraPermissions != nil {
-		for _, accessKind := range manifestData.ExtraPermissions.AccessKinds {
-			if !seen[accessKind.Group] {
-				seen[accessKind.Group] = true
-				audiences = append(audiences, accessKind.Group)
+		// Delegated access kinds need their groups as audiences too, for tokens on behalf of a caller.
+		for _, kinds := range [][]app.KindPermission{manifestData.ExtraPermissions.AccessKinds, manifestData.ExtraPermissions.DelegatedAccessKinds} {
+			for _, accessKind := range kinds {
+				if !seen[accessKind.Group] {
+					seen[accessKind.Group] = true
+					audiences = append(audiences, accessKind.Group)
+				}
 			}
 		}
 	}

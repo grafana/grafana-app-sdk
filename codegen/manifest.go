@@ -59,7 +59,8 @@ type AppManifestPropertiesOperatorWebhookProperties struct {
 }
 
 type AppManifestPropertiesExtraPermissions struct {
-	AccessKinds []AppManifestKindPermission `json:"accessKinds,omitempty"`
+	AccessKinds          []AppManifestKindPermission `json:"accessKinds,omitempty"`
+	DelegatedAccessKinds []AppManifestKindPermission `json:"delegatedAccessKinds,omitempty"`
 }
 
 type AppManifestKindPermission struct {

@@ -330,7 +330,7 @@ var appManifestData = app.ManifestData{
             }(),{{ end }}
         },
         {{ end }} },{{ if .ManifestData.ExtraPermissions }}
-        ExtraPermissions: &app.Permissions{
+        ExtraPermissions: &app.Permissions{ {{ if .ManifestData.ExtraPermissions.AccessKinds }}
             AccessKinds: []app.KindPermission{ {{ range .ManifestData.ExtraPermissions.AccessKinds }} 
                 {
                     Group: "{{ .Group }}",
@@ -339,7 +339,16 @@ var appManifestData = app.ManifestData{
                         "{{ . }}",{{ end }}
                     },
                 },{{ end }} 
-            },
+            },{{ end }}{{ if .ManifestData.ExtraPermissions.DelegatedAccessKinds }}
+            DelegatedAccessKinds: []app.KindPermission{ {{ range .ManifestData.ExtraPermissions.DelegatedAccessKinds }} 
+                {
+                    Group: "{{ .Group }}",
+                    Resource: "{{ .Resource }}",
+                    Actions: []app.KindPermissionAction{ {{ range .Actions }} 
+                        "{{ . }}",{{ end }}
+                    },
+                },{{ end }} 
+            },{{ end }}
         },{{ end }}{{ if .ManifestData.Operator }}
     Operator: &app.ManifestOperatorInfo{
         URL: "{{.ManifestData.Operator.URL}}", {{ if .ManifestData.Operator.Webhooks }}

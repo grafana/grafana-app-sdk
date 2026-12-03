@@ -618,7 +618,11 @@ Manifest: S={
 	_allVersions: [for key, _ in S.versions {key}]
 	preferredVersion: string | *(list.Sort(S._allVersions, list.Descending)[0])
 	extraPermissions: {
+		// accessKinds are granted to the app's own identity, and delegated on tokens issued on behalf of a caller.
 		accessKinds: [...#AccessKind]
+		// delegatedAccessKinds are delegated on tokens issued on behalf of a caller only,
+		// where they narrow what the caller may do. They are never granted to the app's own identity.
+		delegatedAccessKinds: [...#AccessKind]
 	}
 
 	// operatorURL is the HTTPS URL of your operator, including port if non-standard (443).
