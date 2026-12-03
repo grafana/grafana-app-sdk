@@ -241,7 +241,7 @@
                         },
                         "extensions": {
                             "provisioning": {
-                                "enabled": true
+                                "enabled": false
                             },
                             "ui": {
                                 "icon": "apps",

@@ -134,7 +134,7 @@ spec:
     - conversion: false
       extensions:
         provisioning:
-          enabled: true
+          enabled: false
         ui:
           createRoute: /a/test-app/testkind2s/new
           icon: apps
