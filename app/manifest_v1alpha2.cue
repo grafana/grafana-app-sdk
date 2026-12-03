@@ -189,7 +189,7 @@ appManifestv1alpha2: appManifestKind & {
 			// createRoute is the path of the page that creates a resource of the kind, such as "/a/my-app/widgets/new".
 			createRoute?: string
 			// label is the English name of the kind as it reads inside a sentence, such as "widget".
-			// Without it, user interfaces use kind in lower case.
+			// Without it, user interfaces use kind.
 			label?: string
 			// labelPlural is the plural of label, such as "widgets". Without it, user interfaces use plural.
 			labelPlural?: string
@@ -316,8 +316,12 @@ appManifestv1alpha2: appManifestKind & {
 			// ExtraPermissions contains additional permissions needed for an app's backend component to operate.
 			// Apps implicitly have all permissions for kinds they managed (defined in `kinds`).
 			extraPermissions?: {
-				// accessKinds is a list of KindPermission objects for accessing additional kinds provided by other apps
+				// accessKinds is a list of KindPermission objects for accessing additional kinds provided by other apps.
+				// They are granted to the app's own identity, and delegated on tokens issued on behalf of a caller.
 				accessKinds: [...#KindPermission]
+				// delegatedAccessKinds is a list of KindPermission objects delegated on tokens issued on behalf of a caller only,
+				// where they narrow what the caller may do. They are never granted to the app's own identity.
+				delegatedAccessKinds?: [...#KindPermission]
 			}
 			// DryRunKinds dictates whether this revision should create/update CRD's from the provided kinds,
 			// Or simply validate and report errors in status.resources.crds.

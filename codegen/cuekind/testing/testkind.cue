@@ -19,6 +19,11 @@ testManifest: {
 			resource: "foos"
 			actions: ["get","list","watch"]
 		}]
+		delegatedAccessKinds: [{
+			group: "foo.bar"
+			resource: "bars"
+			actions: ["create","update"]
+		}]
 	}
 	operator: {
 		url: "https://foo.bar:8443"
@@ -277,6 +282,8 @@ testKind: {
 						// The identifier of the route: the operationId of the OpenAPI operation, and the name of
 						// the generated Go types and client method. It has no name, which is the deprecated spelling.
 						operationId: "fetchTestKindFile"
+						// A file can take longer to send than the host's request timeout allows.
+						longRunning: true
 						request: parameters: [
 							{name: "file", in: "path", description: "Name of the file", example: "report.csv"},
 							// A query parameter is defined here: its type, whether it is required and its default.

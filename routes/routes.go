@@ -39,6 +39,10 @@ const (
 	// is served even when no object is stored under the name in its path.
 	ExtensionAllowMissingParent = app.OpenAPIExtensionAllowMissingParent
 
+	// ExtensionLongRunning declares, on an operation, that its requests may last as long as a
+	// watch, so the host's request timeout does not end them. Use [IsLongRunning] to read it.
+	ExtensionLongRunning = app.OpenAPIExtensionLongRunning
+
 	// ExtensionProxy declares a ProxyTarget on an operation. It contains settings
 	// templates and must be removed from the publicly served OpenAPI document.
 	ExtensionProxy = app.OpenAPIExtensionProxy
@@ -246,14 +250,15 @@ var authzVerbs = []string{
 }
 
 // operationChecks removes operations with invalid extensions so they cannot be
-// served without their declared access check or proxy configuration.
+// served without their declared access check, proxy configuration or
+// long-running declaration.
 func operationChecks(props *spec3.PathProps, drop func(method, reason string)) map[string]authlib.CheckRequest {
 	var checks map[string]authlib.CheckRequest
 	ops := Operations(props)
 	for _, method := range slices.Sorted(maps.Keys(ops)) {
 		check, declared, err := authzCheck(method, ops[method])
 		_, _, proxyErr := ProxyTargetFromOperation(ops[method])
-		err = errors.Join(err, proxyErr)
+		err = errors.Join(err, proxyErr, longRunningCheck(ops[method]))
 		if err != nil {
 			drop(method, err.Error())
 			*props = withoutMethods(*props, []string{method}, func(string) {})
@@ -314,6 +319,30 @@ func authzCheck(method string, op *spec3.Operation) (authlib.CheckRequest, bool,
 			ExtensionAuthzVerb, strings.Join(authzVerbs, ", "), verb)
 	}
 	return authlib.CheckRequest{Verb: verb, Resource: resource, Subresource: subresource}, true, nil
+}
+
+// longRunningCheck reports an ExtensionLongRunning that is not a boolean. A host reads any other
+// value as false, so a route declared with "true" would be cut off by the request timeout.
+func longRunningCheck(op *spec3.Operation) error {
+	value, ok := op.Extensions[ExtensionLongRunning]
+	if !ok {
+		return nil
+	}
+	if _, ok := value.(bool); !ok {
+		return fmt.Errorf("%s must be a boolean, not %#v", ExtensionLongRunning, value)
+	}
+	return nil
+}
+
+// IsLongRunning reports whether an operation declares that its requests may last as long as a
+// watch, so the host's request timeout must not end them. A host that serves a GET operation for
+// HEAD requests should treat those the same way.
+func IsLongRunning(op *spec3.Operation) bool {
+	if op == nil {
+		return false
+	}
+	long, ok := op.Extensions[ExtensionLongRunning].(bool)
+	return ok && long
 }
 
 // stringExtension returns an extension that must be a non-empty string when set.
