@@ -1924,3 +1924,46 @@ func TestVersionSchema_AsKubeOpenAPI_OpenMapReference(t *testing.T) {
 	assert.Nil(t, value.AdditionalProperties)
 	assert.Equal(t, true, value.Extensions[extKubernetesPreserveUnknownFields])
 }
+
+func TestManifestData_ValidateKindNames(t *testing.T) {
+	kind := func(name, resource string) ManifestVersionKind {
+		return ManifestVersionKind{Kind: name, Plural: resource, Resource: resource, Scope: "Namespaced"}
+	}
+	for _, tt := range []struct {
+		name    string
+		kinds   []ManifestVersionKind
+		wantErr string
+	}{
+		{name: "distinct kinds", kinds: []ManifestVersionKind{kind("Widget", "widgets"), kind("Gadget", "gadgets")}},
+		{name: "reserved kind", kinds: []ManifestVersionKind{kind("Status", "statuses")}, wantErr: "registers 'Status', a kind the API server reserves"},
+		{name: "reserved watch event", kinds: []ManifestVersionKind{kind("WatchEvent", "watchevents")}, wantErr: "a kind the API server reserves"},
+		{name: "reserved list options", kinds: []ManifestVersionKind{kind("ListOptions", "listoptions")}, wantErr: "a kind the API server reserves"},
+		{name: "kind named like another's list", kinds: []ManifestVersionKind{kind("Widget", "widgets"), kind("WidgetList", "widgetlists")}, wantErr: "registers 'WidgetList', which kind 'Widget' already registers"},
+		{name: "list named like an earlier kind", kinds: []ManifestVersionKind{kind("WidgetList", "widgetlists"), kind("Widget", "widgets")}, wantErr: "registers 'WidgetList', which kind 'WidgetList' already registers"},
+		{name: "duplicate resource", kinds: []ManifestVersionKind{kind("Widget", "widgets"), kind("Gadget", "widgets")}, wantErr: "has the resource 'widgets' of kind 'Widget'"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := ManifestData{
+				AppName: "test", Group: "test.ext.grafana.app", PreferredVersion: "v1",
+				Versions: []ManifestVersion{{Name: "v1", Served: true, Kinds: tt.kinds}},
+			}
+			err := m.Validate()
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+
+	t.Run("each version is checked on its own", func(t *testing.T) {
+		m := ManifestData{
+			AppName: "test", Group: "test.ext.grafana.app", PreferredVersion: "v2",
+			Versions: []ManifestVersion{
+				{Name: "v1", Served: true, Kinds: []ManifestVersionKind{kind("Widget", "widgets")}},
+				{Name: "v2", Served: true, Kinds: []ManifestVersionKind{kind("Widget", "widgets")}},
+			},
+		}
+		require.NoError(t, m.Validate())
+	})
+}
