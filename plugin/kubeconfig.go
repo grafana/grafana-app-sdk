@@ -3,6 +3,7 @@ package plugin
 import (
 	"errors"
 
+	"github.com/grafana/grafana-plugin-sdk-go/backend/auth"
 	"k8s.io/client-go/rest"
 
 	"github.com/grafana/grafana-app-sdk/app"
@@ -52,19 +53,19 @@ func BuildKubeConfig(manifestData app.ManifestData) (*rest.Config, error) {
 // BuildKubeConfigWithOptions builds the same environment-based configuration as
 // BuildKubeConfig, with optional additional token-exchange audiences.
 func BuildKubeConfigWithOptions(manifestData app.ManifestData, options KubeConfigOptions) (*rest.Config, error) {
-	routerURL := getEnv(EnvVarAPIAccessRouterURL)
+	routerURL := getEnv(auth.EnvVarAPIAccessRouterURL)
 	if routerURL == "" {
-		return nil, errors.New("no url provided: set " + EnvVarAPIAccessRouterURL)
+		return nil, errors.New("no url provided: set " + auth.EnvVarAPIAccessRouterURL)
 	}
 
-	bearerToken := getEnv(EnvVarAPIAccessBearerToken)
+	bearerToken := getEnv(auth.EnvVarAPIAccessBearerToken) //nolint:staticcheck // the deprecated name is still read
 	if bearerToken != "" {
-		logging.DefaultLogger.Warn(EnvVarAPIAccessBearerToken + " is deprecated: set " + EnvVarAPIAccessTokenExchangeURL + " and " + EnvVarAPIAccessCAPToken + " instead")
+		logging.DefaultLogger.Warn(auth.EnvVarAPIAccessBearerToken + " is deprecated: set " + auth.EnvVarAPIAccessTokenExchangeURL + " and " + auth.EnvVarAPIAccessCAPToken + " instead") //nolint:staticcheck // the deprecated name is still read
 	}
 
 	// Check if token exchange is configured.
-	tokenExchangeURL := getEnv(EnvVarAPIAccessTokenExchangeURL)
-	capToken := getEnv(EnvVarAPIAccessCAPToken)
+	tokenExchangeURL := getEnv(auth.EnvVarAPIAccessTokenExchangeURL)
+	capToken := getEnv(auth.EnvVarAPIAccessCAPToken)
 	if tokenExchangeURL != "" || capToken != "" {
 		return k8s.NewTokenExchangeRestConfig(
 			k8s.TokenExchangeCredentials{
@@ -74,8 +75,8 @@ func BuildKubeConfigWithOptions(manifestData app.ManifestData, options KubeConfi
 			k8s.RemoteServiceTarget{
 				Host:        routerURL,
 				Audiences:   TokenExchangeAudiences(manifestData, options.AdditionalTokenAudiences...),
-				InsecureTLS: getEnv(EnvVarAPIAccessInsecureTLS) == "true",
-				CAFile:      getEnv(EnvVarAPIAccessCAFile),
+				InsecureTLS: getEnv(auth.EnvVarAPIAccessInsecureTLS) == "true",
+				CAFile:      getEnv(auth.EnvVarAPIAccessCAFile),
 			},
 		)
 	}
@@ -87,13 +88,13 @@ func BuildKubeConfigWithOptions(manifestData app.ManifestData, options KubeConfi
 			APIPath:     "/apis",
 			BearerToken: bearerToken,
 			TLSClientConfig: rest.TLSClientConfig{
-				Insecure: getEnv(EnvVarAPIAccessInsecureTLS) == "true",
-				CAFile:   getEnv(EnvVarAPIAccessCAFile),
+				Insecure: getEnv(auth.EnvVarAPIAccessInsecureTLS) == "true",
+				CAFile:   getEnv(auth.EnvVarAPIAccessCAFile),
 			},
 		}, nil
 	}
 
-	return nil, errors.New("no credentials provided: set " + EnvVarAPIAccessTokenExchangeURL + "+" + EnvVarAPIAccessCAPToken + " or " + EnvVarAPIAccessBearerToken)
+	return nil, errors.New("no credentials provided: set " + auth.EnvVarAPIAccessTokenExchangeURL + "+" + auth.EnvVarAPIAccessCAPToken + " or " + auth.EnvVarAPIAccessBearerToken) //nolint:staticcheck // the deprecated name is still read
 }
 
 // TokenExchangeAudiences returns the manifest's API-group audiences followed by
@@ -110,10 +111,13 @@ func TokenExchangeAudiences(manifestData app.ManifestData, additionalAudiences .
 	audiences = append(audiences, grafanaAudience)
 
 	if manifestData.ExtraPermissions != nil {
-		for _, accessKind := range manifestData.ExtraPermissions.AccessKinds {
-			if !seen[accessKind.Group] {
-				seen[accessKind.Group] = true
-				audiences = append(audiences, accessKind.Group)
+		// Delegated access kinds need their groups as audiences too, for tokens on behalf of a caller.
+		for _, kinds := range [][]app.KindPermission{manifestData.ExtraPermissions.AccessKinds, manifestData.ExtraPermissions.DelegatedAccessKinds} {
+			for _, accessKind := range kinds {
+				if !seen[accessKind.Group] {
+					seen[accessKind.Group] = true
+					audiences = append(audiences, accessKind.Group)
+				}
 			}
 		}
 	}

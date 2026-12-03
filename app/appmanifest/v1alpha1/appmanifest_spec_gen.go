@@ -408,8 +408,12 @@ func (AppManifestSpec) OpenAPIModelName() string {
 
 // +k8s:openapi-gen=true
 type AppManifestV1alpha1SpecExtraPermissions struct {
-	// accessKinds is a list of KindPermission objects for accessing additional kinds provided by other apps
+	// accessKinds is a list of KindPermission objects for accessing additional kinds provided by other apps.
+	// They are granted to the app's own identity, and delegated on tokens issued on behalf of a caller.
 	AccessKinds []AppManifestKindPermission `json:"accessKinds"`
+	// delegatedAccessKinds is a list of KindPermission objects delegated on tokens issued on behalf of a caller only,
+	// where they narrow what the caller may do. They are never granted to the app's own identity.
+	DelegatedAccessKinds []AppManifestKindPermission `json:"delegatedAccessKinds,omitempty"`
 }
 
 // NewAppManifestV1alpha1SpecExtraPermissions creates a new AppManifestV1alpha1SpecExtraPermissions object.

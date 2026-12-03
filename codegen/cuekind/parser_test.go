@@ -77,6 +77,10 @@ func TestParseManifestTestApp(t *testing.T) {
 	assert.Equal(t, "foo.bar", props.ExtraPermissions.AccessKinds[0].Group)
 	assert.Equal(t, "foos", props.ExtraPermissions.AccessKinds[0].Resource)
 	assert.Equal(t, []string{"get", "list", "watch"}, props.ExtraPermissions.AccessKinds[0].Actions)
+	require.Len(t, props.ExtraPermissions.DelegatedAccessKinds, 1)
+	assert.Equal(t, "foo.bar", props.ExtraPermissions.DelegatedAccessKinds[0].Group)
+	assert.Equal(t, "bars", props.ExtraPermissions.DelegatedAccessKinds[0].Resource)
+	assert.Equal(t, []string{"create", "update"}, props.ExtraPermissions.DelegatedAccessKinds[0].Actions)
 
 	require.Contains(t, props.Roles, "test-app:reader")
 	role := props.Roles["test-app:reader"]

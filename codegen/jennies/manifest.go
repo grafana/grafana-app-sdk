@@ -303,17 +303,10 @@ func buildManifestData(m codegen.AppManifest, includeSchemas bool) (*app.Manifes
 		manifest.Versions = append(manifest.Versions, ver)
 	}
 
-	if len(m.Properties().ExtraPermissions.AccessKinds) > 0 {
-		perms := make([]app.KindPermission, len(m.Properties().ExtraPermissions.AccessKinds))
-		for i, p := range m.Properties().ExtraPermissions.AccessKinds {
-			perms[i] = app.KindPermission{
-				Group:    p.Group,
-				Resource: p.Resource,
-				Actions:  toKindPermissionActions(p.Actions),
-			}
-		}
+	if extra := m.Properties().ExtraPermissions; len(extra.AccessKinds) > 0 || len(extra.DelegatedAccessKinds) > 0 {
 		manifest.ExtraPermissions = &app.Permissions{
-			AccessKinds: perms,
+			AccessKinds:          toKindPermissions(extra.AccessKinds),
+			DelegatedAccessKinds: toKindPermissions(extra.DelegatedAccessKinds),
 		}
 	}
 
@@ -879,6 +872,21 @@ func sanitizeAdmissionOperations(operations []codegen.KindAdmissionCapabilityOpe
 	return sanitized, nil
 }
 
+func toKindPermissions(kinds []codegen.AppManifestKindPermission) []app.KindPermission {
+	if len(kinds) == 0 {
+		return nil
+	}
+	perms := make([]app.KindPermission, len(kinds))
+	for i, p := range kinds {
+		perms[i] = app.KindPermission{
+			Group:    p.Group,
+			Resource: p.Resource,
+			Actions:  toKindPermissionActions(p.Actions),
+		}
+	}
+	return perms
+}
+
 func toKindPermissionActions(actions []string) []app.KindPermissionAction {
 	a := make([]app.KindPermissionAction, len(actions))
 	for i, action := range actions {
@@ -891,7 +899,7 @@ func toKindPermissionActions(actions []string) []app.KindPermissionAction {
 // explicitly-declared extensions plus any extensions derived from the route's authz section.
 // It returns nil if the route has no extensions.
 func customRouteExtensions(route codegen.CustomRoute) spec.Extensions {
-	if len(route.Extensions) == 0 && route.Authz == nil && !route.AllowMissingParent {
+	if len(route.Extensions) == 0 && route.Authz == nil && !route.AllowMissingParent && !route.LongRunning {
 		return nil
 	}
 	extensions := make(spec.Extensions, len(route.Extensions))
@@ -907,6 +915,9 @@ func customRouteExtensions(route codegen.CustomRoute) spec.Extensions {
 	}
 	if route.AllowMissingParent {
 		extensions[sdkroutes.ExtensionAllowMissingParent] = true
+	}
+	if route.LongRunning {
+		extensions[sdkroutes.ExtensionLongRunning] = true
 	}
 	return extensions
 }

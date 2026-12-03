@@ -796,7 +796,8 @@
                                                 }
                                             }
                                         }
-                                    }
+                                    },
+                                    "x-grafana-long-running": true
                                 }
                             },
                             "/reconcile": {
@@ -1503,7 +1504,8 @@
                                         },
                                         "description": "Default OK response"
                                     }
-                                }
+                                },
+                                "x-grafana-long-running": true
                             },
                             "parameters": [
                                 {
@@ -2146,6 +2148,16 @@
                         "get",
                         "list",
                         "watch"
+                    ]
+                }
+            ],
+            "delegatedAccessKinds": [
+                {
+                    "group": "foo.bar",
+                    "resource": "bars",
+                    "actions": [
+                        "create",
+                        "update"
                     ]
                 }
             ]

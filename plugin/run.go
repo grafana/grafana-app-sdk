@@ -280,8 +280,8 @@ func startRunner(runner app.Runnable, cfg *runConfig) (stop func()) {
 	}
 }
 
-// ErrNoSigningKeys is returned when neither EnvVarGrafanaJWKSURL nor
-// EnvVarGrafanaJWKS is set; Run then starts without an authenticator.
+// ErrNoSigningKeys is returned when neither auth.EnvVarGrafanaJWKSURL nor
+// auth.EnvVarGrafanaJWKS is set; Run then starts without an authenticator.
 var ErrNoSigningKeys = auth.ErrNoSigningKeys
 
 // resolveAuthentication resolves how requests are authenticated: with the

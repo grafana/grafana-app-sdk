@@ -1053,14 +1053,12 @@ func TestVersionSchema_AsKubeOpenAPI(t *testing.T) {
 		gvk:    gvk,
 		ref:    ref,
 		want: map[string]common.OpenAPIDefinition{
-			"test.grafana.app/v1.Foo": kubeOpenAPIKindWithProps(gvk, ref, map[string]spec.SchemaProps{
+			"test.grafana.app/v1.Foo": withPreserveUnknownFields(kubeOpenAPIKindWithProps(gvk, ref, map[string]spec.SchemaProps{
 				"spec": {
-					Type: spec.StringOrArray{"object"},
-					AdditionalProperties: &spec.SchemaOrBool{
-						Allows: true,
-					},
+					Type:                 spec.StringOrArray{"object"},
+					AdditionalProperties: &spec.SchemaOrBool{Allows: true},
 				},
-			}),
+			}), "spec"),
 			"test.grafana.app/v1.FooList": kubeOpenAPIList(gvk, ref),
 		},
 	}, {
@@ -1069,14 +1067,12 @@ func TestVersionSchema_AsKubeOpenAPI(t *testing.T) {
 		gvk:    gvk,
 		ref:    ref,
 		want: map[string]common.OpenAPIDefinition{
-			"test.grafana.app/v1.Foo": kubeOpenAPIKindWithProps(gvk, ref, map[string]spec.SchemaProps{
+			"test.grafana.app/v1.Foo": withPreserveUnknownFields(kubeOpenAPIKindWithProps(gvk, ref, map[string]spec.SchemaProps{
 				"spec": {
-					Type: spec.StringOrArray{"object"},
-					AdditionalProperties: &spec.SchemaOrBool{
-						Allows: true,
-					},
+					Type:                 spec.StringOrArray{"object"},
+					AdditionalProperties: &spec.SchemaOrBool{Allows: true},
 				},
-			}),
+			}), "spec"),
 			"test.grafana.app/v1.FooList": kubeOpenAPIList(gvk, ref),
 		},
 	}, {
@@ -1141,14 +1137,11 @@ func TestVersionSchema_AsKubeOpenAPI(t *testing.T) {
 		gvk:    gvk,
 		ref:    ref,
 		want: map[string]common.OpenAPIDefinition{
-			"test.grafana.app/v1.Foo": kubeOpenAPIKindWithProps(gvk, ref, map[string]spec.SchemaProps{
+			"test.grafana.app/v1.Foo": withPreserveUnknownFields(kubeOpenAPIKindWithProps(gvk, ref, map[string]spec.SchemaProps{
 				"spec": {
 					Type: spec.StringOrArray{"object"},
-					AdditionalProperties: &spec.SchemaOrBool{
-						Allows: true,
-					},
 				},
-			}),
+			}), "spec"),
 			"test.grafana.app/v1.FooList": kubeOpenAPIList(gvk, ref),
 		},
 	}, {
@@ -1225,7 +1218,7 @@ func TestVersionSchema_AsKubeOpenAPI(t *testing.T) {
 		gvk: gvk,
 		ref: ref,
 		want: map[string]common.OpenAPIDefinition{
-			"test.grafana.app/v1.Foo": kubeOpenAPIKindWithProps(gvk, ref, map[string]spec.SchemaProps{
+			"test.grafana.app/v1.Foo": withPreserveUnknownFields(kubeOpenAPIKindWithProps(gvk, ref, map[string]spec.SchemaProps{
 				"spec": {
 					Type: spec.StringOrArray{"object"},
 					Properties: map[string]spec.Schema{
@@ -1309,20 +1302,15 @@ func TestVersionSchema_AsKubeOpenAPI(t *testing.T) {
 				},
 				"status": {
 					Type: spec.StringOrArray{"object"},
-					AdditionalProperties: &spec.SchemaOrBool{
-						Allows: true,
-					},
 				},
-			}, "test.grafana.app/v1.Foo#bar", "test.grafana.app/v1.Foo#foo", "test.grafana.app/v1.Foo#foobar"),
+			}, "test.grafana.app/v1.Foo#bar", "test.grafana.app/v1.Foo#foo", "test.grafana.app/v1.Foo#foobar"), "status"),
 			"test.grafana.app/v1.FooList": kubeOpenAPIList(gvk, ref),
 			"test.grafana.app/v1.Foo#foo": common.OpenAPIDefinition{
 				Schema: spec.Schema{
 					SchemaProps: spec.SchemaProps{
 						Type: spec.StringOrArray{"object"},
-						AdditionalProperties: &spec.SchemaOrBool{
-							Allows: true,
-						},
 					},
+					VendorExtensible: spec.VendorExtensible{Extensions: spec.Extensions{"x-kubernetes-preserve-unknown-fields": true}},
 				},
 			},
 			"test.grafana.app/v1.Foo#bar": common.OpenAPIDefinition{
@@ -1797,4 +1785,145 @@ func TestNewEmbeddedManifest_DefaultsResource(t *testing.T) {
 	assert.Equal(t, "foos", m.ManifestData.Versions[0].Kinds[0].Resource)
 	assert.Equal(t, "barz", m.ManifestData.Versions[0].Kinds[1].Resource)
 	assert.Empty(t, in.Versions[0].Kinds[0].Resource, "caller's data must not be mutated")
+}
+
+// withPreserveUnknownFields marks the named properties of a kind definition as open objects, which AsKubeOpenAPI
+// publishes with x-kubernetes-preserve-unknown-fields rather than additionalProperties.
+func withPreserveUnknownFields(def common.OpenAPIDefinition, props ...string) common.OpenAPIDefinition {
+	for _, name := range props {
+		prop := def.Schema.Properties[name]
+		prop.AddExtension("x-kubernetes-preserve-unknown-fields", true)
+		def.Schema.Properties[name] = prop
+	}
+	return def
+}
+
+func TestVersionSchema_AsKubeOpenAPI_OpenObjects(t *testing.T) {
+	gvk := schema.GroupVersionKind{Group: "test.grafana.app", Version: "v1", Kind: "Foo"}
+	m := map[string]any{}
+	require.NoError(t, json.Unmarshal([]byte(`{"spec":{"type":"object","properties":{
+		"bool":{"type":"object","additionalProperties":true},
+		"emptyObject":{"type":"object","additionalProperties":{"type":"object"}},
+		"untyped":{"type":"object","additionalProperties":{}},
+		"typed":{"type":"object","additionalProperties":{"type":"string"}},
+		"closed":{"type":"object","additionalProperties":false}
+	}}}`), &m))
+	vs, err := VersionSchemaFromMap(m, "Foo")
+	require.NoError(t, err)
+	defs, err := vs.AsKubeOpenAPI(gvk, spec.MustCreateRef, "test.grafana.app/v1")
+	require.NoError(t, err)
+
+	props := defs["test.grafana.app/v1.Foo"].Schema.Properties["spec"].Properties
+	for _, name := range []string{"bool", "emptyObject", "untyped"} {
+		require.NotNil(t, props[name].AdditionalProperties, name)
+		assert.Equal(t, true, props[name].Extensions["x-kubernetes-preserve-unknown-fields"], name)
+	}
+	require.NotNil(t, props["typed"].AdditionalProperties)
+	assert.NotNil(t, props["typed"].AdditionalProperties.Schema)
+	assert.Nil(t, props["typed"].Extensions["x-kubernetes-preserve-unknown-fields"])
+	require.NotNil(t, props["closed"].AdditionalProperties)
+	assert.False(t, props["closed"].AdditionalProperties.Allows)
+	assert.Nil(t, props["closed"].Extensions["x-kubernetes-preserve-unknown-fields"])
+}
+
+func TestVersionSchema_AsKubeOpenAPI_PreservesMapSchemas(t *testing.T) {
+	gvk := schema.GroupVersionKind{Group: "test.grafana.app", Version: "v1", Kind: "Foo"}
+	for _, tc := range []struct {
+		name   string
+		schema string
+		want   string
+	}{
+		{
+			name:   "object limits",
+			schema: `{"type":"object","additionalProperties":{"type":"object","minProperties":1,"maxProperties":2}}`,
+		},
+		{
+			name:   "untyped enum",
+			schema: `{"type":"object","additionalProperties":{"enum":["one","two"]}}`,
+		},
+		{
+			name:   "required fields",
+			schema: `{"type":"object","additionalProperties":{"type":"object","required":["name"]}}`,
+		},
+		{
+			name:   "value default",
+			schema: `{"type":"object","additionalProperties":{"type":"object","default":{"enabled":true}}}`,
+		},
+		{
+			name:   "untyped string constraint",
+			schema: `{"type":"object","additionalProperties":{"pattern":"^allowed-"}}`,
+		},
+		{
+			name:   "negated schema",
+			schema: `{"type":"object","additionalProperties":{"not":{}}}`,
+		},
+		{
+			name:   "object composition",
+			schema: `{"type":"object","additionalProperties":{"allOf":[{"type":"object","required":["name"]}]}}`,
+		},
+		{
+			name:   "value description",
+			schema: `{"type":"object","additionalProperties":{"type":"object","description":"Per-tenant settings"}}`,
+		},
+		{
+			name:   "nested open map",
+			schema: `{"type":"object","additionalProperties":{"type":"object","additionalProperties":true}}`,
+			want:   `{"type":"object","additionalProperties":{"type":"object","additionalProperties":true,"x-kubernetes-preserve-unknown-fields":true}}`,
+		},
+		{
+			name:   "typed values with explicit preservation",
+			schema: `{"type":"object","x-kubernetes-preserve-unknown-fields":true,"additionalProperties":{"type":"string"}}`,
+		},
+		{
+			name:   "closed map with explicit preservation",
+			schema: `{"type":"object","x-kubernetes-preserve-unknown-fields":true,"additionalProperties":false}`,
+		},
+		{
+			name:   "open array items",
+			schema: `{"type":"array","items":{"type":"object","additionalProperties":true}}`,
+			want:   `{"type":"array","items":{"type":"object","additionalProperties":true,"x-kubernetes-preserve-unknown-fields":true}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var field map[string]any
+			require.NoError(t, json.Unmarshal([]byte(tc.schema), &field))
+			vs, err := VersionSchemaFromMap(map[string]any{"spec": field}, "Foo")
+			require.NoError(t, err)
+			defs, err := vs.AsKubeOpenAPI(gvk, spec.MustCreateRef, "test.grafana.app/v1")
+			require.NoError(t, err)
+			got, err := json.Marshal(defs["test.grafana.app/v1.Foo"].Schema.Properties["spec"])
+			require.NoError(t, err)
+			want := tc.want
+			if want == "" {
+				want = tc.schema
+			}
+			assert.JSONEq(t, want, string(got))
+		})
+	}
+}
+
+func TestVersionSchema_AsKubeOpenAPI_OpenMapReference(t *testing.T) {
+	gvk := schema.GroupVersionKind{Group: "test.grafana.app", Version: "v1", Kind: "Foo"}
+	var vs VersionSchema
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"Foo":{"type":"object","properties":{
+			"spec":{"type":"object","x-kubernetes-preserve-unknown-fields":true,
+				"additionalProperties":{"$ref":"#/components/schemas/Value"}}
+		}},
+		"Value":{"type":"object","additionalProperties":true}
+	}`), &vs))
+	defs, err := vs.AsKubeOpenAPI(gvk, spec.MustCreateRef, "test.grafana.app/v1")
+	require.NoError(t, err)
+
+	kind := defs["test.grafana.app/v1.Foo"]
+	field := kind.Schema.Properties["spec"]
+	require.NotNil(t, field.AdditionalProperties)
+	require.NotNil(t, field.AdditionalProperties.Schema)
+	assert.Equal(t, "test.grafana.app/v1.FooValue", field.AdditionalProperties.Schema.Ref.String())
+	assert.Contains(t, kind.Dependencies, "test.grafana.app/v1.FooValue")
+	assert.Equal(t, true, field.Extensions[extKubernetesPreserveUnknownFields])
+	value := defs["test.grafana.app/v1.FooValue"].Schema
+	require.NotNil(t, value.AdditionalProperties)
+	assert.True(t, value.AdditionalProperties.Allows)
+	assert.Equal(t, true, value.Extensions[extKubernetesPreserveUnknownFields])
 }
