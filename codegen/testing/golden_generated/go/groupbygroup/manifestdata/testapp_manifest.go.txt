@@ -104,7 +104,7 @@ var appManifestData = app.ManifestData{
 					},
 					Extensions: &app.ManifestVersionKindExtensions{
 						Provisioning: &app.ManifestVersionKindProvisioning{
-							Enabled: new(true),
+							Enabled: new(false),
 						},
 						UI: &app.ManifestVersionKindUI{
 							Icon:        "apps",

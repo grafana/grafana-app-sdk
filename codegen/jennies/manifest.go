@@ -637,7 +637,7 @@ func manifestKindUI(ui *codegen.KindUI) *app.ManifestVersionKindUI {
 }
 
 func manifestKindProvisioning(provisioning *codegen.KindProvisioning) *app.ManifestVersionKindProvisioning {
-	if provisioning == nil || !provisioning.Enabled {
+	if provisioning == nil || provisioning.Enabled {
 		return nil
 	}
 	return &app.ManifestVersionKindProvisioning{Enabled: &provisioning.Enabled}
