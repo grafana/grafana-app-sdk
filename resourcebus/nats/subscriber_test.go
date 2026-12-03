@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -137,6 +138,87 @@ func TestSubscriptionReconnect(t *testing.T) {
 		t.Fatal("closed subscription received a reconnect notification")
 	case <-time.After(50 * time.Millisecond):
 	}
+}
+
+func TestSubscriptionReportsPermissionDeniedAfterReconnect(t *testing.T) {
+	allowed := startServer(t, &natsserver.User{Username: "watcher", Password: "test"})
+	subject := subjectFor(testGVR, "default")
+	denied := startServer(t, &natsserver.User{
+		Username: "watcher",
+		Password: "test",
+		Permissions: &natsserver.Permissions{Subscribe: &natsserver.SubjectPermission{
+			Deny: []string{subject},
+		}},
+	})
+	conn := connect(t, allowed, natsclient.UserInfo("watcher", "test"), natsclient.ReconnectWait(10*time.Millisecond))
+	failures := make(chan error, 2)
+	bus, err := natsbus.NewSubscriber(conn, subjectFor, decode, natsbus.WithSubscriptionErrorHandler(func(err error) {
+		failures <- err
+	}))
+	require.NoError(t, err)
+	events := make(chan resourcebus.Event, 1)
+	subscribe(t, t.Context(), bus, events)
+
+	require.NoError(t, conn.Publish(subject, []byte("before reconnect")))
+	require.Equal(t, "before reconnect", receiveEvent(t, events).Name)
+	require.NoError(t, conn.SetServerPool([]string{denied}))
+	require.NoError(t, conn.ForceReconnect())
+
+	err = receiveEvent(t, failures)
+	require.ErrorIs(t, err, natsclient.ErrPermissionViolation)
+	require.ErrorIs(t, err, resourcebus.ErrSubscriptionRejected)
+	require.Equal(t, denied, conn.ConnectedUrl())
+	require.Eventually(t, func() bool {
+		return conn.NumSubscriptions() == 0
+	}, time.Second, time.Millisecond)
+	require.Empty(t, failures)
+}
+
+func TestSlowConsumerSignalsRecovery(t *testing.T) {
+	url := startServer(t)
+	dropped := make(chan struct{}, 1)
+	conn := connect(t, url, natsclient.SyncQueueLen(1), natsclient.ErrorHandler(func(_ *natsclient.Conn, _ *natsclient.Subscription, err error) {
+		if errors.Is(err, natsclient.ErrSlowConsumer) {
+			select {
+			case dropped <- struct{}{}:
+			default:
+			}
+		}
+	}))
+	publisher := connect(t, url)
+	started, resume := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(resume) })
+	defer unblock()
+	bus, err := natsbus.NewSubscriber(conn, subjectFor, func(subject string, payload []byte) (resourcebus.Event, error) {
+		if string(payload) == "hold" {
+			close(started)
+			<-resume
+		}
+		return decode(subject, payload)
+	})
+	require.NoError(t, err)
+	events := make(chan resourcebus.Event, 5)
+	recovery := make(chan struct{}, 1)
+	subscribe(t, t.Context(), bus, events, resourcebus.WithOnReconnect(func() {
+		select {
+		case recovery <- struct{}{}:
+		default:
+		}
+	}))
+
+	subject := subjectFor(testGVR, "default")
+	require.NoError(t, publisher.Publish(subject, []byte("hold")))
+	receiveEvent(t, started)
+	for range 3 {
+		require.NoError(t, publisher.Publish(subject, []byte("queued")))
+	}
+	receiveEvent(t, dropped)
+	unblock()
+
+	receiveEvent(t, recovery)
+	require.Equal(t, "hold", receiveEvent(t, events).Name)
+	require.Equal(t, "queued", receiveEvent(t, events).Name)
+	require.True(t, conn.IsConnected())
 }
 
 func TestWaitReadyRejectsDeniedSubscription(t *testing.T) {

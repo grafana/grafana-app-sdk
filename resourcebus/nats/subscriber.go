@@ -20,22 +20,34 @@ import (
 
 const subscriptionFlushTimeout = 30 * time.Second
 
+// SubscriberOption configures a NATS resource bus subscriber.
+type SubscriberOption func(*subscriber)
+
+// WithSubscriptionErrorHandler reports a terminal subscription error after
+// startup readiness. The handler must be safe to call concurrently and must
+// not block. By default these errors are logged.
+func WithSubscriptionErrorHandler(handler func(error)) SubscriberOption {
+	return func(s *subscriber) { s.onError = handler }
+}
+
 // NewSubscriber adapts a caller-owned connection to the resource bus. A nil
 // connection returns a nil subscriber so informers can fall back to API watches.
 // The caller supplies the subject for each resource and namespace (an empty
 // namespace means all namespaces) and the decoder for published notifications.
 // Decode runs on the delivery path. A decode error drops that message.
 // Queue names are derived from the resource, namespace, and group name.
+// The recovery callback also runs when the NATS client drops queued messages.
 //
 // The caller manages the connection, including authentication and shutdown.
 // It must enable nats.PermissionErrOnSubscribe(true) so WaitReady can report
-// a subscription's permission error. NATS reports server subscription limits
-// through the connection's asynchronous error handler. Closing a subscription
-// only removes that subscription.
+// a subscription's permission error. A broker subscription-limit rejection is
+// reported asynchronously on the connection and may still leave WaitReady
+// reporting success. Closing a subscription only removes that subscription.
 func NewSubscriber(
 	conn *natsclient.Conn,
 	subjectFor func(schema.GroupVersionResource, string) string,
 	decode func(subject string, payload []byte) (resourcebus.Event, error),
+	opts ...SubscriberOption,
 ) (resourcebus.Subscriber, error) {
 	if conn == nil {
 		return nil, nil
@@ -46,13 +58,20 @@ func NewSubscriber(
 	if !conn.Opts.PermissionErrOnSubscribe {
 		return nil, errors.New("NATS resource bus requires nats.PermissionErrOnSubscribe(true)")
 	}
-	return &subscriber{conn: conn, subjectFor: subjectFor, decode: decode}, nil
+	s := &subscriber{conn: conn, subjectFor: subjectFor, decode: decode}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s, nil
 }
 
 type subscriber struct {
 	conn       *natsclient.Conn
 	subjectFor func(schema.GroupVersionResource, string) string
 	decode     func(string, []byte) (resourcebus.Event, error)
+	onError    func(error)
 }
 
 var _ resourcebus.Subscriber = (*subscriber)(nil)
@@ -78,11 +97,7 @@ func (s *subscriber) Subscribe(
 	subject := s.subjectFor(gvr, namespace)
 	// Listen before sending SUB so a reconnect during setup is observed. Status
 	// listeners leave any reconnect callback owned by the caller in place.
-	statuses := []natsclient.Status{natsclient.CLOSED}
-	if cfg.OnReconnect != nil {
-		statuses = append(statuses, natsclient.CONNECTED)
-	}
-	changes := s.conn.StatusChanged(statuses...)
+	changes := s.conn.StatusChanged(natsclient.CONNECTED, natsclient.CLOSED)
 	var raw *natsclient.Subscription
 	var err error
 	if cfg.Group.Name == "" {
@@ -96,8 +111,11 @@ func (s *subscriber) Subscribe(
 	}
 
 	subCtx, cancel := context.WithCancel(ctx)
-	sub := &subscription{conn: s.conn, raw: raw, ctx: subCtx, cancel: cancel, changes: changes, ready: make(chan struct{})}
-	go sub.watchConnection(cfg.OnReconnect)
+	sub := &subscription{
+		conn: s.conn, raw: raw, ctx: subCtx, cancel: cancel, changes: changes,
+		ready: make(chan struct{}), onRecovery: cfg.OnReconnect, onError: s.onError,
+	}
+	go sub.watchConnection()
 	go sub.deliver(func(msg *natsclient.Msg) {
 		if subCtx.Err() != nil {
 			return
@@ -115,15 +133,18 @@ func (s *subscriber) Subscribe(
 }
 
 type subscription struct {
-	conn      *natsclient.Conn
-	raw       *natsclient.Subscription
-	ctx       context.Context
-	cancel    context.CancelFunc
-	changes   chan natsclient.Status
-	ready     chan struct{}
-	readyErr  error
-	closeOnce sync.Once
-	closeErr  error
+	conn        *natsclient.Conn
+	raw         *natsclient.Subscription
+	ctx         context.Context
+	cancel      context.CancelFunc
+	changes     chan natsclient.Status
+	ready       chan struct{}
+	readyErr    error
+	onRecovery  func()
+	onError     func(error)
+	failureOnce sync.Once
+	closeOnce   sync.Once
+	closeErr    error
 }
 
 var _ resourcebus.Subscription = (*subscription)(nil)
@@ -170,9 +191,11 @@ func (s *subscription) deliver(handler func(*natsclient.Msg)) {
 	for s.ctx.Err() == nil {
 		for msg, err := range s.raw.Msgs() {
 			if errors.Is(err, natsclient.ErrSlowConsumer) {
-				break // The client dropped messages and can continue reading.
+				s.notifyRecovery()
+				break
 			}
 			if err != nil {
+				s.reportFailure(err)
 				return
 			}
 			handler(msg)
@@ -198,21 +221,52 @@ func (s *subscription) firstMessage() (*natsclient.Msg, error) {
 	return msg, nil
 }
 
-func (s *subscription) watchConnection(onReconnect func()) {
+func (s *subscription) watchConnection() {
 	defer func() { _ = s.Close() }()
+	select {
+	case <-s.ctx.Done():
+		return
+	case <-s.ready:
+		if s.readyErr != nil {
+			return
+		}
+	}
 	for {
 		select {
 		case <-s.ctx.Done():
 			return
 		case status, ok := <-s.changes:
 			if !ok || status == natsclient.CLOSED {
+				s.reportFailure(natsclient.ErrConnectionClosed)
 				return
 			}
-			if status == natsclient.CONNECTED && s.flush() == nil && s.ctx.Err() == nil {
-				onReconnect()
+			if err := s.flush(); err != nil {
+				s.reportFailure(fmt.Errorf("verify subscription after reconnect: %w", err))
+				return
 			}
+			s.notifyRecovery()
 		}
 	}
+}
+
+func (s *subscription) notifyRecovery() {
+	if s.ctx.Err() == nil && s.onRecovery != nil {
+		s.onRecovery()
+	}
+}
+
+func (s *subscription) reportFailure(err error) {
+	if s.ctx.Err() != nil {
+		return
+	}
+	err = subscribeError(s.raw.Subject, err)
+	s.failureOnce.Do(func() {
+		if s.onError != nil {
+			s.onError(err)
+		} else {
+			slog.ErrorContext(s.ctx, "NATS resource subscription stopped", "error", err)
+		}
+	})
 }
 
 func (s *subscription) flush() error {
