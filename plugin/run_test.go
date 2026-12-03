@@ -343,8 +343,8 @@ func TestRun(t *testing.T) {
 	t.Run("does not start the app runner without a kube config", func(t *testing.T) {
 		stubManage(t, nil)
 		// BuildKubeConfig needs a router URL.
-		t.Setenv(EnvVarAPIAccessRouterURL, "")
-		t.Setenv(legacyAPIAccessEnvVars[EnvVarAPIAccessRouterURL], "")
+		t.Setenv(auth.EnvVarAPIAccessRouterURL, "")
+		t.Setenv(legacyAPIAccessEnvVars[auth.EnvVarAPIAccessRouterURL], "")
 		p := newFakeProvider("my-app")
 		runner := p.app.runner.(*fakeRunner)
 
@@ -398,7 +398,7 @@ func TestRun(t *testing.T) {
 
 	t.Run("builds the authenticator from the environment", func(t *testing.T) {
 		call := stubManage(t, nil)
-		t.Setenv(EnvVarGrafanaJWKSURL, "https://auth.example.com/jwks")
+		t.Setenv(auth.EnvVarGrafanaJWKSURL, "https://auth.example.com/jwks")
 
 		if err := Run(newFakeProvider("my-app")); err != nil {
 			t.Fatalf("Run returned error: %v", err)
@@ -414,7 +414,7 @@ func TestRun(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Setenv(EnvVarGrafanaJWKS, testJWKS(t, jose.JSONWebKey{Key: &key.PublicKey, KeyID: "test", Algorithm: string(jose.ES256), Use: "sig"}))
+		t.Setenv(auth.EnvVarGrafanaJWKS, testJWKS(t, jose.JSONWebKey{Key: &key.PublicKey, KeyID: "test", Algorithm: string(jose.ES256), Use: "sig"}))
 
 		if err := Run(newFakeProvider("my-app")); err != nil {
 			t.Fatalf("Run returned error: %v", err)
@@ -445,7 +445,7 @@ func TestRun(t *testing.T) {
 
 	t.Run("rejects an invalid signing keys URL even when skipping authentication", func(t *testing.T) {
 		stubManage(t, nil)
-		t.Setenv(EnvVarGrafanaJWKSURL, "ftp://auth.example.com/jwks")
+		t.Setenv(auth.EnvVarGrafanaJWKSURL, "ftp://auth.example.com/jwks")
 
 		err := Run(newFakeProvider("my-app"), WithInsecureSkipAuthentication())
 		if err == nil || !strings.Contains(err.Error(), "unsupported scheme") {
@@ -455,7 +455,7 @@ func TestRun(t *testing.T) {
 
 	t.Run("skips authentication when the host asks for local development", func(t *testing.T) {
 		call := stubManage(t, nil)
-		t.Setenv(EnvVarInsecureSkipAuthentication, "true")
+		t.Setenv(auth.EnvVarInsecureSkipAuthentication, "true")
 
 		if err := Run(newFakeProvider("my-app")); err != nil {
 			t.Fatalf("Run returned error: %v", err)
@@ -476,7 +476,7 @@ func TestRun(t *testing.T) {
 		} {
 			t.Run(tt.name, func(t *testing.T) {
 				call := stubManage(t, nil)
-				t.Setenv(EnvVarInsecureSkipAuthentication, tt.skipValue)
+				t.Setenv(auth.EnvVarInsecureSkipAuthentication, tt.skipValue)
 
 				if err := Run(newFakeProvider("my-app")); err != nil {
 					t.Fatalf("Run returned error: %v", err)

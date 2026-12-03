@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/grafana/grafana-plugin-sdk-go/backend/auth"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/client-go/rest"
@@ -77,12 +78,12 @@ func TestTokenExchangeAudiences(t *testing.T) {
 // legacyAPIAccessEnvVars are the names the API access variables replace,
 // which the plugin SDK still reads when the new names are unset.
 var legacyAPIAccessEnvVars = map[string]string{ //nolint:gosec // variable names, not credentials
-	EnvVarAPIAccessRouterURL:        "API_ACCESS_ROUTER_URL",
-	EnvVarAPIAccessCAFile:           "API_ACCESS_CA_FILE",
-	EnvVarAPIAccessInsecureTLS:      "API_ACCESS_INSECURE_TLS",
-	EnvVarAPIAccessCAPToken:         "API_ACCESS_CAP_TOKEN",
-	EnvVarAPIAccessTokenExchangeURL: "API_ACCESS_TOKEN_EXCHANGE_URL",
-	EnvVarAPIAccessBearerToken:      "API_ACCESS_BEARER_TOKEN",
+	auth.EnvVarAPIAccessRouterURL:        "API_ACCESS_ROUTER_URL",
+	auth.EnvVarAPIAccessCAFile:           "API_ACCESS_CA_FILE",
+	auth.EnvVarAPIAccessInsecureTLS:      "API_ACCESS_INSECURE_TLS",
+	auth.EnvVarAPIAccessCAPToken:         "API_ACCESS_CAP_TOKEN",
+	auth.EnvVarAPIAccessTokenExchangeURL: "API_ACCESS_TOKEN_EXCHANGE_URL",
+	auth.EnvVarAPIAccessBearerToken:      "API_ACCESS_BEARER_TOKEN",
 }
 
 func setKubeConfigEnv(t *testing.T) {
@@ -91,7 +92,7 @@ func setKubeConfigEnv(t *testing.T) {
 		t.Setenv(key, "")
 		t.Setenv(legacy, "")
 	}
-	t.Setenv(EnvVarAPIAccessRouterURL, "https://router.test")
+	t.Setenv(auth.EnvVarAPIAccessRouterURL, "https://router.test")
 }
 
 func TestBuildKubeConfigWithOptions(t *testing.T) {
@@ -103,17 +104,17 @@ func TestBuildKubeConfigWithOptions(t *testing.T) {
 	}{
 		{
 			name: "bearer authentication",
-			env:  map[string]string{EnvVarAPIAccessBearerToken: "test-token"},
+			env:  map[string]string{auth.EnvVarAPIAccessBearerToken: "test-token"},
 			want: &rest.Config{Host: "https://router.test", APIPath: "/apis", BearerToken: "test-token"},
 		},
 		{
 			name: "CA file is preserved",
-			env:  map[string]string{EnvVarAPIAccessBearerToken: "test-token", EnvVarAPIAccessCAFile: "/example/ca.pem"},
+			env:  map[string]string{auth.EnvVarAPIAccessBearerToken: "test-token", auth.EnvVarAPIAccessCAFile: "/example/ca.pem"},
 			want: &rest.Config{Host: "https://router.test", APIPath: "/apis", BearerToken: "test-token", TLSClientConfig: rest.TLSClientConfig{CAFile: "/example/ca.pem"}},
 		},
 		{
 			name: "insecure TLS is preserved",
-			env:  map[string]string{EnvVarAPIAccessBearerToken: "test-token", EnvVarAPIAccessInsecureTLS: "true"},
+			env:  map[string]string{auth.EnvVarAPIAccessBearerToken: "test-token", auth.EnvVarAPIAccessInsecureTLS: "true"},
 			want: &rest.Config{Host: "https://router.test", APIPath: "/apis", BearerToken: "test-token", TLSClientConfig: rest.TLSClientConfig{Insecure: true}},
 		},
 		{
@@ -122,22 +123,22 @@ func TestBuildKubeConfigWithOptions(t *testing.T) {
 		},
 		{
 			name:    "partial exchange credentials do not fall back to bearer",
-			env:     map[string]string{EnvVarAPIAccessCAPToken: "test-cap", EnvVarAPIAccessBearerToken: "test-token"},
+			env:     map[string]string{auth.EnvVarAPIAccessCAPToken: "test-cap", auth.EnvVarAPIAccessBearerToken: "test-token"},
 			wantErr: "TokenExchangeURL and Token are required when ExchangerFunc is not set",
 		},
 		{
 			name: "legacy names are still read",
-			env:  map[string]string{EnvVarAPIAccessRouterURL: "", "API_ACCESS_ROUTER_URL": "https://legacy.test", "API_ACCESS_BEARER_TOKEN": "test-token", "API_ACCESS_CA_FILE": "/example/ca.pem"},
+			env:  map[string]string{auth.EnvVarAPIAccessRouterURL: "", "API_ACCESS_ROUTER_URL": "https://legacy.test", "API_ACCESS_BEARER_TOKEN": "test-token", "API_ACCESS_CA_FILE": "/example/ca.pem"},
 			want: &rest.Config{Host: "https://legacy.test", APIPath: "/apis", BearerToken: "test-token", TLSClientConfig: rest.TLSClientConfig{CAFile: "/example/ca.pem"}},
 		},
 		{
 			name: "new names take precedence over legacy names",
-			env:  map[string]string{"API_ACCESS_ROUTER_URL": "https://legacy.test", EnvVarAPIAccessBearerToken: "test-token", "API_ACCESS_BEARER_TOKEN": "legacy-token"},
+			env:  map[string]string{"API_ACCESS_ROUTER_URL": "https://legacy.test", auth.EnvVarAPIAccessBearerToken: "test-token", "API_ACCESS_BEARER_TOKEN": "legacy-token"},
 			want: &rest.Config{Host: "https://router.test", APIPath: "/apis", BearerToken: "test-token"},
 		},
 		{
 			name:    "missing URL",
-			env:     map[string]string{EnvVarAPIAccessRouterURL: ""},
+			env:     map[string]string{auth.EnvVarAPIAccessRouterURL: ""},
 			wantErr: "no url provided: set GF_API_ACCESS_ROUTER_URL",
 		},
 	}
@@ -213,9 +214,9 @@ func TestBuildKubeConfigWithOptions_TokenExchange(t *testing.T) {
 				w.WriteHeader(http.StatusOK)
 			}))
 			defer backend.Close()
-			t.Setenv(EnvVarAPIAccessRouterURL, backend.URL)
-			t.Setenv(EnvVarAPIAccessTokenExchangeURL, signer.URL)
-			t.Setenv(EnvVarAPIAccessCAPToken, "test-cap")
+			t.Setenv(auth.EnvVarAPIAccessRouterURL, backend.URL)
+			t.Setenv(auth.EnvVarAPIAccessTokenExchangeURL, signer.URL)
+			t.Setenv(auth.EnvVarAPIAccessCAPToken, "test-cap")
 
 			cfg, err := BuildKubeConfigWithOptions(app.ManifestData{Group: "example.test"}, KubeConfigOptions{AdditionalTokenAudiences: tt.additions})
 			require.NoError(t, err)
@@ -263,9 +264,9 @@ func TestBuildKubeConfigWithOptions_ExchangesOnBehalfOfCaller(t *testing.T) {
 				w.WriteHeader(http.StatusOK)
 			}))
 			defer backend.Close()
-			t.Setenv(EnvVarAPIAccessRouterURL, backend.URL)
-			t.Setenv(EnvVarAPIAccessTokenExchangeURL, signer.URL)
-			t.Setenv(EnvVarAPIAccessCAPToken, "test-cap")
+			t.Setenv(auth.EnvVarAPIAccessRouterURL, backend.URL)
+			t.Setenv(auth.EnvVarAPIAccessTokenExchangeURL, signer.URL)
+			t.Setenv(auth.EnvVarAPIAccessCAPToken, "test-cap")
 
 			cfg, err := BuildKubeConfigWithOptions(app.ManifestData{Group: "example.test"}, KubeConfigOptions{})
 			require.NoError(t, err)
