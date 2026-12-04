@@ -3,6 +3,7 @@ package operator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -318,11 +319,161 @@ func TestBusRecoveryBuildUsesKindWatchNeeds(t *testing.T) {
 	}
 }
 
+// TestBusRecoverySelectionAndReconnect checks that a reconnect LIST finds the
+// missed object and that the next live update arrives without another LIST.
+func TestBusRecoverySelectionAndReconnect(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		group := resourcebus.Group{Name: "workers"}
+		bus := &reconnectTestBus{}
+
+		type listPage struct {
+			items         []resource.Object
+			version, next string
+		}
+		pages := make(chan listPage, 2)
+		requests := make(chan string, 2)
+		client := keyListerFallbackClient{list: func(_ context.Context, namespace string, opts resource.ListOptions, into resource.ListObject) error {
+			assert.Equal(t, listerTestNamespace, namespace)
+			assert.Equal(t, 1, opts.Limit)
+			select {
+			case page := <-pages:
+				requests <- opts.Continue
+				into.SetItems(page.items)
+				into.SetResourceVersion(page.version)
+				into.SetContinue(page.next)
+				return nil
+			default:
+				return fmt.Errorf("unexpected LIST request with continue token %q", opts.Continue)
+			}
+		}}
+		expectPages := func(tokens ...string) {
+			t.Helper()
+			require.Len(t, requests, len(tokens))
+			for _, token := range tokens {
+				require.Equal(t, token, <-requests)
+			}
+		}
+
+		informer, err := BuildInformer(InformerRequest{
+			Kind:    listerTestKind,
+			Clients: keyListerClientGenerator{Client: client},
+			Supplier: NewSelectingInformerSupplier(nil,
+				NewPeriodicList(PeriodicListOptions{}),
+				NewBusNotifications(bus, group),
+				NewBusRecovery(bus, group, BusRecoveryDefaults{})),
+			Options: InformerOptions{
+				ListWatchOptions: ListWatchOptions{Namespace: listerTestNamespace},
+				WatchNeeds: WatchOptions{
+					Live:   &WatchLiveOptions{Detail: WatchDetailIdentity, Distribution: WatchDistributionShared},
+					Resync: &WatchResyncOptions{Detail: WatchDetailIdentity, Interval: time.Hour, ListPageSize: 1},
+				},
+				ErrorHandler: func(_ context.Context, err error) { t.Errorf("unexpected informer error: %v", err) },
+			},
+		})
+		require.NoError(t, err)
+		deliveries := newReconnectDeliveries(t, informer)
+
+		existing := listerObj("existing")
+		existing.SetResourceVersion("10")
+		pages <- listPage{items: []resource.Object{existing}, version: "100"}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- informer.Run(ctx) }()
+		defer func() {
+			cancel()
+			assert.NoError(t, <-done)
+			assert.True(t, bus.subscription.closed)
+			assert.Equal(t, 1, bus.subscriptions)
+		}()
+
+		deliveries.expect(t, reconnectDelivery{source: DeliveryRelist, name: "existing", version: "10"})
+		require.Equal(t, listerTestKind.GroupVersionResource(), bus.gvr)
+		require.Equal(t, listerTestNamespace, bus.namespace)
+		require.Equal(t, group, bus.config.Group)
+		require.NotNil(t, bus.config.OnReconnect)
+		require.NotNil(t, bus.publish)
+		syncCtx, stopWaiting := context.WithTimeout(ctx, time.Second)
+		defer stopWaiting()
+		require.NoError(t, informer.WaitForSync(syncCtx))
+		expectPages("")
+
+		// Storage gains an item during the gap without a matching notification.
+		missed := listerObj("missed")
+		missed.SetResourceVersion("150")
+		pages <- listPage{items: []resource.Object{existing}, version: "200", next: "page-2"}
+		pages <- listPage{items: []resource.Object{missed}, version: "200"}
+		bus.config.OnReconnect()
+		deliveries.expect(t, reconnectDelivery{source: DeliveryRelist, name: "missed", version: "150"})
+		expectPages("", "page-2")
+
+		bus.publish(ctx, resourcebus.Event{Namespace: listerTestNamespace, Name: "missed", Verb: resourcebus.VerbModified, ResourceVersion: "210"})
+		deliveries.expect(t, reconnectDelivery{source: DeliveryLive, name: "missed", previous: "150", version: "210"})
+		expectPages()
+	})
+}
+
+type reconnectTestBus struct {
+	subscriptions int
+	gvr           schema.GroupVersionResource
+	namespace     string
+	config        resourcebus.SubscribeConfig
+	publish       func(context.Context, resourcebus.Event)
+	subscription  testBusSubscription
+}
+
+func (b *reconnectTestBus) Subscribe(_ context.Context, gvr schema.GroupVersionResource, namespace string, publish func(context.Context, resourcebus.Event), opts ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
+	b.subscriptions++
+	b.gvr, b.namespace, b.publish = gvr, namespace, publish
+	b.config = resourcebus.NewSubscribeConfig(opts...)
+	return &b.subscription, nil
+}
+
+type reconnectDelivery struct {
+	source                  Delivery
+	name, previous, version string
+}
+
+type reconnectDeliveries chan reconnectDelivery
+
+func newReconnectDeliveries(t *testing.T, informer Informer) reconnectDeliveries {
+	t.Helper()
+	deliveries := make(reconnectDeliveries, 4)
+	record := func(ctx context.Context, obj resource.Object, previous string) error {
+		select {
+		case deliveries <- reconnectDelivery{source: DeliveryFromContext(ctx), name: obj.GetName(), previous: previous, version: obj.GetResourceVersion()}:
+		default:
+			t.Errorf("unexpected extra delivery for %s", obj.GetName())
+		}
+		return nil
+	}
+	require.NoError(t, informer.AddEventHandler(&SimpleWatcher{
+		AddFunc: func(ctx context.Context, obj resource.Object) error { return record(ctx, obj, "") },
+		UpdateFunc: func(ctx context.Context, old, obj resource.Object) error {
+			return record(ctx, obj, old.GetResourceVersion())
+		},
+		DeleteFunc: func(_ context.Context, obj resource.Object) error {
+			t.Errorf("unexpected delete for %s at version %s", obj.GetName(), obj.GetResourceVersion())
+			return nil
+		},
+	}))
+	return deliveries
+}
+
+func (d reconnectDeliveries) expect(t *testing.T, expected reconnectDelivery) {
+	t.Helper()
+	synctest.Wait()
+	require.Len(t, d, 1)
+	require.Equal(t, expected, <-d)
+}
+
 func TestBusRecoveryRetainsOverflowDuringCooldown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		sub := busSubscribeFunc(func(context.Context, schema.GroupVersionResource, string, func(context.Context, resourcebus.Event), ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
+		var callbacks resourcebus.SubscribeConfig
+		sub := busSubscribeFunc(func(_ context.Context, _ schema.GroupVersionResource, _ string, _ func(context.Context, resourcebus.Event), opts ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
+			callbacks = resourcebus.NewSubscribeConfig(opts...)
 			return &testBusSubscription{}, nil
 		})
 		var lists atomic.Int64
@@ -337,16 +488,23 @@ func TestBusRecoveryRetainsOverflowDuringCooldown(t *testing.T) {
 		go func() { done <- informer.Run(ctx) }()
 		require.NoError(t, informer.WaitForSync(ctx))
 
-		informer.requestRateLimitedRelist()
+		require.NotNil(t, callbacks.OnOverflow)
+		callbacks.OnOverflow()
 		synctest.Wait()
 		require.Equal(t, int64(2), lists.Load())
-		informer.requestRateLimitedRelist()
+		callbacks.OnOverflow()
 		time.Sleep(2 * overflowRelistInterval)
 		synctest.Wait()
 		require.Equal(t, int64(2), lists.Load(), "cooldown starts after the slow LIST")
 		time.Sleep(overflowRelistInterval)
 		synctest.Wait()
 		require.Equal(t, int64(3), lists.Load(), "recover the second drop before the normal resync")
+		callbacks.OnOverflow()
+		synctest.Wait()
+		require.Equal(t, int64(3), lists.Load(), "another overflow waits for the cooldown")
+		callbacks.OnReconnect()
+		synctest.Wait()
+		require.Equal(t, int64(4), lists.Load(), "reconnect catches up immediately")
 		cancel()
 		require.NoError(t, <-done)
 	})

@@ -16,6 +16,12 @@ spec:
       - watch
       group: foo.bar
       resource: foos
+    delegatedAccessKinds:
+    - actions:
+      - create
+      - update
+      group: foo.bar
+      resource: bars
   group: testapp.ext.grafana.app
   operator:
     url: https://foo.bar:8443
@@ -128,7 +134,7 @@ spec:
     - conversion: false
       extensions:
         provisioning:
-          enabled: true
+          enabled: false
         ui:
           createRoute: /a/test-app/testkind2s/new
           icon: apps
@@ -506,6 +512,7 @@ spec:
                       - kind
                       type: object
                 description: Default OK response
+            x-grafana-long-running: true
         /reconcile:
           post:
             description: |-
@@ -1068,6 +1075,7 @@ spec:
                       - kind
                       type: object
                 description: Default OK response
+            x-grafana-long-running: true
           parameters:
           - in: path
             name: namespace

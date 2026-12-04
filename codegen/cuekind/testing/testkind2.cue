@@ -15,7 +15,7 @@ testKind2: {
 	}
 	search: trash: false
 	extensions: {
-		provisioning: enabled: true
+		provisioning: enabled: false
 		ui: {
 			icon:        "apps"
 			route:       "/a/test-app/testkind2s/{name}"

@@ -439,7 +439,7 @@ type AppManifestManifestVersionKindProvisioning struct {
 // NewAppManifestManifestVersionKindProvisioning creates a new AppManifestManifestVersionKindProvisioning object.
 func NewAppManifestManifestVersionKindProvisioning() *AppManifestManifestVersionKindProvisioning {
 	return &AppManifestManifestVersionKindProvisioning{
-		Enabled: (func(input bool) *bool { return &input })(false),
+		Enabled: (func(input bool) *bool { return &input })(true),
 	}
 }
 
@@ -709,8 +709,12 @@ func (AppManifestV1alpha2ManifestVersionOpenAPIComponents) OpenAPIModelName() st
 
 // +k8s:openapi-gen=true
 type AppManifestV1alpha2SpecExtraPermissions struct {
-	// accessKinds is a list of KindPermission objects for accessing additional kinds provided by other apps
+	// accessKinds is a list of KindPermission objects for accessing additional kinds provided by other apps.
+	// They are granted to the app's own identity, and delegated on tokens issued on behalf of a caller.
 	AccessKinds []AppManifestKindPermission `json:"accessKinds"`
+	// delegatedAccessKinds is a list of KindPermission objects delegated on tokens issued on behalf of a caller only,
+	// where they narrow what the caller may do. They are never granted to the app's own identity.
+	DelegatedAccessKinds []AppManifestKindPermission `json:"delegatedAccessKinds,omitempty"`
 }
 
 // NewAppManifestV1alpha2SpecExtraPermissions creates a new AppManifestV1alpha2SpecExtraPermissions object.

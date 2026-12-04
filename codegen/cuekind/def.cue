@@ -212,6 +212,12 @@ SchemaWithOperatorState: Schema & {
 	// the app answers itself, or whose object only exists once it is written. It is emitted as
 	// the openAPI extension x-grafana-allow-missing-parent.
 	allowMissingParent?: bool
+	// longRunning declares that the route's requests may last as long as a watch, so the host's
+	// request timeout does not end them. It is for a route that streams its response or waits for
+	// longer than the timeout, which is 60 seconds in Grafana. Such a route should send its response
+	// headers as soon as it starts, since a proxy in front of the host may bound how long it waits
+	// for them. It is emitted as the openAPI extension x-grafana-long-running.
+	longRunning?: bool
 }
 #ProxyTarget: {
 	// The path and method come from the operation, not the proxy target.
@@ -345,7 +351,7 @@ SchemaWithOperatorState: Schema & {
 // #KindProvisioning declares whether provisioning (Git Sync) manages a kind.
 #KindProvisioning: {
 	// enabled declares whether provisioning manages resources of this kind.
-	enabled: bool | *false
+	enabled: bool | *true
 }
 
 // #KindUI declares how user interfaces display a kind.
@@ -612,7 +618,11 @@ Manifest: S={
 	_allVersions: [for key, _ in S.versions {key}]
 	preferredVersion: string | *(list.Sort(S._allVersions, list.Descending)[0])
 	extraPermissions: {
+		// accessKinds are granted to the app's own identity, and delegated on tokens issued on behalf of a caller.
 		accessKinds: [...#AccessKind]
+		// delegatedAccessKinds are delegated on tokens issued on behalf of a caller only,
+		// where they narrow what the caller may do. They are never granted to the app's own identity.
+		delegatedAccessKinds: [...#AccessKind]
 	}
 
 	// operatorURL is the HTTPS URL of your operator, including port if non-standard (443).

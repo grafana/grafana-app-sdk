@@ -242,14 +242,14 @@ func TestProcessKindVersion_Extensions(t *testing.T) {
 		{name: "unset"},
 		{name: "empty", extensions: &codegen.KindExtensions{}},
 		{
-			name:       "empty blocks",
-			extensions: &codegen.KindExtensions{Provisioning: &codegen.KindProvisioning{}},
-		},
-		{
 			name:       "provisioning enabled",
 			extensions: &codegen.KindExtensions{Provisioning: &codegen.KindProvisioning{Enabled: true}},
+		},
+		{
+			name:       "provisioning disabled",
+			extensions: &codegen.KindExtensions{Provisioning: &codegen.KindProvisioning{}},
 			expected: &app.ManifestVersionKindExtensions{
-				Provisioning: &app.ManifestVersionKindProvisioning{Enabled: new(true)},
+				Provisioning: &app.ManifestVersionKindProvisioning{Enabled: new(false)},
 			},
 		},
 	} {
@@ -472,6 +472,41 @@ func TestBuildManifestData_ValidateRoutes(t *testing.T) {
 	}
 }
 
+// A long-running declaration a host would read as false fails generation, so
+// the route is not left subject to the request timeout without anyone knowing.
+func TestBuildManifestData_ValidateLongRunning(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		value   any
+		wantErr string
+	}{
+		{name: "boolean", value: true},
+		{name: "string", value: "true", wantErr: `v1 GET /stream: x-grafana-long-running must be a boolean, not "true"`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			op := &spec3.Operation{}
+			op.AddExtension(routes.ExtensionLongRunning, tt.value)
+			manifest := &codegen.SimpleManifest{
+				AppManifestProperties: codegen.AppManifestProperties{AppName: "test", FullGroup: "test.grafana.app"},
+				AllVersions: map[string]*codegen.SimpleVersion{
+					"v1": {
+						VersionProperties: codegen.VersionProperties{Name: "v1"},
+						ImportedRoutes: app.ManifestVersionRoutes{ //nolint:staticcheck // ImportedRoutes uses the legacy route representation.
+							Cluster: map[string]spec3.PathProps{"/stream": {Get: op}},
+						},
+					},
+				},
+			}
+			_, err := buildManifestData(manifest, false)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestBuildManifestData_RejectsReservedKindRoutes(t *testing.T) {
 	schema := cuecontext.New().CompileString("{}")
 	manifest := &codegen.SimpleManifest{
@@ -555,6 +590,13 @@ func TestCustomRouteExtensions(t *testing.T) {
 				routes.ExtensionAuthzResource:      "foos",
 				routes.ExtensionAllowMissingParent: true,
 			},
+		},
+		{
+			name: "long running",
+			route: codegen.CustomRoute{
+				LongRunning: true,
+			},
+			want: spec.Extensions{routes.ExtensionLongRunning: true},
 		},
 		{
 			name: "authz alongside extensions",
