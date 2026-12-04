@@ -40,6 +40,9 @@ func BuildInformer(req InformerRequest) (Informer, error) {
 		return nil, err
 	}
 
+	// Only this build reports the final choice, even if the supplier calls BuildInformer again.
+	report := req.Options.OnInformerSelected
+	req.Options.OnInformerSelected = nil
 	inf, err := req.Supplier(req.Kind, req.Clients, req.Options)
 	if err != nil {
 		return nil, err
@@ -47,12 +50,12 @@ func BuildInformer(req InformerRequest) (Informer, error) {
 	if err := req.checkProvision(inf); err != nil {
 		return nil, err
 	}
-	if report := req.Options.OnInformerSelected; report != nil && inf != nil {
+	if report != nil && inf != nil {
 		mechanism, fallback := describeInformer(inf)
 		report(InformerSelection{Kind: req.Kind.GroupVersionKind(), Mechanism: mechanism, Fallback: fallback})
 	}
-	if fallback, ok := inf.(*fallbackInformer); ok {
-		return fallback.Unwrap(), nil
+	if fallback, ok := inf.(fallbackResult); ok {
+		return fallback.unwrapFallback(), nil
 	}
 	return inf, nil
 }
@@ -90,9 +93,9 @@ func describeInformer(inf Informer) (mechanism string, fallback bool) {
 			return InformerMechanismBusNotifications, fallback
 		case *BusInformerWithRecovery:
 			return InformerMechanismBusRecovery, fallback
-		case *fallbackInformer:
+		case fallbackResult:
 			fallback = true
-			inf = current.Unwrap()
+			inf = current.unwrapFallback()
 		default:
 			wrapper, ok := inf.(interface{ Unwrap() Informer })
 			if !ok {

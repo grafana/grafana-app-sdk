@@ -105,10 +105,14 @@ func NewSelectingInformerSupplier(fallback InformerSupplier, mechanisms ...Infor
 		if err != nil || inf == nil {
 			return inf, err
 		}
-		if _, wrapped := inf.(*fallbackInformer); wrapped {
+		if _, wrapped := inf.(fallbackResult); wrapped {
 			return inf, nil
 		}
-		return &fallbackInformer{informerWrapper{Informer: inf}}, nil
+		wrapped := fallbackInformer{informerWrapper{Informer: inf}}
+		if described, ok := inf.(WatchOptionsInformer); ok {
+			return &describedFallbackInformer{fallbackInformer: wrapped, described: described}, nil
+		}
+		return &wrapped, nil
 	}
 }
 
@@ -145,8 +149,24 @@ func (a advertisedInformer) WatchOptions() WatchOptions {
 	return a.provides
 }
 
-// fallbackInformer identifies the result that came from a selector's fallback.
+// fallbackResult identifies the informer that came from a selector's fallback.
+type fallbackResult interface {
+	unwrapFallback() Informer
+}
+
 type fallbackInformer struct{ informerWrapper }
+
+func (f *fallbackInformer) unwrapFallback() Informer { return f.Unwrap() }
+
+// describedFallbackInformer keeps the original WatchOptions visible to an outer selector.
+type describedFallbackInformer struct {
+	fallbackInformer
+	described WatchOptionsInformer
+}
+
+func (f *describedFallbackInformer) WatchOptions() WatchOptions {
+	return f.described.WatchOptions()
+}
 
 // informerWrapper keeps the wrapped informer's health checks and metrics.
 type informerWrapper struct{ Informer }

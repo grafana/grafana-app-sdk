@@ -649,19 +649,73 @@ func TestBuildInformerRejectsInsufficientFallback(t *testing.T) {
 	supplier := NewSelectingInformerSupplier(func(resource.Kind, resource.ClientGenerator, InformerOptions) (Informer, error) {
 		return fallback, nil
 	})
+	needs := WatchOptions{Live: &WatchLiveOptions{Detail: WatchDetailFullObject}}
+	nested := NewSelectingInformerSupplier(nil, NewInformerMechanism(needs, supplier))
 
-	reported := false
-	built, err := BuildInformer(InformerRequest{
-		Kind:     untypedKind,
-		Supplier: supplier,
-		Options: InformerOptions{
-			WatchNeeds:         WatchOptions{Live: &WatchLiveOptions{Detail: WatchDetailFullObject}},
-			OnInformerSelected: func(InformerSelection) { reported = true },
-		},
-	})
-	require.ErrorContains(t, err, `Live deliveries carrying less than "full-object"`)
-	assert.Nil(t, built)
-	assert.False(t, reported)
+	for _, tt := range []struct {
+		name     string
+		supplier InformerSupplier
+	}{
+		{name: "direct fallback", supplier: supplier},
+		{name: "outer selector advertises full objects", supplier: nested},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			reported := false
+			built, err := BuildInformer(InformerRequest{
+				Kind:     untypedKind,
+				Supplier: tt.supplier,
+				Options: InformerOptions{
+					WatchNeeds:         needs,
+					OnInformerSelected: func(InformerSelection) { reported = true },
+				},
+			})
+			require.ErrorContains(t, err, `Live deliveries carrying less than "full-object"`)
+			assert.Nil(t, built)
+			assert.False(t, reported)
+		})
+	}
+}
+
+func TestBuildInformerReportsOnlyTheOuterBuild(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		detail WatchDetail
+	}{
+		{name: "accepted", detail: WatchDetailFullObject},
+		{name: "rejected", detail: WatchDetailIdentity},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			inner := &optionedInformer{options: WatchOptions{Live: &WatchLiveOptions{Detail: tt.detail}}}
+			var selections []InformerSelection
+			built, err := BuildInformer(InformerRequest{
+				Kind: untypedKind,
+				Options: InformerOptions{
+					WatchNeeds: WatchOptions{Live: &WatchLiveOptions{Detail: WatchDetailFullObject}},
+					OnInformerSelected: func(selection InformerSelection) {
+						selections = append(selections, selection)
+					},
+				},
+				Supplier: func(kind resource.Kind, clients resource.ClientGenerator, opts InformerOptions) (Informer, error) {
+					opts.WatchNeeds = WatchOptions{Live: &WatchLiveOptions{Detail: tt.detail}}
+					return BuildInformer(InformerRequest{
+						Kind: kind, Clients: clients, Options: opts,
+						Supplier: func(resource.Kind, resource.ClientGenerator, InformerOptions) (Informer, error) {
+							return inner, nil
+						},
+					})
+				},
+			})
+			if tt.detail == WatchDetailIdentity {
+				require.ErrorContains(t, err, `Live deliveries carrying less than "full-object"`)
+				assert.Nil(t, built)
+				assert.Empty(t, selections)
+				return
+			}
+			require.NoError(t, err)
+			assert.Same(t, inner, built)
+			assert.Equal(t, []InformerSelection{{Kind: untypedKind.GroupVersionKind(), Mechanism: "custom"}}, selections)
+		})
+	}
 }
 
 func TestInformerWithWatchOptions_wrappingAStockInformer(t *testing.T) {
