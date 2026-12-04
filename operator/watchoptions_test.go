@@ -642,6 +642,28 @@ func TestNewSelectingInformerSupplier_fallbackPreservesInformer(t *testing.T) {
 	assert.Same(t, inner, built)
 }
 
+func TestBuildInformerRejectsInsufficientFallback(t *testing.T) {
+	fallback := &optionedInformer{options: WatchOptions{
+		Live: &WatchLiveOptions{Detail: WatchDetailIdentity},
+	}}
+	supplier := NewSelectingInformerSupplier(func(resource.Kind, resource.ClientGenerator, InformerOptions) (Informer, error) {
+		return fallback, nil
+	})
+
+	reported := false
+	built, err := BuildInformer(InformerRequest{
+		Kind:     untypedKind,
+		Supplier: supplier,
+		Options: InformerOptions{
+			WatchNeeds:         WatchOptions{Live: &WatchLiveOptions{Detail: WatchDetailFullObject}},
+			OnInformerSelected: func(InformerSelection) { reported = true },
+		},
+	})
+	require.ErrorContains(t, err, `Live deliveries carrying less than "full-object"`)
+	assert.Nil(t, built)
+	assert.False(t, reported)
+}
+
 func TestInformerWithWatchOptions_wrappingAStockInformer(t *testing.T) {
 	// A mechanism which builds on top of a stock informer: the one underneath says it carries whole objects, the
 	// mechanism says its own deliveries carry identities. The mechanism is what was selected on, so it wins.
