@@ -50,9 +50,11 @@ func WithSubscriptionErrorHandler(handler func(error)) SubscriberOption {
 //
 // The caller manages the connection, including authentication and shutdown.
 // The connection must enable nats.PermissionErrOnSubscribe(true).
-// When the broker rejects a subscription at its limit, the connection's error
-// handler receives nats.ErrMaxSubscriptionsExceeded. WaitReady can still
-// report success for that subscription.
+// The connection's error handler receives capacity rejections as
+// nats.ErrMaxSubscriptionsExceeded and token-limit rejections for queue
+// subscriptions as nats.ErrPermissionViolation. The client reports these errors
+// at the connection level, so WaitReady can succeed and OnReconnect can run
+// even if the broker rejected the subscription.
 func NewSubscriber(
 	conn *natsclient.Conn,
 	subjectFor func(schema.GroupVersionResource, string) string,
@@ -115,7 +117,6 @@ func (s *subscriber) Subscribe(
 	// Listen before sending SUB so a reconnect during setup is observed. Status
 	// listeners leave any reconnect callback owned by the caller in place.
 	changes := s.conn.StatusChanged(natsclient.CONNECTED, natsclient.CLOSED)
-	beforeSubscribe := s.conn.LastError()
 	var raw *natsclient.Subscription
 	var err error
 	if cfg.Group.Name == "" {
@@ -131,7 +132,7 @@ func (s *subscriber) Subscribe(
 	subCtx, cancel := context.WithCancel(ctx)
 	sub := &subscription{
 		conn: s.conn, raw: raw, ctx: subCtx, cancel: cancel, changes: changes,
-		ready: make(chan struct{}), beforeSubscribe: beforeSubscribe, openedOn: generation,
+		ready: make(chan struct{}), openedOn: generation,
 		onReconnect: cfg.OnReconnect, onOverflow: cfg.OnOverflow,
 		onTerminalError: cfg.OnTerminalError, onError: s.onError,
 	}
@@ -159,7 +160,6 @@ type subscription struct {
 	changes         chan natsclient.Status
 	ready           chan struct{}
 	readyErr        error
-	beforeSubscribe error
 	openedOn        uint64
 	onReconnect     func()
 	onOverflow      func()
@@ -267,8 +267,7 @@ func (s *subscription) firstMessage() (*natsclient.Msg, error) {
 	if s.conn.IsReconnecting() || s.conn.Stats().Reconnects != s.openedOn {
 		return nil, natsclient.ErrConnectionReconnecting
 	}
-	rejection := s.tokenLimitRejection(s.conn.LastError(), s.beforeSubscribe)
-	// After PONG, this read surfaces any permission error for the SUB.
+	// After PONG, this read surfaces permission errors reported for this SUB.
 	msg, err := s.nextMessage(0)
 	if s.conn.IsClosed() {
 		return nil, natsclient.ErrConnectionClosed
@@ -278,9 +277,6 @@ func (s *subscription) firstMessage() (*natsclient.Msg, error) {
 	}
 	if err != nil && !retryableRead(err) {
 		return nil, err
-	}
-	if rejection != nil {
-		return nil, rejection
 	}
 	return msg, nil
 }
@@ -317,7 +313,6 @@ func (s *subscription) verifyReconnect(handled *uint64, flush func() error) (*na
 	if !s.connectedOn(reconnect) {
 		return nil, false, nil
 	}
-	rejection := s.tokenLimitRejection(s.conn.LastError(), nil)
 	// PONG orders the permission result before this read. Only the delivery
 	// goroutine reads the subscription, so a queued message stays in order.
 	msg, err := s.nextMessage(0)
@@ -328,25 +323,12 @@ func (s *subscription) verifyReconnect(handled *uint64, flush func() error) (*na
 	if err != nil && !retryableRead(err) {
 		return nil, false, err
 	}
-	if rejection != nil {
-		return nil, false, rejection
-	}
 	*handled = reconnect
 	return msg, true, nil
 }
 
 func (s *subscription) connectedOn(reconnect uint64) bool {
 	return s.conn.IsConnected() && s.conn.Stats().Reconnects == reconnect
-}
-
-func (s *subscription) tokenLimitRejection(err, before error) error {
-	// The broker omits the queue name on a token limit violation, so the
-	// pinned client does not associate the error with a queue subscription.
-	if errors.Is(err, natsclient.ErrPermissionViolation) && err != before &&
-		strings.HasSuffix(err.Error(), fmt.Sprintf("Permissions Violation for Subscription to %q, too many tokens", s.raw.Subject)) {
-		return err
-	}
-	return nil
 }
 
 func (s *subscription) nextMessage(timeout time.Duration) (*natsclient.Msg, error) {

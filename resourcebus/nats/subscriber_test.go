@@ -337,13 +337,6 @@ func TestInterruptedStartupRemainsRetryable(t *testing.T) {
 	require.NotErrorIs(t, err, resourcebus.ErrSubscriptionRejected)
 }
 
-func TestWaitReadyRejectsQueueSubscriptionAboveTokenLimit(t *testing.T) {
-	conn := connect(t, startBrokerWithOptions(t, &natsserver.Options{MaxSubTokens: 2}).ClientURL())
-	sub := openSubscription(t, t.Context(), newSubscriber(t, conn), "default", nil,
-		resourcebus.WithGroup(resourcebus.Group{Name: "workers"}))
-	require.ErrorIs(t, waitReady(t.Context(), sub), resourcebus.ErrSubscriptionRejected)
-}
-
 func TestSubscriberRejectsInvalidConfiguration(t *testing.T) {
 	bus, err := natsbus.NewSubscriber(nil, nil, nil)
 	require.NoError(t, err)
