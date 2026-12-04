@@ -35,21 +35,16 @@ type InformerRequest struct {
 //
 // Experimental: this API may change in a minor release.
 func BuildInformer(req InformerRequest) (Informer, error) {
-	report := req.Options.OnInformerSelected
 	choice, err := BuildInformerWithSelection(req)
 	if err != nil {
 		return nil, err
 	}
-	if report != nil && choice.Informer != nil {
-		report(InformerSelection{
-			Kind: req.Kind.GroupVersionKind(), Mechanism: informerMechanismName(choice.Informer), Fallback: choice.Fallback,
-		})
-	}
+	choice.ReportSelection(req.Kind, req.Options.OnInformerSelected)
 	return choice.Informer, nil
 }
 
 // BuildInformerWithSelection builds and validates an informer and returns its fallback status for callers
-// composing selectors. The outer BuildInformer call owns OnInformerSelected reporting.
+// composing selectors. Call ReportSelection when the informer is ready to be reported.
 //
 // Experimental: this API may change in a minor release.
 func BuildInformerWithSelection(req InformerRequest) (InformerChoice, error) {
@@ -75,13 +70,26 @@ func BuildInformerWithSelection(req InformerRequest) (InformerChoice, error) {
 	return choice, nil
 }
 
+// ReportSelection invokes report for a successfully built informer when a callback is configured.
+func (choice InformerChoice) ReportSelection(kind resource.Kind, report func(InformerSelection)) {
+	if report == nil || choice.Informer == nil {
+		return
+	}
+	report(InformerSelection{
+		Kind:      kind.GroupVersionKind(),
+		Mechanism: informerMechanismName(choice.Informer),
+		Fallback:  choice.Fallback,
+	})
+}
+
 // InformerSelection describes the informer chosen for a kind at startup.
 type InformerSelection struct {
 	Kind schema.GroupVersionKind
 	// Mechanism is one of the InformerMechanism constants below.
 	Mechanism string
-	// Fallback is true when InformerRequest.Selector reports that the informer came from its fallback.
-	Fallback bool
+	// Fallback is nil when fallback status is unknown, including for InformerSupplier results.
+	// Use NewInformerSelector to distinguish a fallback from a selected mechanism.
+	Fallback *bool
 }
 
 const (

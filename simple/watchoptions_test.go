@@ -25,9 +25,10 @@ func TestAppReportsInformerSelection(t *testing.T) {
 	tests := []struct {
 		name      string
 		selector  operator.InformerSelector
+		supplier  operator.InformerSupplier
 		needs     operator.WatchOptions
 		mechanism string
-		fallback  bool
+		fallback  *bool
 		wantError string
 	}{
 		{
@@ -39,12 +40,14 @@ func TestAppReportsInformerSelection(t *testing.T) {
 			selector:  operator.NewInformerSelector(DefaultInformerSupplier, periodic),
 			needs:     operator.WatchOptions{Resync: &operator.WatchResyncOptions{}},
 			mechanism: "periodic_list",
+			fallback:  new(false),
 		},
 		{
 			name:      "bus notifications",
 			selector:  operator.NewInformerSelector(DefaultInformerSupplier, notifications),
 			needs:     identity,
 			mechanism: "bus_notifications",
+			fallback:  new(false),
 		},
 		{
 			name:     "bus with LIST recovery",
@@ -54,6 +57,7 @@ func TestAppReportsInformerSelection(t *testing.T) {
 				Resync: &operator.WatchResyncOptions{Detail: operator.WatchDetailIdentity},
 			},
 			mechanism: "bus_recovery",
+			fallback:  new(false),
 		},
 		{
 			name: "disabled bus uses the watch fallback",
@@ -61,13 +65,13 @@ func TestAppReportsInformerSelection(t *testing.T) {
 				operator.NewBusNotifications(nil, resourcebus.Group{})),
 			needs:     identity,
 			mechanism: "watch",
-			fallback:  true,
+			fallback:  new(true),
 		},
 		{
 			name:      "need for a full object uses the watch fallback",
 			selector:  operator.NewInformerSelector(OptimizedInformerSupplier, notifications),
 			mechanism: "watch",
-			fallback:  true,
+			fallback:  new(true),
 		},
 		{
 			name: "supplier delegates with fresh options",
@@ -75,7 +79,7 @@ func TestAppReportsInformerSelection(t *testing.T) {
 				return selectWatchFallback(kind, clients, operator.InformerOptions{})
 			},
 			mechanism: "watch",
-			fallback:  true,
+			fallback:  new(true),
 		},
 		{
 			name: "supplier discards the fallback and builds its own watch",
@@ -84,8 +88,16 @@ func TestAppReportsInformerSelection(t *testing.T) {
 					return operator.InformerChoice{}, err
 				}
 				informer, err := DefaultInformerSupplier(kind, clients, opts)
-				return operator.InformerChoice{Informer: informer}, err
+				return operator.InformerChoice{Informer: informer, Fallback: new(false)}, err
 			},
+			mechanism: "watch",
+			fallback:  new(false),
+		},
+		{
+			name: "legacy supplier leaves fallback status unknown",
+			supplier: operator.NewSelectingInformerSupplier(DefaultInformerSupplier,
+				operator.NewBusNotifications(nil, resourcebus.Group{})),
+			needs:     identity,
 			mechanism: "watch",
 		},
 		{
@@ -102,6 +114,7 @@ func TestAppReportsInformerSelection(t *testing.T) {
 			_, err := NewApp(AppConfig{
 				InformerConfig: AppInformerConfig{
 					InformerSelector: tt.selector,
+					InformerSupplier: tt.supplier,
 					InformerOptions: operator.InformerOptions{
 						OnInformerSelected: func(selection operator.InformerSelection) {
 							selections = append(selections, selection)

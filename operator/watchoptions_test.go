@@ -639,7 +639,7 @@ func TestNewSelectingInformerSupplier_fallbackPreservesInformer(t *testing.T) {
 	choice, err := selectInformer(untypedKind, nil, InformerOptions{})
 	require.NoError(t, err)
 	require.Same(t, fallback, choice.Informer)
-	assert.True(t, choice.Fallback)
+	assert.Equal(t, new(true), choice.Fallback)
 }
 
 func TestBuildInformerRejectsInsufficientFallback(t *testing.T) {
@@ -720,8 +720,12 @@ func TestBuildInformerReportsOnlyTheOuterBuild(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Same(t, inner, built)
+			var fallback *bool
+			if tt.fallback {
+				fallback = new(true)
+			}
 			assert.Equal(t, []InformerSelection{{
-				Kind: untypedKind.GroupVersionKind(), Mechanism: "custom", Fallback: tt.fallback,
+				Kind: untypedKind.GroupVersionKind(), Mechanism: "custom", Fallback: fallback,
 			}}, selections)
 		})
 	}

@@ -23,7 +23,8 @@ type InformerSelector func(resource.Kind, resource.ClientGenerator, InformerOpti
 // InformerChoice carries the selected informer and whether it came from a selector's fallback.
 type InformerChoice struct {
 	Informer Informer
-	Fallback bool
+	// Fallback is nil when the supplier did not provide fallback status.
+	Fallback *bool
 }
 
 // InformerMechanism is a way of watching a kind which says what it gives that kind's handlers, so several can be
@@ -81,7 +82,8 @@ func (f fixedMechanism) NewInformer(
 // A kind no mechanism satisfies is built by fallback, which must be able to build an informer for any kind — when
 // it is nil such a kind is an error rather than a panic. The informer a mechanism builds is passed through
 // InformerWithWatchOptions, so its advertisement survives an informer which does not describe itself.
-// Use NewInformerSelector when the caller also needs to know whether the fallback was selected.
+// The supplier API only returns the informer. For a definitive fallback status in selection reports,
+// configure NewInformerSelector as the selector.
 //
 // Experimental: this API may change in a minor release.
 func NewSelectingInformerSupplier(fallback InformerSupplier, mechanisms ...InformerMechanism) InformerSupplier {
@@ -114,14 +116,18 @@ func NewInformerSelector(fallback InformerSupplier, mechanisms ...InformerMechan
 			if err != nil {
 				return InformerChoice{}, err
 			}
-			return InformerChoice{Informer: InformerWithWatchOptions(inf, provides)}, nil
+			return InformerChoice{Informer: InformerWithWatchOptions(inf, provides), Fallback: new(false)}, nil
 		}
 		if fallback == nil {
 			return InformerChoice{}, fmt.Errorf("no watch mechanism provides what kind '%s' needs (%s), and no fallback supplier"+
 				" was given to build it with", kind.GroupVersionKind().String(), options.WatchNeeds)
 		}
 		inf, err := fallback(kind, clients, options)
-		return InformerChoice{Informer: inf, Fallback: err == nil && inf != nil}, err
+		choice := InformerChoice{Informer: inf}
+		if err == nil && inf != nil {
+			choice.Fallback = new(true)
+		}
+		return choice, err
 	}
 }
 
