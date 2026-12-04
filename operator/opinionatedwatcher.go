@@ -16,14 +16,14 @@ import (
 )
 
 // PatchClient is a Client capable of making PatchInto requests. This is used by OpinionatedWatch to update finalizers.
-// To refresh an object after a recovery LIST, OpinionatedWatcher uses Get if the client provides it.
-// Get must return a fresh object the watcher can modify. Otherwise, GetInto must populate the entire object for that read.
+// After a LIST delivery, OpinionatedWatcher reads the object again. It uses a Get method if the client has one. Get
+// must return a new object that the watcher can change. Otherwise it uses GetInto, which must fill in the whole object.
 type PatchClient interface {
 	PatchInto(context.Context, resource.Identifier, resource.PatchRequest, resource.PatchOptions, resource.Object) error
 	GetInto(context.Context, resource.Identifier, resource.Object) error
 }
 
-// fullObjectReader returns a fresh object for a watcher callback.
+// fullObjectReader returns a new copy of an object for a watcher callback.
 type fullObjectReader interface {
 	Get(context.Context, resource.Identifier) (resource.Object, error)
 }
@@ -280,9 +280,9 @@ func (o *OpinionatedWatcher) Add(ctx context.Context, object resource.Object) er
 // and calls the underlying UpdateFunc or DeleteFunc based on internal logic.
 // If the new object has a non-nil ObjectMetadata.DeletionTimestamp in its metadata, DeleteFunc will be called,
 // and the object's finalizer will be removed to allow kubernetes to hard delete it.
-// Bus notifications can deliver a deletion that starts without a generation change, and a recovery LIST can
-// retry cleanup or initialization. Updates with a changed or unknown generation can reach UpdateFunc.
-// For stock watch deliveries, an update that adds the watcher's finalizer is ignored.
+// For bus and LIST deliveries, it also handles a deletion that starts without a generation change, and a LIST can
+// retry an unfinished setup or cleanup. Updates with a changed or unknown generation can reach UpdateFunc.
+// For API watch deliveries, an update that only adds the watcher's finalizer is ignored.
 //
 //nolint:funlen
 func (o *OpinionatedWatcher) Update(ctx context.Context, src resource.Object, tgt resource.Object) error {
@@ -305,7 +305,7 @@ func (o *OpinionatedWatcher) Update(ctx context.Context, src resource.Object, tg
 	pendingDeletion := deleting && busDeliveryNeedsCleanup(delivery, src)
 	newFinalizers := o.getFinalizers(tgt)
 	if fromRelist && !deleting && !slices.Contains(newFinalizers, o.finalizer) {
-		// Initialization may have finished while this LIST delivery was queued.
+		// Setup may have finished while this LIST delivery waited in the queue, so read the object again.
 		current, err := o.refreshUnfinishedObject(ctx, tgt)
 		if current == nil {
 			return err
@@ -400,12 +400,13 @@ func (o *OpinionatedWatcher) Update(ctx context.Context, src resource.Object, tg
 	return nil
 }
 
-// A live event handles the start of deletion. A re-list can also retry unfinished cleanup.
+// busDeliveryNeedsCleanup reports whether to run deletion cleanup: for a live event that starts the deletion, and for
+// any LIST delivery, which can retry an unfinished cleanup.
 func busDeliveryNeedsCleanup(delivery Delivery, old resource.Object) bool {
 	return delivery == DeliveryRelist || (delivery == DeliveryLive && old.GetDeletionTimestamp() == nil)
 }
 
-// Stock watches keep suppressing updates that add the watcher's finalizer.
+// suppressFinalizerUpdate reports whether to ignore an API watch update that only adds the watcher's finalizer.
 func (o *OpinionatedWatcher) suppressFinalizerUpdate(delivery Delivery, old resource.Object, finalizers []string) bool {
 	return delivery != DeliveryLive && delivery != DeliveryRelist &&
 		slices.Contains(finalizers, o.finalizer) && !slices.Contains(o.getFinalizers(old), o.finalizer)
@@ -437,7 +438,7 @@ func (o *OpinionatedWatcher) refreshUnfinishedObject(ctx context.Context, listed
 			return nil, nil
 		}
 	} else if version := listed.GetResourceVersion(); version == "" || version != current.GetResourceVersion() {
-		// Without a UID, only an exact version can confirm this is the same object.
+		// Without a UID, only the same resourceVersion shows that this is the same object.
 		return nil, nil
 	}
 	gvk := current.GroupVersionKind()
