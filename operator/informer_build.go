@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
 	"github.com/grafana/grafana-app-sdk/resource"
 )
 
@@ -38,6 +40,11 @@ func BuildInformer(req InformerRequest) (Informer, error) {
 		return nil, err
 	}
 
+	var usedFallback bool
+	report := req.Options.OnInformerSelected
+	if report != nil {
+		req.Options.usedFallback = &usedFallback
+	}
 	inf, err := req.Supplier(req.Kind, req.Clients, req.Options)
 	if err != nil {
 		return nil, err
@@ -45,7 +52,43 @@ func BuildInformer(req InformerRequest) (Informer, error) {
 	if err := req.checkProvision(inf); err != nil {
 		return nil, err
 	}
+	if report != nil && inf != nil {
+		report(InformerSelection{
+			Kind:      req.Kind.GroupVersionKind(),
+			Mechanism: informerMechanismName(inf),
+			Fallback:  usedFallback,
+		})
+	}
 	return inf, nil
+}
+
+// InformerSelection describes the informer chosen for a kind at startup.
+type InformerSelection struct {
+	Kind schema.GroupVersionKind
+	// Mechanism is watch, periodic_list, bus_notifications, bus_recovery, or custom.
+	Mechanism string
+	// Fallback is true when NewSelectingInformerSupplier used its fallback supplier.
+	Fallback bool
+}
+
+func informerMechanismName(inf Informer) string {
+	for {
+		switch inf.(type) {
+		case *KubernetesBasedInformer, *CustomCacheInformer:
+			return "watch"
+		case *PeriodicInformer:
+			return "periodic_list"
+		case *busInformer:
+			return "bus_notifications"
+		case *BusInformerWithRecovery:
+			return "bus_recovery"
+		}
+		wrapper, ok := inf.(interface{ Unwrap() Informer })
+		if !ok {
+			return "custom"
+		}
+		inf = wrapper.Unwrap()
+	}
 }
 
 // validate rejects a declaration no mechanism which satisfies it could serve: the Opinionated variants read the

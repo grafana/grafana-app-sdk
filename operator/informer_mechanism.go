@@ -98,7 +98,11 @@ func NewSelectingInformerSupplier(fallback InformerSupplier, mechanisms ...Infor
 			return nil, fmt.Errorf("no watch mechanism provides what kind '%s' needs (%s), and no fallback supplier"+
 				" was given to build it with", kind.GroupVersionKind().String(), options.WatchNeeds)
 		}
-		return fallback(kind, clients, options)
+		inf, err := fallback(kind, clients, options)
+		if options.usedFallback != nil && err == nil && inf != nil {
+			*options.usedFallback = true
+		}
+		return inf, err
 	}
 }
 
