@@ -17,6 +17,15 @@ type InformerSupplier func(
 	kind resource.Kind, clients resource.ClientGenerator, options InformerOptions,
 ) (Informer, error)
 
+// InformerSelector selects and creates an informer and returns the selection with it.
+type InformerSelector func(resource.Kind, resource.ClientGenerator, InformerOptions) (InformerChoice, error)
+
+// InformerChoice carries the selected informer and whether it came from a selector's fallback.
+type InformerChoice struct {
+	Informer Informer
+	Fallback bool
+}
+
 // InformerMechanism is a way of watching a kind which says what it gives that kind's handlers, so several can be
 // selected between. Implement it on a supplier which knows its own configuration — an event bus knows its payload
 // and delivery group — so what it advertises cannot drift from what it builds. It answers per kind, since what it
@@ -72,13 +81,23 @@ func (f fixedMechanism) NewInformer(
 // A kind no mechanism satisfies is built by fallback, which must be able to build an informer for any kind — when
 // it is nil such a kind is an error rather than a panic. The informer a mechanism builds is passed through
 // InformerWithWatchOptions, so its advertisement survives an informer which does not describe itself.
-// A successful fallback wraps its informer to carry the fallback marker. Use
-// Unwrap to access the original informer, or call the supplier through BuildInformer,
-// which removes the fallback wrapper when it is outermost.
+// Use NewInformerSelector when the caller also needs to know whether the fallback was selected.
 //
 // Experimental: this API may change in a minor release.
 func NewSelectingInformerSupplier(fallback InformerSupplier, mechanisms ...InformerMechanism) InformerSupplier {
+	selector := NewInformerSelector(fallback, mechanisms...)
 	return func(kind resource.Kind, clients resource.ClientGenerator, options InformerOptions) (Informer, error) {
+		choice, err := selector(kind, clients, options)
+		return choice.Informer, err
+	}
+}
+
+// NewInformerSelector uses the same selection rules as NewSelectingInformerSupplier and returns the fallback
+// flag alongside the informer. Supply it to InformerRequest.Selector to include the flag in selection reports.
+//
+// Experimental: this API may change in a minor release.
+func NewInformerSelector(fallback InformerSupplier, mechanisms ...InformerMechanism) InformerSelector {
+	return func(kind resource.Kind, clients resource.ClientGenerator, options InformerOptions) (InformerChoice, error) {
 		for _, mechanism := range mechanisms {
 			if mechanism == nil {
 				continue
@@ -93,26 +112,16 @@ func NewSelectingInformerSupplier(fallback InformerSupplier, mechanisms ...Infor
 			}
 			inf, err := mechanism.NewInformer(kind, clients, options)
 			if err != nil {
-				return nil, err
+				return InformerChoice{}, err
 			}
-			return InformerWithWatchOptions(inf, provides), nil
+			return InformerChoice{Informer: InformerWithWatchOptions(inf, provides)}, nil
 		}
 		if fallback == nil {
-			return nil, fmt.Errorf("no watch mechanism provides what kind '%s' needs (%s), and no fallback supplier"+
+			return InformerChoice{}, fmt.Errorf("no watch mechanism provides what kind '%s' needs (%s), and no fallback supplier"+
 				" was given to build it with", kind.GroupVersionKind().String(), options.WatchNeeds)
 		}
 		inf, err := fallback(kind, clients, options)
-		if err != nil || inf == nil {
-			return inf, err
-		}
-		if _, wrapped := inf.(fallbackResult); wrapped {
-			return inf, nil
-		}
-		wrapped := fallbackInformer{informerWrapper{Informer: inf}}
-		if described, ok := inf.(WatchOptionsInformer); ok {
-			return &describedFallbackInformer{fallbackInformer: wrapped, described: described}, nil
-		}
-		return &wrapped, nil
+		return InformerChoice{Informer: inf, Fallback: err == nil && inf != nil}, err
 	}
 }
 
@@ -136,12 +145,12 @@ func InformerWithWatchOptions(inf Informer, provides WatchOptions) Informer {
 	if _, ok := inf.(WatchOptionsInformer); ok {
 		return inf
 	}
-	return advertisedInformer{informerWrapper: informerWrapper{Informer: inf}, provides: provides}
+	return advertisedInformer{Informer: inf, provides: provides}
 }
 
-// advertisedInformer carries what its mechanism said it provides.
+// advertisedInformer carries what its mechanism said it provides and forwards the health checks and metrics.
 type advertisedInformer struct {
-	informerWrapper
+	Informer
 	provides WatchOptions
 }
 
@@ -149,40 +158,18 @@ func (a advertisedInformer) WatchOptions() WatchOptions {
 	return a.provides
 }
 
-// fallbackResult identifies the informer that came from a selector's fallback.
-type fallbackResult interface {
-	unwrapFallback() Informer
-}
-
-type fallbackInformer struct{ informerWrapper }
-
-func (f *fallbackInformer) unwrapFallback() Informer { return f.Unwrap() }
-
-// describedFallbackInformer keeps the original WatchOptions visible to an outer selector.
-type describedFallbackInformer struct {
-	fallbackInformer
-	described WatchOptionsInformer
-}
-
-func (f *describedFallbackInformer) WatchOptions() WatchOptions {
-	return f.described.WatchOptions()
-}
-
-// informerWrapper keeps the wrapped informer's health checks and metrics.
-type informerWrapper struct{ Informer }
-
-func (a informerWrapper) Unwrap() Informer {
+func (a advertisedInformer) Unwrap() Informer {
 	return a.Informer
 }
 
-func (a informerWrapper) PrometheusCollectors() []prometheus.Collector {
+func (a advertisedInformer) PrometheusCollectors() []prometheus.Collector {
 	if provider, ok := a.Informer.(metrics.Provider); ok {
 		return provider.PrometheusCollectors()
 	}
 	return nil
 }
 
-func (a informerWrapper) HealthChecks() []health.Check {
+func (a advertisedInformer) HealthChecks() []health.Check {
 	var checks []health.Check
 	if check, ok := a.Informer.(health.Check); ok {
 		checks = append(checks, check)

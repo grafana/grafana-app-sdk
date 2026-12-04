@@ -20,11 +20,11 @@ func TestAppReportsInformerSelection(t *testing.T) {
 		AllowDegradedStart: true,
 	})
 	periodic := operator.NewPeriodicList(operator.PeriodicListOptions{})
-	selectWatchFallback := operator.NewSelectingInformerSupplier(DefaultInformerSupplier)
+	selectWatchFallback := operator.NewInformerSelector(DefaultInformerSupplier)
 	identity := operator.WatchOptions{Live: &operator.WatchLiveOptions{Detail: operator.WatchDetailIdentity}}
 	tests := []struct {
 		name      string
-		supplier  operator.InformerSupplier
+		selector  operator.InformerSelector
 		needs     operator.WatchOptions
 		mechanism string
 		fallback  bool
@@ -36,19 +36,19 @@ func TestAppReportsInformerSelection(t *testing.T) {
 		},
 		{
 			name:      "periodic LIST",
-			supplier:  operator.NewSelectingInformerSupplier(DefaultInformerSupplier, periodic),
+			selector:  operator.NewInformerSelector(DefaultInformerSupplier, periodic),
 			needs:     operator.WatchOptions{Resync: &operator.WatchResyncOptions{}},
 			mechanism: "periodic_list",
 		},
 		{
 			name:      "bus notifications",
-			supplier:  operator.NewSelectingInformerSupplier(DefaultInformerSupplier, notifications),
+			selector:  operator.NewInformerSelector(DefaultInformerSupplier, notifications),
 			needs:     identity,
 			mechanism: "bus_notifications",
 		},
 		{
 			name:     "bus with LIST recovery",
-			supplier: operator.NewSelectingInformerSupplier(DefaultInformerSupplier, notifications, recovery),
+			selector: operator.NewInformerSelector(DefaultInformerSupplier, notifications, recovery),
 			needs: operator.WatchOptions{
 				Live:   &operator.WatchLiveOptions{Detail: operator.WatchDetailIdentity},
 				Resync: &operator.WatchResyncOptions{Detail: operator.WatchDetailIdentity},
@@ -57,7 +57,7 @@ func TestAppReportsInformerSelection(t *testing.T) {
 		},
 		{
 			name: "disabled bus uses the watch fallback",
-			supplier: operator.NewSelectingInformerSupplier(DefaultInformerSupplier,
+			selector: operator.NewInformerSelector(DefaultInformerSupplier,
 				operator.NewBusNotifications(nil, resourcebus.Group{})),
 			needs:     identity,
 			mechanism: "watch",
@@ -65,13 +65,13 @@ func TestAppReportsInformerSelection(t *testing.T) {
 		},
 		{
 			name:      "need for a full object uses the watch fallback",
-			supplier:  operator.NewSelectingInformerSupplier(OptimizedInformerSupplier, notifications),
+			selector:  operator.NewInformerSelector(OptimizedInformerSupplier, notifications),
 			mechanism: "watch",
 			fallback:  true,
 		},
 		{
 			name: "supplier delegates with fresh options",
-			supplier: func(kind resource.Kind, clients resource.ClientGenerator, _ operator.InformerOptions) (operator.Informer, error) {
+			selector: func(kind resource.Kind, clients resource.ClientGenerator, _ operator.InformerOptions) (operator.InformerChoice, error) {
 				return selectWatchFallback(kind, clients, operator.InformerOptions{})
 			},
 			mechanism: "watch",
@@ -79,17 +79,18 @@ func TestAppReportsInformerSelection(t *testing.T) {
 		},
 		{
 			name: "supplier discards the fallback and builds its own watch",
-			supplier: func(kind resource.Kind, clients resource.ClientGenerator, opts operator.InformerOptions) (operator.Informer, error) {
+			selector: func(kind resource.Kind, clients resource.ClientGenerator, opts operator.InformerOptions) (operator.InformerChoice, error) {
 				if _, err := selectWatchFallback(kind, clients, opts); err != nil {
-					return nil, err
+					return operator.InformerChoice{}, err
 				}
-				return DefaultInformerSupplier(kind, clients, opts)
+				informer, err := DefaultInformerSupplier(kind, clients, opts)
+				return operator.InformerChoice{Informer: informer}, err
 			},
 			mechanism: "watch",
 		},
 		{
 			name:      "rejected fallback is not reported",
-			supplier:  operator.NewSelectingInformerSupplier(DefaultInformerSupplier),
+			selector:  operator.NewInformerSelector(DefaultInformerSupplier),
 			needs:     operator.WatchOptions{Resync: &operator.WatchResyncOptions{}},
 			wantError: "so that a mechanism has a cadence to resync at",
 		},
@@ -100,7 +101,7 @@ func TestAppReportsInformerSelection(t *testing.T) {
 			kind := testKind()
 			_, err := NewApp(AppConfig{
 				InformerConfig: AppInformerConfig{
-					InformerSupplier: tt.supplier,
+					InformerSelector: tt.selector,
 					InformerOptions: operator.InformerOptions{
 						OnInformerSelected: func(selection operator.InformerSelection) {
 							selections = append(selections, selection)

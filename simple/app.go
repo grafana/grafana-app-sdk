@@ -243,6 +243,9 @@ type AppInformerConfig struct {
 	// It is given each kind's declared needs as InformerOptions.WatchNeeds, so a supplier can both configure what it
 	// builds and choose what to build; operator.NewSelectingInformerSupplier is one which chooses.
 	InformerSupplier InformerSupplier
+	// InformerSelector supplies the fallback flag along with the informer. When set, it takes precedence over
+	// InformerSupplier. Use operator.NewInformerSelector to include fallback status in selection reports.
+	InformerSelector operator.InformerSelector
 	// RetryProcessorConfig enables the concurrent retry processor when non-nil.
 	// When set, a RetryProcessor is created and its Prometheus metrics are included in PrometheusCollectors().
 	RetryProcessorConfig *operator.RetryProcessorConfig
@@ -669,6 +672,7 @@ func (a *App) addInformerFor(kind AppUnmanagedKind) error {
 		Kind:            kind.Kind,
 		Clients:         a.clientGenerator,
 		Supplier:        supplier,
+		Selector:        a.cfg.InformerConfig.InformerSelector,
 		Options:         opts,
 		Opinionated:     kind.ReconcileOptions.UseOpinionated,
 		DiscardsResyncs: kind.ReconcileOptions.UseOpinionated && kind.Watcher != nil,

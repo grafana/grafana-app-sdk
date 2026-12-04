@@ -9,14 +9,15 @@ import (
 	"github.com/grafana/grafana-app-sdk/resource"
 )
 
-// InformerRequest is what building one kind's informer takes. It holds no policy of its own: Supplier is what
-// decides, and the caller resolves it.
+// InformerRequest describes how to build one kind's informer. Supplier or Selector decides what to build.
 //
 // Experimental: this API may change in a minor release.
 type InformerRequest struct {
 	Kind     resource.Kind
 	Clients  resource.ClientGenerator
 	Supplier InformerSupplier
+	// Selector builds the informer and supplies fallback metadata. It takes precedence over Supplier when set.
+	Selector InformerSelector
 	// Options is the informer's configuration, with Options.WatchNeeds the kind's declaration as given. It is
 	// defaulted in a copy, so a declaration is never defaulted in place.
 	Options InformerOptions
@@ -29,35 +30,49 @@ type InformerRequest struct {
 	DiscardsResyncs bool
 }
 
-// BuildInformer asks the request's supplier for the kind's informer, handing it the kind's needs as
-// InformerOptions.WatchNeeds, and reports an error when an informer which says what it provides provides less than
-// those needs.
+// BuildInformer builds and validates the informer for the kind's WatchNeeds. It calls OnInformerSelected
+// after validating the result.
 //
 // Experimental: this API may change in a minor release.
 func BuildInformer(req InformerRequest) (Informer, error) {
-	req.Options.WatchNeeds = req.Options.WatchNeeds.WithDefaults()
-	if err := req.validate(); err != nil {
-		return nil, err
-	}
-
-	// Only this build reports the final choice, even if the supplier calls BuildInformer again.
 	report := req.Options.OnInformerSelected
-	req.Options.OnInformerSelected = nil
-	inf, err := req.Supplier(req.Kind, req.Clients, req.Options)
+	choice, err := BuildInformerWithSelection(req)
 	if err != nil {
 		return nil, err
 	}
-	if err := req.checkProvision(inf); err != nil {
-		return nil, err
+	if report != nil && choice.Informer != nil {
+		report(InformerSelection{
+			Kind: req.Kind.GroupVersionKind(), Mechanism: informerMechanismName(choice.Informer), Fallback: choice.Fallback,
+		})
 	}
-	if report != nil && inf != nil {
-		mechanism, fallback := describeInformer(inf)
-		report(InformerSelection{Kind: req.Kind.GroupVersionKind(), Mechanism: mechanism, Fallback: fallback})
+	return choice.Informer, nil
+}
+
+// BuildInformerWithSelection builds and validates an informer and returns its fallback status for callers
+// composing selectors. The outer BuildInformer call owns OnInformerSelected reporting.
+//
+// Experimental: this API may change in a minor release.
+func BuildInformerWithSelection(req InformerRequest) (InformerChoice, error) {
+	req.Options.WatchNeeds = req.Options.WatchNeeds.WithDefaults()
+	if err := req.validate(); err != nil {
+		return InformerChoice{}, err
 	}
-	if fallback, ok := inf.(fallbackResult); ok {
-		return fallback.unwrapFallback(), nil
+
+	req.Options.OnInformerSelected = nil
+	var choice InformerChoice
+	var err error
+	if req.Selector != nil {
+		choice, err = req.Selector(req.Kind, req.Clients, req.Options)
+	} else {
+		choice.Informer, err = req.Supplier(req.Kind, req.Clients, req.Options)
 	}
-	return inf, nil
+	if err != nil {
+		return InformerChoice{}, err
+	}
+	if err := req.checkProvision(choice.Informer); err != nil {
+		return InformerChoice{}, err
+	}
+	return choice, nil
 }
 
 // InformerSelection describes the informer chosen for a kind at startup.
@@ -65,7 +80,7 @@ type InformerSelection struct {
 	Kind schema.GroupVersionKind
 	// Mechanism is one of the InformerMechanism constants below.
 	Mechanism string
-	// Fallback is true when the selected informer came from a selector's fallback.
+	// Fallback is true when InformerRequest.Selector reports that the informer came from its fallback.
 	Fallback bool
 }
 
@@ -82,26 +97,23 @@ const (
 	InformerMechanismCustom = "custom"
 )
 
-func describeInformer(inf Informer) (mechanism string, fallback bool) {
+func informerMechanismName(inf Informer) string {
 	for {
 		switch current := inf.(type) {
 		case *KubernetesBasedInformer, *CustomCacheInformer:
-			return InformerMechanismWatch, fallback
+			return InformerMechanismWatch
 		case *PeriodicInformer:
-			return InformerMechanismPeriodicList, fallback
+			return InformerMechanismPeriodicList
 		case *busInformer:
-			return InformerMechanismBusNotifications, fallback
+			return InformerMechanismBusNotifications
 		case *BusInformerWithRecovery:
-			return InformerMechanismBusRecovery, fallback
-		case fallbackResult:
-			fallback = true
-			inf = current.unwrapFallback()
+			return InformerMechanismBusRecovery
+		case *ConcurrentInformer:
+			inf = current.Unwrap()
+		case advertisedInformer:
+			inf = current.Unwrap()
 		default:
-			wrapper, ok := inf.(interface{ Unwrap() Informer })
-			if !ok {
-				return InformerMechanismCustom, fallback
-			}
-			inf = wrapper.Unwrap()
+			return InformerMechanismCustom
 		}
 	}
 }
