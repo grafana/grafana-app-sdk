@@ -33,6 +33,13 @@ type sharedWatch struct {
 func (s *sharedWatches) register(
 	key string, req operator.InformerRequest, add func(operator.Informer, string) error,
 ) error {
+	report := req.Options.OnInformerSelected
+	var selection *operator.InformerSelection
+	if report != nil {
+		req.Options.OnInformerSelected = func(selected operator.InformerSelection) {
+			selection = &selected
+		}
+	}
 	informer, err := operator.BuildInformer(req)
 	if err != nil {
 		return err
@@ -42,6 +49,18 @@ func (s *sharedWatches) register(
 	entry.provided, entry.stated = operator.InformerWatchOptions(informer)
 	entry.provided = entry.provided.WithDefaults()
 
+	if err := s.addInformer(key, entry, informer, add); err != nil {
+		return err
+	}
+	if selection != nil {
+		report(*selection)
+	}
+	return nil
+}
+
+func (s *sharedWatches) addInformer(
+	key string, entry sharedWatch, informer operator.Informer, add func(operator.Informer, string) error,
+) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, existing := range s.byKey[key] {

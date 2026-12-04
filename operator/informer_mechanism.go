@@ -72,6 +72,9 @@ func (f fixedMechanism) NewInformer(
 // A kind no mechanism satisfies is built by fallback, which must be able to build an informer for any kind — when
 // it is nil such a kind is an error rather than a panic. The informer a mechanism builds is passed through
 // InformerWithWatchOptions, so its advertisement survives an informer which does not describe itself.
+// A successful fallback wraps its informer to carry the fallback marker. Use
+// Unwrap to access the original informer, or call the supplier through BuildInformer,
+// which removes the fallback wrapper when it is outermost.
 //
 // Experimental: this API may change in a minor release.
 func NewSelectingInformerSupplier(fallback InformerSupplier, mechanisms ...InformerMechanism) InformerSupplier {
@@ -99,10 +102,13 @@ func NewSelectingInformerSupplier(fallback InformerSupplier, mechanisms ...Infor
 				" was given to build it with", kind.GroupVersionKind().String(), options.WatchNeeds)
 		}
 		inf, err := fallback(kind, clients, options)
-		if options.usedFallback != nil && err == nil && inf != nil {
-			*options.usedFallback = true
+		if err != nil || inf == nil {
+			return inf, err
 		}
-		return inf, err
+		if _, wrapped := inf.(*fallbackInformer); wrapped {
+			return inf, nil
+		}
+		return &fallbackInformer{informerWrapper{Informer: inf}}, nil
 	}
 }
 
@@ -126,14 +132,12 @@ func InformerWithWatchOptions(inf Informer, provides WatchOptions) Informer {
 	if _, ok := inf.(WatchOptionsInformer); ok {
 		return inf
 	}
-	return advertisedInformer{Informer: inf, provides: provides}
+	return advertisedInformer{informerWrapper: informerWrapper{Informer: inf}, provides: provides}
 }
 
-// advertisedInformer carries what its mechanism said it provides. It forwards the optional interfaces
-// InformerController reads, so wrapping costs the informer neither its metrics nor its health checks; it
-// deliberately does not implement health.Check itself, which would add one the informer does not have.
+// advertisedInformer carries what its mechanism said it provides.
 type advertisedInformer struct {
-	Informer
+	informerWrapper
 	provides WatchOptions
 }
 
@@ -141,18 +145,24 @@ func (a advertisedInformer) WatchOptions() WatchOptions {
 	return a.provides
 }
 
-func (a advertisedInformer) Unwrap() Informer {
+// fallbackInformer identifies the result that came from a selector's fallback.
+type fallbackInformer struct{ informerWrapper }
+
+// informerWrapper keeps the wrapped informer's health checks and metrics.
+type informerWrapper struct{ Informer }
+
+func (a informerWrapper) Unwrap() Informer {
 	return a.Informer
 }
 
-func (a advertisedInformer) PrometheusCollectors() []prometheus.Collector {
+func (a informerWrapper) PrometheusCollectors() []prometheus.Collector {
 	if provider, ok := a.Informer.(metrics.Provider); ok {
 		return provider.PrometheusCollectors()
 	}
 	return nil
 }
 
-func (a advertisedInformer) HealthChecks() []health.Check {
+func (a informerWrapper) HealthChecks() []health.Check {
 	var checks []health.Check
 	if check, ok := a.Informer.(health.Check); ok {
 		checks = append(checks, check)

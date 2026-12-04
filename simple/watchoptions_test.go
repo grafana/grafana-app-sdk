@@ -20,6 +20,7 @@ func TestAppReportsInformerSelection(t *testing.T) {
 		AllowDegradedStart: true,
 	})
 	periodic := operator.NewPeriodicList(operator.PeriodicListOptions{})
+	selectWatchFallback := operator.NewSelectingInformerSupplier(DefaultInformerSupplier)
 	identity := operator.WatchOptions{Live: &operator.WatchLiveOptions{Detail: operator.WatchDetailIdentity}}
 	tests := []struct {
 		name      string
@@ -67,6 +68,24 @@ func TestAppReportsInformerSelection(t *testing.T) {
 			supplier:  operator.NewSelectingInformerSupplier(OptimizedInformerSupplier, notifications),
 			mechanism: "watch",
 			fallback:  true,
+		},
+		{
+			name: "supplier delegates with fresh options",
+			supplier: func(kind resource.Kind, clients resource.ClientGenerator, _ operator.InformerOptions) (operator.Informer, error) {
+				return selectWatchFallback(kind, clients, operator.InformerOptions{})
+			},
+			mechanism: "watch",
+			fallback:  true,
+		},
+		{
+			name: "supplier discards the fallback and builds its own watch",
+			supplier: func(kind resource.Kind, clients resource.ClientGenerator, opts operator.InformerOptions) (operator.Informer, error) {
+				if _, err := selectWatchFallback(kind, clients, opts); err != nil {
+					return nil, err
+				}
+				return DefaultInformerSupplier(kind, clients, opts)
+			},
+			mechanism: "watch",
 		},
 		{
 			name:      "rejected fallback is not reported",
@@ -682,12 +701,18 @@ func TestApp_WatchOptions(t *testing.T) {
 	})
 
 	t.Run("entries sharing a watch are refused unsharded deliveries to a handler requiring sharding", func(t *testing.T) {
+		var selections []operator.InformerSelection
 		sharded := operator.WatchOptions{Live: &operator.WatchLiveOptions{Distribution: operator.WatchDistributionSharded}}
 		shardedBus := func(resource.Kind, resource.ClientGenerator, operator.InformerOptions) (operator.Informer, error) {
 			return &optionedInformer{options: sharded}, nil
 		}
 		_, err := NewApp(AppConfig{
 			InformerConfig: AppInformerConfig{
+				InformerOptions: operator.InformerOptions{
+					OnInformerSelected: func(selection operator.InformerSelection) {
+						selections = append(selections, selection)
+					},
+				},
 				InformerSupplier: operator.NewSelectingInformerSupplier(DefaultInformerSupplier,
 					operator.NewInformerMechanism(sharded, shardedBus),
 				),
@@ -700,6 +725,9 @@ func TestApp_WatchOptions(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "is watched by more than one entry")
 		assert.Contains(t, err.Error(), `Live deliveries which are not "sharded"`)
+		assert.Equal(t, []operator.InformerSelection{{
+			Kind: testKind().GroupVersionKind(), Mechanism: "custom",
+		}}, selections)
 	})
 
 	t.Run("an opinionated watcher declaring a resync is refused", func(t *testing.T) {

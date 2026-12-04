@@ -623,6 +623,25 @@ func TestNewSelectingInformerSupplier_nilFallback(t *testing.T) {
 	assert.Contains(t, err.Error(), "no fallback supplier")
 }
 
+func TestNewSelectingInformerSupplier_fallbackPreservesInformer(t *testing.T) {
+	inner := &instrumentedInformer{}
+	supplier := NewSelectingInformerSupplier(func(resource.Kind, resource.ClientGenerator, InformerOptions) (Informer, error) {
+		return inner, nil
+	})
+
+	wrapped, err := supplier(untypedKind, nil, InformerOptions{})
+	require.NoError(t, err)
+	require.Same(t, inner, wrapped.(interface{ Unwrap() Informer }).Unwrap())
+	assert.Equal(t, inner.PrometheusCollectors(), wrapped.(metrics.Provider).PrometheusCollectors())
+	assert.Equal(t, []health.Check{inner}, wrapped.(health.Checker).HealthChecks())
+	_, describesWatch := InformerWatchOptions(wrapped)
+	assert.False(t, describesWatch)
+
+	built, err := BuildInformer(InformerRequest{Kind: untypedKind, Supplier: supplier})
+	require.NoError(t, err)
+	assert.Same(t, inner, built)
+}
+
 func TestInformerWithWatchOptions_wrappingAStockInformer(t *testing.T) {
 	// A mechanism which builds on top of a stock informer: the one underneath says it carries whole objects, the
 	// mechanism says its own deliveries carry identities. The mechanism is what was selected on, so it wins.

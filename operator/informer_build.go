@@ -40,11 +40,6 @@ func BuildInformer(req InformerRequest) (Informer, error) {
 		return nil, err
 	}
 
-	var usedFallback bool
-	report := req.Options.OnInformerSelected
-	if report != nil {
-		req.Options.usedFallback = &usedFallback
-	}
 	inf, err := req.Supplier(req.Kind, req.Clients, req.Options)
 	if err != nil {
 		return nil, err
@@ -52,12 +47,12 @@ func BuildInformer(req InformerRequest) (Informer, error) {
 	if err := req.checkProvision(inf); err != nil {
 		return nil, err
 	}
-	if report != nil && inf != nil {
-		report(InformerSelection{
-			Kind:      req.Kind.GroupVersionKind(),
-			Mechanism: informerMechanismName(inf),
-			Fallback:  usedFallback,
-		})
+	if report := req.Options.OnInformerSelected; report != nil && inf != nil {
+		mechanism, fallback := describeInformer(inf)
+		report(InformerSelection{Kind: req.Kind.GroupVersionKind(), Mechanism: mechanism, Fallback: fallback})
+	}
+	if fallback, ok := inf.(*fallbackInformer); ok {
+		return fallback.Unwrap(), nil
 	}
 	return inf, nil
 }
@@ -65,29 +60,46 @@ func BuildInformer(req InformerRequest) (Informer, error) {
 // InformerSelection describes the informer chosen for a kind at startup.
 type InformerSelection struct {
 	Kind schema.GroupVersionKind
-	// Mechanism is watch, periodic_list, bus_notifications, bus_recovery, or custom.
+	// Mechanism is one of the InformerMechanism constants below.
 	Mechanism string
-	// Fallback is true when NewSelectingInformerSupplier used its fallback supplier.
+	// Fallback is true when the selected informer came from a selector's fallback.
 	Fallback bool
 }
 
-func informerMechanismName(inf Informer) string {
+const (
+	// InformerMechanismWatch is the API watch.
+	InformerMechanismWatch = "watch"
+	// InformerMechanismPeriodicList delivers objects from scheduled LISTs.
+	InformerMechanismPeriodicList = "periodic_list"
+	// InformerMechanismBusNotifications delivers live bus notifications.
+	InformerMechanismBusNotifications = "bus_notifications"
+	// InformerMechanismBusRecovery combines live bus notifications with LIST recovery.
+	InformerMechanismBusRecovery = "bus_recovery"
+	// InformerMechanismCustom is an informer the SDK cannot identify as one of its own.
+	InformerMechanismCustom = "custom"
+)
+
+func describeInformer(inf Informer) (mechanism string, fallback bool) {
 	for {
-		switch inf.(type) {
+		switch current := inf.(type) {
 		case *KubernetesBasedInformer, *CustomCacheInformer:
-			return "watch"
+			return InformerMechanismWatch, fallback
 		case *PeriodicInformer:
-			return "periodic_list"
+			return InformerMechanismPeriodicList, fallback
 		case *busInformer:
-			return "bus_notifications"
+			return InformerMechanismBusNotifications, fallback
 		case *BusInformerWithRecovery:
-			return "bus_recovery"
+			return InformerMechanismBusRecovery, fallback
+		case *fallbackInformer:
+			fallback = true
+			inf = current.Unwrap()
+		default:
+			wrapper, ok := inf.(interface{ Unwrap() Informer })
+			if !ok {
+				return InformerMechanismCustom, fallback
+			}
+			inf = wrapper.Unwrap()
 		}
-		wrapper, ok := inf.(interface{ Unwrap() Informer })
-		if !ok {
-			return "custom"
-		}
-		inf = wrapper.Unwrap()
 	}
 }
 
