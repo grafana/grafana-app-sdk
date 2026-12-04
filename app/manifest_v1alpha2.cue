@@ -178,7 +178,7 @@ appManifestv1alpha2: appManifestKind & {
 		}
 		#ManifestVersionKindProvisioning: {
 			// enabled declares whether provisioning manages resources of this kind.
-			enabled?: bool | *false
+			enabled?: bool | *true
 		}
 		#ManifestVersionKindUI: {
 			// icon is the name of a Grafana UI icon for the kind.
