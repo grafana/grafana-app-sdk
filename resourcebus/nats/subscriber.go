@@ -49,8 +49,10 @@ func WithSubscriptionErrorHandler(handler func(error)) SubscriberOption {
 // changes missed during the disconnect.
 //
 // The caller manages the connection, including authentication and shutdown.
-// The connection must enable nats.PermissionErrOnSubscribe(true). Size broker
-// subscription limits for the subscriptions on this connection.
+// The connection must enable nats.PermissionErrOnSubscribe(true).
+// When the broker rejects a subscription at its limit, the connection's error
+// handler receives nats.ErrMaxSubscriptionsExceeded. WaitReady can still
+// report success for that subscription.
 func NewSubscriber(
 	conn *natsclient.Conn,
 	subjectFor func(schema.GroupVersionResource, string) string,
@@ -171,8 +173,6 @@ var _ resourcebus.Subscription = (*subscription)(nil)
 
 // WaitReady waits for the broker to process the SUB and checks for subscription errors.
 // PermissionErrOnSubscribe exposes per-subscription denials on the sync read.
-// The broker reports capacity rejections through the connection error handler.
-// WaitReady may succeed for a subscription rejected at capacity.
 func (s *subscription) WaitReady(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
