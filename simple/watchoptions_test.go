@@ -1,6 +1,7 @@
 package simple
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -115,10 +116,8 @@ func TestAppReportsInformerSelection(t *testing.T) {
 				InformerConfig: AppInformerConfig{
 					InformerSelector: tt.selector,
 					InformerSupplier: tt.supplier,
-					InformerOptions: operator.InformerOptions{
-						OnInformerSelected: func(selection operator.InformerSelection) {
-							selections = append(selections, selection)
-						},
+					OnInformerSelected: func(selection operator.InformerSelection) {
+						selections = append(selections, selection)
 					},
 				},
 				ManagedKinds: []AppManagedKind{{
@@ -141,6 +140,31 @@ func TestAppReportsInformerSelection(t *testing.T) {
 			}}, selections)
 		})
 	}
+}
+
+func TestAppDoesNotReportFailedInformerRegistration(t *testing.T) {
+	registrationErr := errors.New("register informer handler")
+	informer := &mockInformer{
+		AddEventHandlerFunc: func(operator.ResourceWatcher) error { return registrationErr },
+	}
+	var selections []operator.InformerSelection
+	_, err := NewApp(AppConfig{
+		InformerConfig: AppInformerConfig{
+			InformerSupplier: func(resource.Kind, resource.ClientGenerator, operator.InformerOptions) (operator.Informer, error) {
+				return informer, nil
+			},
+			OnInformerSelected: func(selection operator.InformerSelection) {
+				selections = append(selections, selection)
+			},
+		},
+		ManagedKinds: []AppManagedKind{{
+			Kind:             testKind(),
+			Reconciler:       &Reconciler{},
+			ReconcileOptions: BasicReconcileOptions{UsePlain: true},
+		}},
+	})
+	require.ErrorIs(t, err, registrationErr)
+	assert.Empty(t, selections)
 }
 
 func TestApp_WatchOptions(t *testing.T) {
@@ -722,10 +746,8 @@ func TestApp_WatchOptions(t *testing.T) {
 		}
 		_, err := NewApp(AppConfig{
 			InformerConfig: AppInformerConfig{
-				InformerOptions: operator.InformerOptions{
-					OnInformerSelected: func(selection operator.InformerSelection) {
-						selections = append(selections, selection)
-					},
+				OnInformerSelected: func(selection operator.InformerSelection) {
+					selections = append(selections, selection)
 				},
 				InformerSupplier: operator.NewSelectingInformerSupplier(DefaultInformerSupplier,
 					operator.NewInformerMechanism(sharded, shardedBus),

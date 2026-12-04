@@ -246,6 +246,8 @@ type AppInformerConfig struct {
 	// InformerSelector supplies the fallback flag along with the informer. When set, it takes precedence over
 	// InformerSupplier. Use operator.NewInformerSelector to include fallback status in selection reports.
 	InformerSelector operator.InformerSelector
+	// OnInformerSelected reports the selected informer after the app registers it.
+	OnInformerSelected func(operator.InformerSelection)
 	// RetryProcessorConfig enables the concurrent retry processor when non-nil.
 	// When set, a RetryProcessor is created and its Prometheus metrics are included in PrometheusCollectors().
 	RetryProcessorConfig *operator.RetryProcessorConfig
@@ -669,13 +671,14 @@ func (a *App) addInformerFor(kind AppUnmanagedKind) error {
 		FieldSelectors: kind.ReconcileOptions.FieldSelectors,
 	}
 	return a.watches.register(kind.Kind.GroupVersionKind().String(), operator.InformerRequest{
-		Kind:            kind.Kind,
-		Clients:         a.clientGenerator,
-		Supplier:        supplier,
-		Selector:        a.cfg.InformerConfig.InformerSelector,
-		Options:         opts,
-		Opinionated:     kind.ReconcileOptions.UseOpinionated,
-		DiscardsResyncs: kind.ReconcileOptions.UseOpinionated && kind.Watcher != nil,
+		Kind:               kind.Kind,
+		Clients:            a.clientGenerator,
+		Supplier:           supplier,
+		Selector:           a.cfg.InformerConfig.InformerSelector,
+		OnInformerSelected: a.cfg.InformerConfig.OnInformerSelected,
+		Options:            opts,
+		Opinionated:        kind.ReconcileOptions.UseOpinionated,
+		DiscardsResyncs:    kind.ReconcileOptions.UseOpinionated && kind.Watcher != nil,
 	}, a.informerController.AddInformer)
 }
 

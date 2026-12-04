@@ -114,9 +114,6 @@ type InformerOptions struct {
 	//
 	// Experimental: this API may change in a minor release.
 	WatchNeeds WatchOptions
-	// OnInformerSelected reports a successful selection made through BuildInformer.
-	// simple.App calls it after registering the informer.
-	OnInformerSelected func(InformerSelection)
 }
 
 // ResyncOptions is the resync an informer built from these options should run, and the page size any listing it

@@ -45,7 +45,7 @@ func (s *sharedWatches) register(
 	if err := s.addInformer(key, entry, choice.Informer, add); err != nil {
 		return err
 	}
-	choice.ReportSelection(req.Kind, req.Options.OnInformerSelected)
+	choice.ReportSelection(req.Kind, req.OnInformerSelected)
 	return nil
 }
 

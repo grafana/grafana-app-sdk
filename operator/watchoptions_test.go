@@ -662,12 +662,10 @@ func TestBuildInformerRejectsInsufficientFallback(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			reported := false
 			built, err := BuildInformer(InformerRequest{
-				Kind:     untypedKind,
-				Supplier: tt.supplier,
-				Options: InformerOptions{
-					WatchNeeds:         needs,
-					OnInformerSelected: func(InformerSelection) { reported = true },
-				},
+				Kind:               untypedKind,
+				Supplier:           tt.supplier,
+				Options:            InformerOptions{WatchNeeds: needs},
+				OnInformerSelected: func(InformerSelection) { reported = true },
 			})
 			require.ErrorContains(t, err, `Live deliveries carrying less than "full-object"`)
 			assert.Nil(t, built)
@@ -694,12 +692,10 @@ func TestBuildInformerReportsOnlyTheOuterBuild(t *testing.T) {
 			}
 			var selections []InformerSelection
 			built, err := BuildInformer(InformerRequest{
-				Kind: untypedKind,
-				Options: InformerOptions{
-					WatchNeeds: WatchOptions{Live: &WatchLiveOptions{Detail: WatchDetailFullObject}},
-					OnInformerSelected: func(selection InformerSelection) {
-						selections = append(selections, selection)
-					},
+				Kind:    untypedKind,
+				Options: InformerOptions{WatchNeeds: WatchOptions{Live: &WatchLiveOptions{Detail: WatchDetailFullObject}}},
+				OnInformerSelected: func(selection InformerSelection) {
+					selections = append(selections, selection)
 				},
 				Selector: func(kind resource.Kind, clients resource.ClientGenerator, opts InformerOptions) (InformerChoice, error) {
 					opts.WatchNeeds = provides

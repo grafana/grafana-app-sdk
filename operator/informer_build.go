@@ -21,6 +21,8 @@ type InformerRequest struct {
 	// Options is the informer's configuration, with Options.WatchNeeds the kind's declaration as given. It is
 	// defaulted in a copy, so a declaration is never defaulted in place.
 	Options InformerOptions
+	// OnInformerSelected is called by BuildInformer after the chosen informer passes validation.
+	OnInformerSelected func(InformerSelection)
 	// Opinionated states that the kind's handler is wrapped in its Opinionated variant, which reads the deletion
 	// timestamp, the finalizer list and the generation off the object on the event.
 	Opinionated bool
@@ -39,7 +41,7 @@ func BuildInformer(req InformerRequest) (Informer, error) {
 	if err != nil {
 		return nil, err
 	}
-	choice.ReportSelection(req.Kind, req.Options.OnInformerSelected)
+	choice.ReportSelection(req.Kind, req.OnInformerSelected)
 	return choice.Informer, nil
 }
 
@@ -53,7 +55,6 @@ func BuildInformerWithSelection(req InformerRequest) (InformerChoice, error) {
 		return InformerChoice{}, err
 	}
 
-	req.Options.OnInformerSelected = nil
 	var choice InformerChoice
 	var err error
 	if req.Selector != nil {
