@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/grafana/authlib/types"
 	"github.com/grafana/grafana-plugin-sdk-go/backend/auth"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -124,7 +126,7 @@ func TestBuildKubeConfigWithOptions(t *testing.T) {
 		{
 			name:    "partial exchange credentials do not fall back to bearer",
 			env:     map[string]string{auth.EnvVarAPIAccessCAPToken: "test-cap", auth.EnvVarAPIAccessBearerToken: "test-token"},
-			wantErr: "TokenExchangeURL and Token are required when ExchangerFunc is not set",
+			wantErr: "token exchange: GF_API_ACCESS_CAP_TOKEN is set but GF_API_ACCESS_TOKEN_EXCHANGE_URL is not",
 		},
 		{
 			name: "legacy names are still read",
@@ -237,30 +239,84 @@ func TestBuildKubeConfigWithOptions_TokenExchange(t *testing.T) {
 	}
 }
 
+// kubeConfigCaller is a caller's AuthInfo, as the plugin SDK gives a handler.
+type kubeConfigCaller struct {
+	types.AuthInfo
+	accessToken, namespace string
+}
+
+func (c kubeConfigCaller) GetAccessToken() string { return c.accessToken }
+func (c kubeConfigCaller) GetIDToken() string     { return "" }
+func (c kubeConfigCaller) GetNamespace() string   { return c.namespace }
+
 func TestBuildKubeConfigWithOptions_ExchangesOnBehalfOfCaller(t *testing.T) {
+	scopedWildcard, err := auth.WithRequestNamespace(types.WithAuthInfo(context.Background(), kubeConfigCaller{accessToken: "caller-access-token", namespace: "*"}), "stacks-2")
+	require.NoError(t, err)
+	// What the plugin SDK makes of a plugin protocol v2 call that has no token.
+	unauthenticated, err := auth.NewRequestAuthenticator(auth.Settings{}).AuthenticateHeader(context.Background(), "stacks-1", "")
+	require.NoError(t, err)
+
 	tests := []struct {
 		name             string
-		idToken          string
+		ctx              context.Context
 		wantSubjectToken string
+		wantNamespace    string
+		wantErr          string
 	}{
-		{name: "with caller", idToken: "caller-id-token", wantSubjectToken: "caller-id-token"},
-		{name: "without caller"},
+		{
+			name:             "with caller",
+			ctx:              types.WithAuthInfo(context.Background(), kubeConfigCaller{accessToken: "caller-access-token", namespace: "stacks-1"}),
+			wantSubjectToken: "caller-access-token",
+			wantNamespace:    "stacks-1",
+		},
+		{
+			name:          "without caller, as the plugin's own work, acts as the plugin",
+			ctx:           context.Background(),
+			wantNamespace: "*",
+		},
+		{
+			name:          "a plugin request without caller acts as the plugin",
+			ctx:           unauthenticated,
+			wantNamespace: "stacks-1",
+		},
+		{
+			name:    "a legacy ID token is refused, not dropped",
+			ctx:     k8s.ContextWithIDToken(context.Background(), "caller-id-token"),
+			wantErr: errLegacyIDToken.Error(),
+		},
+		{
+			name:             "a scoped wildcard caller retains its identity",
+			ctx:              scopedWildcard,
+			wantSubjectToken: "caller-access-token",
+			wantNamespace:    "stacks-2",
+		},
+		{
+			// k8s.NewTokenExchangeRestConfig exchanges for "*" here.
+			name:    "a caller for every namespace needs a request namespace",
+			ctx:     types.WithAuthInfo(context.Background(), kubeConfigCaller{accessToken: "caller-access-token", namespace: "*"}),
+			wantErr: auth.ErrNamespace.Error(),
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			setKubeConfigEnv(t)
-			var gotSubjectToken string
+			var exchanges atomic.Int32
+			var gotSubjectToken, gotNamespace string
 			signer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				exchanges.Add(1)
 				var body struct {
 					SubjectToken string `json:"subjectToken"`
+					Namespace    string `json:"namespace"`
 				}
 				assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-				gotSubjectToken = body.SubjectToken
+				gotSubjectToken, gotNamespace = body.SubjectToken, body.Namespace
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = io.WriteString(w, `{"data":{"token":"test-access-token"}}`)
 			}))
 			defer signer.Close()
+			var resourceCalls atomic.Int32
 			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				resourceCalls.Add(1)
 				w.WriteHeader(http.StatusOK)
 			}))
 			defer backend.Close()
@@ -272,14 +328,21 @@ func TestBuildKubeConfigWithOptions_ExchangesOnBehalfOfCaller(t *testing.T) {
 			require.NoError(t, err)
 			client, err := rest.HTTPClientFor(cfg)
 			require.NoError(t, err)
-			ctx := k8s.ContextWithIDToken(t.Context(), tt.idToken)
-			request, err := http.NewRequestWithContext(ctx, http.MethodGet, backend.URL+"/apis/example.test/v1/examples", nil)
+			request, err := http.NewRequestWithContext(tt.ctx, http.MethodGet, backend.URL+"/apis/example.test/v1/examples", nil)
 			require.NoError(t, err)
 			response, err := client.Do(request)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				assert.Zero(t, exchanges.Load(), "no token is asked for")
+				assert.Zero(t, resourceCalls.Load(), "and nothing is sent")
+				return
+			}
 			require.NoError(t, err)
 			defer func() { _ = response.Body.Close() }()
 
 			assert.Equal(t, tt.wantSubjectToken, gotSubjectToken)
+			assert.Equal(t, tt.wantNamespace, gotNamespace)
+			assert.Equal(t, int32(1), resourceCalls.Load())
 		})
 	}
 }
