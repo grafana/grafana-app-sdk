@@ -22,7 +22,6 @@ import (
 const (
 	subscriptionFlushTimeout = 30 * time.Second
 	reconnectCheckInterval   = 100 * time.Millisecond
-	capacityErrorWait        = 100 * time.Millisecond
 )
 
 // SubscriberOption configures a NATS resource bus subscriber.
@@ -45,15 +44,13 @@ func WithSubscriptionErrorHandler(handler func(error)) SubscriberOption {
 // one member of that group. The adapter derives the queue name from the group
 // name, resource, and namespace. An empty group name selects broadcast delivery.
 // SubscribeConfig.OnOverflow, set with resourcebus.WithOnOverflow, runs when
-// the NATS client drops queued messages. OnReconnect reports a verified replay.
+// the NATS client drops queued messages. OnReconnect runs after NATS reconnects
+// and the adapter checks for subscription errors. Use it to catch up on
+// changes missed during the disconnect.
 //
 // The caller manages the connection, including authentication and shutdown.
-// The connection must enable nats.PermissionErrOnSubscribe(true). Configure any
-// connection error handler before constructing the adapter, which chains that
-// handler to observe broker capacity rejections. Keep connection callbacks
-// nonblocking so nats.go can dispatch rejections promptly.
-// Reserve subscription creation on this connection for this adapter so it can
-// attribute a connection-wide capacity error to a single startup attempt.
+// The connection must enable nats.PermissionErrOnSubscribe(true). Size broker
+// subscription limits for the subscriptions on this connection.
 func NewSubscriber(
 	conn *natsclient.Conn,
 	subjectFor func(schema.GroupVersionResource, string) string,
@@ -75,16 +72,14 @@ func NewSubscriber(
 			opt(s)
 		}
 	}
-	s.capacityErrors = trackCapacityErrors(conn)
 	return s, nil
 }
 
 type subscriber struct {
-	conn           *natsclient.Conn
-	subjectFor     func(schema.GroupVersionResource, string) string
-	decode         func(string, []byte) (resourcebus.Event, error)
-	onError        func(error)
-	capacityErrors *capacityErrors
+	conn       *natsclient.Conn
+	subjectFor func(schema.GroupVersionResource, string) string
+	decode     func(string, []byte) (resourcebus.Event, error)
+	onError    func(error)
 }
 
 var _ resourcebus.Subscriber = (*subscriber)(nil)
@@ -111,29 +106,13 @@ func (s *subscriber) Subscribe(
 	if !validSubject(subject) {
 		return nil, subscribeError(subject, natsclient.ErrBadSubject)
 	}
-	select {
-	case s.capacityErrors.setup <- struct{}{}:
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	handedOff := false
-	defer func() {
-		if !handedOff {
-			s.capacityErrors.finishSetup()
-		}
-	}()
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-
 	generation := s.conn.Stats().Reconnects
-	if err := s.beforeSubscribe(ctx, generation); err != nil {
-		return nil, startupError(s.conn, subject, err)
+	if s.conn.IsReconnecting() {
+		return nil, subscribeError(subject, natsclient.ErrConnectionReconnecting)
 	}
 	// Listen before sending SUB so a reconnect during setup is observed. Status
 	// listeners leave any reconnect callback owned by the caller in place.
 	changes := s.conn.StatusChanged(natsclient.CONNECTED, natsclient.CLOSED)
-	capacityRejected := s.capacityErrors.startSetup(generation)
 	beforeSubscribe := s.conn.LastError()
 	var raw *natsclient.Subscription
 	var err error
@@ -151,11 +130,9 @@ func (s *subscriber) Subscribe(
 	sub := &subscription{
 		conn: s.conn, raw: raw, ctx: subCtx, cancel: cancel, changes: changes,
 		ready: make(chan struct{}), beforeSubscribe: beforeSubscribe, openedOn: generation,
-		capacityErrors: s.capacityErrors, capacityRejected: capacityRejected,
 		onReconnect: cfg.OnReconnect, onOverflow: cfg.OnOverflow,
 		onTerminalError: cfg.OnTerminalError, onError: s.onError,
 	}
-	handedOff = true
 	go sub.deliver(func(msg *natsclient.Msg) {
 		if subCtx.Err() != nil {
 			return
@@ -172,60 +149,30 @@ func (s *subscriber) Subscribe(
 	return sub, nil
 }
 
-func (s *subscriber) beforeSubscribe(ctx context.Context, generation uint64) error {
-	if s.conn.IsClosed() {
-		return natsclient.ErrConnectionClosed
-	}
-	if s.conn.IsReconnecting() {
-		return natsclient.ErrConnectionReconnecting
-	}
-	if s.capacityErrors.replayChecked(generation) {
-		return nil
-	}
-	// Account for replay errors before sending a new SUB on this connection.
-	if err := flush(ctx, s.conn); err != nil {
-		return err
-	}
-	err := s.capacityErrors.checkReplay(ctx, generation, s.conn.LastError())
-	if s.conn.IsClosed() {
-		return natsclient.ErrConnectionClosed
-	}
-	if s.conn.IsReconnecting() || s.conn.Stats().Reconnects != generation {
-		return natsclient.ErrConnectionReconnecting
-	}
-	if errors.Is(err, natsclient.ErrMaxSubscriptionsExceeded) {
-		return nil // Existing replay checks handle this failure.
-	}
-	return err
-}
-
 type subscription struct {
-	conn             *natsclient.Conn
-	raw              *natsclient.Subscription
-	ctx              context.Context
-	cancel           context.CancelFunc
-	changes          chan natsclient.Status
-	ready            chan struct{}
-	readyErr         error
-	beforeSubscribe  error
-	openedOn         uint64
-	capacityErrors   *capacityErrors
-	capacityRejected <-chan struct{}
-	onReconnect      func()
-	onOverflow       func()
-	onTerminalError  func(error)
-	onError          func(error)
-	closeOnce        sync.Once
-	closeErr         error
+	conn            *natsclient.Conn
+	raw             *natsclient.Subscription
+	ctx             context.Context
+	cancel          context.CancelFunc
+	changes         chan natsclient.Status
+	ready           chan struct{}
+	readyErr        error
+	beforeSubscribe error
+	openedOn        uint64
+	onReconnect     func()
+	onOverflow      func()
+	onTerminalError func(error)
+	onError         func(error)
+	closeOnce       sync.Once
+	closeErr        error
 }
 
 var _ resourcebus.Subscription = (*subscription)(nil)
 
-// WaitReady waits for the broker to process the SUB and checks for rejection.
+// WaitReady waits for the broker to process the SUB and checks for subscription errors.
 // PermissionErrOnSubscribe exposes per-subscription denials on the sync read.
-// Capacity rejections arrive on the connection. When LastError already reports
-// a capacity rejection, readiness waits briefly for a fresh error callback.
-// Delivery of that callback is asynchronous and can lag behind the PONG.
+// The broker reports capacity rejections through the connection error handler.
+// WaitReady may succeed for a subscription rejected at capacity.
 func (s *subscription) WaitReady(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -251,8 +198,9 @@ func (s *subscription) Close() error {
 		s.conn.RemoveStatusListener(s.changes)
 		err := s.raw.Unsubscribe()
 		if errors.Is(err, natsclient.ErrConnectionDraining) {
-			// In nats.go, zero sends an immediate UNSUB and removes the
-			// local subscription, including its queue, during a drain.
+			// Unsubscribe refuses during a drain. Close stops the only
+			// queue reader, so remove the subscription and its pending
+			// messages immediately to let the connection finish draining.
 			err = s.raw.AutoUnsubscribe(0)
 		}
 		if !errors.Is(err, natsclient.ErrConnectionClosed) && !errors.Is(err, natsclient.ErrBadSubscription) {
@@ -271,10 +219,7 @@ func (s *subscription) deliver(handler func(*natsclient.Msg)) {
 	first, err := s.firstMessage()
 	if err != nil {
 		s.readyErr = startupError(s.conn, s.raw.Subject, err)
-		// Send UNSUB before the next startup can send SUB.
-		_ = s.Close()
 	}
-	s.capacityErrors.finishSetup()
 	close(s.ready)
 	if err != nil {
 		return
@@ -285,7 +230,7 @@ func (s *subscription) deliver(handler func(*natsclient.Msg)) {
 		handler(first)
 	}
 
-	var verifiedReconnect uint64
+	var handledReconnect uint64
 	for s.ctx.Err() == nil {
 		var msg *natsclient.Msg
 		var reconnected bool
@@ -296,7 +241,7 @@ func (s *subscription) deliver(handler func(*natsclient.Msg)) {
 				s.reportFailure(natsclient.ErrConnectionClosed)
 				return
 			}
-			msg, reconnected, err = s.verifyReconnect(&verifiedReconnect, s.flush)
+			msg, reconnected, err = s.verifyReconnect(&handledReconnect, s.flush)
 		default:
 			// Bound the wait so idle subscriptions can check reconnects.
 			msg, err = s.nextMessage(reconnectCheckInterval)
@@ -322,7 +267,7 @@ func (s *subscription) firstMessage() (*natsclient.Msg, error) {
 	if s.conn.IsReconnecting() || s.conn.Stats().Reconnects != s.openedOn {
 		return nil, natsclient.ErrConnectionReconnecting
 	}
-	rejection := s.startupRejection()
+	rejection := s.tokenLimitRejection(s.conn.LastError(), s.beforeSubscribe)
 	// After PONG, this read surfaces any permission error for the SUB.
 	msg, err := s.nextMessage(0)
 	if s.conn.IsClosed() {
@@ -340,45 +285,12 @@ func (s *subscription) firstMessage() (*natsclient.Msg, error) {
 	return msg, nil
 }
 
-func (s *subscription) startupRejection() error {
-	lastErr := s.conn.LastError()
-	if err := s.tokenLimitRejection(lastErr, s.beforeSubscribe); err != nil {
-		return err
-	}
-	var rejection error
-	if errors.Is(lastErr, natsclient.ErrMaxSubscriptionsExceeded) && !errors.Is(s.beforeSubscribe, natsclient.ErrMaxSubscriptionsExceeded) {
-		rejection = lastErr
-	}
-	select {
-	case <-s.capacityRejected:
-		return natsclient.ErrMaxSubscriptionsExceeded
-	default:
-	}
-	if rejection == nil && !errors.Is(s.beforeSubscribe, natsclient.ErrMaxSubscriptionsExceeded) {
-		return nil
-	}
-
-	// The error callback runs on a separate dispatcher from PONG. Give it
-	// time to report a new rejection when LastError alone is ambiguous.
-	timer := time.NewTimer(capacityErrorWait)
-	defer timer.Stop()
-	select {
-	case <-s.capacityRejected:
-		return natsclient.ErrMaxSubscriptionsExceeded
-	case <-s.ctx.Done():
-		return s.ctx.Err()
-	case <-timer.C:
-		return rejection
-	}
-}
-
-func (s *subscription) verifyReconnect(verified *uint64, flush func() error) (*natsclient.Msg, bool, error) {
+func (s *subscription) verifyReconnect(handled *uint64, flush func() error) (*natsclient.Msg, bool, error) {
 	reconnect := s.conn.Stats().Reconnects
-	if reconnect == *verified || !s.conn.IsConnected() {
+	if reconnect == *handled {
 		return nil, false, nil
 	}
-	backoff := reconnectCheckInterval
-	for {
+	for backoff := reconnectCheckInterval; s.connectedOn(reconnect); backoff = min(backoff*2, 5*time.Second) {
 		err := flush()
 		if err == nil {
 			break
@@ -388,7 +300,7 @@ func (s *subscription) verifyReconnect(verified *uint64, flush func() error) (*n
 		}
 		// A disconnect clears pending PONG waits. A newer connection will
 		// trigger its own check through the next CONNECTED event.
-		if !s.conn.IsConnected() || s.conn.Stats().Reconnects != reconnect {
+		if !s.connectedOn(reconnect) {
 			return nil, false, nil
 		}
 		if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, natsclient.ErrConnectionClosed) {
@@ -401,24 +313,16 @@ func (s *subscription) verifyReconnect(verified *uint64, flush func() error) (*n
 			return nil, false, s.ctx.Err()
 		case <-timer.C:
 		}
-		if !s.conn.IsConnected() || s.conn.Stats().Reconnects != reconnect {
-			return nil, false, nil
-		}
-		backoff = min(backoff*2, 5*time.Second)
 	}
-	if !s.conn.IsConnected() || s.conn.Stats().Reconnects != reconnect {
+	if !s.connectedOn(reconnect) {
 		return nil, false, nil
 	}
-	lastErr := s.conn.LastError()
-	rejection := s.capacityErrors.checkReplay(s.ctx, reconnect, lastErr)
-	if rejection == nil {
-		rejection = s.tokenLimitRejection(lastErr, nil)
-	}
+	rejection := s.tokenLimitRejection(s.conn.LastError(), nil)
 	// PONG orders the permission result before this read. Only the delivery
 	// goroutine reads the subscription, so a queued message stays in order.
 	msg, err := s.nextMessage(0)
 	// A newer reconnect can clear the permission result from this PONG.
-	if !s.conn.IsConnected() || s.conn.Stats().Reconnects != reconnect {
+	if !s.connectedOn(reconnect) {
 		return msg, false, nil
 	}
 	if err != nil && !retryableRead(err) {
@@ -427,8 +331,12 @@ func (s *subscription) verifyReconnect(verified *uint64, flush func() error) (*n
 	if rejection != nil {
 		return nil, false, rejection
 	}
-	*verified = reconnect
+	*handled = reconnect
 	return msg, true, nil
+}
+
+func (s *subscription) connectedOn(reconnect uint64) bool {
+	return s.conn.IsConnected() && s.conn.Stats().Reconnects == reconnect
 }
 
 func (s *subscription) tokenLimitRejection(err, before error) error {
@@ -479,96 +387,6 @@ func (s *subscription) notifyDrops(seen *int) {
 	s.onOverflow()
 }
 
-type capacityErrors struct {
-	setup chan struct{}
-
-	mu             sync.Mutex
-	rejected       chan struct{}
-	opening        bool
-	openingOn      uint64
-	checkedReplay  uint64
-	rejectedReplay uint64
-}
-
-func trackCapacityErrors(conn *natsclient.Conn) *capacityErrors {
-	tracker := &capacityErrors{setup: make(chan struct{}, 1), rejected: make(chan struct{})}
-	handler := conn.ErrorHandler()
-	conn.SetErrorHandler(func(conn *natsclient.Conn, sub *natsclient.Subscription, err error) {
-		if errors.Is(err, natsclient.ErrMaxSubscriptionsExceeded) {
-			generation := conn.Stats().Reconnects
-			tracker.mu.Lock()
-			if !tracker.opening || tracker.openingOn != generation {
-				tracker.rejectedReplay = max(tracker.rejectedReplay, generation)
-			}
-			close(tracker.rejected)
-			tracker.rejected = make(chan struct{})
-			tracker.mu.Unlock()
-		}
-		if handler != nil {
-			handler(conn, sub, err)
-		}
-	})
-	return tracker
-}
-
-func (e *capacityErrors) startSetup(generation uint64) <-chan struct{} {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.opening, e.openingOn = true, generation
-	return e.rejected
-}
-
-func (e *capacityErrors) finishSetup() {
-	e.mu.Lock()
-	e.opening = false
-	e.mu.Unlock()
-	<-e.setup
-}
-
-func (e *capacityErrors) replayChecked(generation uint64) bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return generation <= e.checkedReplay
-}
-
-func (e *capacityErrors) checkReplay(ctx context.Context, generation uint64, lastErr error) error {
-	e.mu.Lock()
-	// Snapshot a visible replay error before another connection error can
-	// overwrite it. Once checked, new setup errors belong to new SUBs.
-	if generation > e.checkedReplay && errors.Is(lastErr, natsclient.ErrMaxSubscriptionsExceeded) {
-		e.rejectedReplay = max(e.rejectedReplay, generation)
-	}
-	if e.rejectedReplay == generation {
-		e.checkedReplay = max(e.checkedReplay, generation)
-		e.mu.Unlock()
-		return natsclient.ErrMaxSubscriptionsExceeded
-	}
-	if generation <= e.checkedReplay {
-		e.mu.Unlock()
-		return nil
-	}
-	rejected := e.rejected
-	e.mu.Unlock()
-
-	// A PONG can arrive before nats.go dispatches the broker error callback.
-	timer := time.NewTimer(capacityErrorWait)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-rejected:
-	case <-timer.C:
-	}
-
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.checkedReplay = max(e.checkedReplay, generation)
-	if e.rejectedReplay == generation {
-		return natsclient.ErrMaxSubscriptionsExceeded
-	}
-	return nil
-}
-
 func (s *subscription) reportFailure(err error) {
 	if s.ctx.Err() != nil {
 		return
@@ -585,16 +403,12 @@ func (s *subscription) reportFailure(err error) {
 }
 
 func (s *subscription) flush() error {
-	return flush(s.ctx, s.conn)
-}
-
-func flush(ctx context.Context, conn *natsclient.Conn) error {
-	if err := ctx.Err(); err != nil {
+	if err := s.ctx.Err(); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, subscriptionFlushTimeout)
+	ctx, cancel := context.WithTimeout(s.ctx, subscriptionFlushTimeout)
 	defer cancel()
-	return conn.FlushWithContext(ctx)
+	return s.conn.FlushWithContext(ctx)
 }
 
 func validSubject(subject string) bool {

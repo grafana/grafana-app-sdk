@@ -68,7 +68,6 @@ func TestLiveDropSignalsRecoveryAfterNATSClearsSlowConsumer(t *testing.T) {
 
 func TestReplayVerificationRetriesFlushDeadline(t *testing.T) {
 	conn := connectInProcess(t)
-	capacity := trackCapacityErrors(conn)
 	raw, err := conn.SubscribeSync("changes.widgets")
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -79,7 +78,7 @@ func TestReplayVerificationRetriesFlushDeadline(t *testing.T) {
 		return conn.IsConnected() && conn.Stats().Reconnects > 0
 	}, time.Second, time.Millisecond)
 
-	sub := subscription{conn: conn, raw: raw, ctx: ctx, capacityErrors: capacity}
+	sub := subscription{conn: conn, raw: raw, ctx: ctx}
 	var verified uint64
 	calls := 0
 	_, recovered, err := sub.verifyReconnect(&verified, func() error {
