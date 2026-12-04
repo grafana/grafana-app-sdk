@@ -34,6 +34,18 @@ func WithSubscriptionErrorHandler(handler func(error)) SubscriberOption {
 	return func(s *subscriber) { s.onError = handler }
 }
 
+// WithQueueGroupName selects the broker queue name for a named group. Use it
+// to share work with existing subscribers during a migration. The function
+// must return a non-empty name and must distinguish overlapping scopes if
+// those scopes should each receive a copy.
+func WithQueueGroupName(name func(group string, gvr schema.GroupVersionResource, namespace string) string) SubscriberOption {
+	return func(s *subscriber) {
+		if name != nil {
+			s.queueGroupName = name
+		}
+	}
+}
+
 // NewSubscriber adapts a caller-owned connection to the resource bus. A nil
 // connection returns a nil subscriber so informers can fall back to API watches.
 // The caller supplies the subject for each resource and namespace (an empty
@@ -41,8 +53,9 @@ func WithSubscriptionErrorHandler(handler func(error)) SubscriberOption {
 // Decode runs on the delivery path. A decode error drops that message.
 // With a nonempty resourcebus.Group.Name, both default and round-robin delivery
 // join a Core NATS queue group. NATS delivers each matching notification to
-// one member of that group. The adapter derives the queue name from the group
-// name, resource, and namespace. An empty group name selects broadcast delivery.
+// one member of that group. By default the adapter derives the queue name
+// from the group name, resource, and namespace. An empty group name selects
+// broadcast delivery.
 // SubscribeConfig.OnOverflow, set with resourcebus.WithOnOverflow, runs when
 // the NATS client drops queued messages. OnReconnect runs after NATS reconnects
 // and the adapter checks for subscription errors. Use it to catch up on
@@ -70,7 +83,7 @@ func NewSubscriber(
 	if !conn.Opts.PermissionErrOnSubscribe {
 		return nil, errors.New("NATS resource bus requires nats.PermissionErrOnSubscribe(true)")
 	}
-	s := &subscriber{conn: conn, subjectFor: subjectFor, decode: decode}
+	s := &subscriber{conn: conn, subjectFor: subjectFor, decode: decode, queueGroupName: queueName}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(s)
@@ -80,10 +93,11 @@ func NewSubscriber(
 }
 
 type subscriber struct {
-	conn       *natsclient.Conn
-	subjectFor func(schema.GroupVersionResource, string) string
-	decode     func(string, []byte) (resourcebus.Event, error)
-	onError    func(error)
+	queueGroupName func(string, schema.GroupVersionResource, string) string
+	conn           *natsclient.Conn
+	subjectFor     func(schema.GroupVersionResource, string) string
+	decode         func(string, []byte) (resourcebus.Event, error)
+	onError        func(error)
 }
 
 var _ resourcebus.Subscriber = (*subscriber)(nil)
@@ -106,6 +120,13 @@ func (s *subscriber) Subscribe(
 		return nil, err
 	}
 
+	var queue string
+	if cfg.Group.Name != "" {
+		queue = s.queueGroupName(cfg.Group.Name, gvr, namespace)
+		if queue == "" {
+			return nil, fmt.Errorf("%w: NATS queue group name is empty", resourcebus.ErrSubscriptionRejected)
+		}
+	}
 	subject := s.subjectFor(gvr, namespace)
 	if !validSubject(subject) {
 		return nil, subscribeError(subject, natsclient.ErrBadSubject)
@@ -119,10 +140,10 @@ func (s *subscriber) Subscribe(
 	changes := s.conn.StatusChanged(natsclient.CONNECTED, natsclient.CLOSED)
 	var raw *natsclient.Subscription
 	var err error
-	if cfg.Group.Name == "" {
+	if queue == "" {
 		raw, err = s.conn.SubscribeSync(subject)
 	} else {
-		raw, err = s.conn.QueueSubscribeSync(subject, queueName(cfg.Group.Name, gvr, namespace))
+		raw, err = s.conn.QueueSubscribeSync(subject, queue)
 	}
 	if err != nil {
 		s.conn.RemoveStatusListener(changes)

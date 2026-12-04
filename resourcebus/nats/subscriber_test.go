@@ -79,6 +79,34 @@ func TestQueueGroupsAreScopedToTheNamespace(t *testing.T) {
 	})
 }
 
+func TestSubscriberJoinsExistingQueueGroup(t *testing.T) {
+	url := startServer(t)
+	legacy, sdk := connect(t, url), connect(t, url)
+	const group = "existing-workers"
+	delivered := make(chan string, 2)
+	_, err := legacy.QueueSubscribe(testSubject, group, func(msg *natsclient.Msg) {
+		delivered <- string(msg.Data)
+	})
+	require.NoError(t, err)
+	require.NoError(t, legacy.FlushTimeout(time.Second))
+	bus, err := natsbus.NewSubscriber(sdk, subjectFor, decode, natsbus.WithQueueGroupName(
+		func(group string, _ schema.GroupVersionResource, _ string) string { return group },
+	))
+	require.NoError(t, err)
+	sub := openSubscription(t, t.Context(), bus, "default", func(_ context.Context, event resourcebus.Event) {
+		delivered <- event.Name
+	}, resourcebus.WithGroup(resourcebus.Group{Name: group}))
+	require.NoError(t, waitReady(t.Context(), sub))
+
+	require.NoError(t, legacy.Publish(testSubject, []byte("one")))
+	require.Equal(t, "one", receiveEvent(t, delivered))
+	select {
+	case extra := <-delivered:
+		t.Fatalf("message delivered to two queue groups: %s", extra)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
 func TestSubscriptionCleanup(t *testing.T) {
 	for _, byContext := range []bool{false, true} {
 		t.Run(fmt.Sprintf("by context %t", byContext), func(t *testing.T) {
