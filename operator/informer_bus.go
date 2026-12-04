@@ -10,6 +10,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/wait"
 
+	"github.com/grafana/grafana-app-sdk/internal/informermetrics"
 	"github.com/grafana/grafana-app-sdk/resource"
 	"github.com/grafana/grafana-app-sdk/resourcebus"
 )
@@ -76,6 +77,7 @@ func busOptionsFor(group resourcebus.Group, opts InformerOptions) BusInformerOpt
 }
 
 type busInformer struct {
+	record      informermetrics.Recorder
 	kind        resource.Kind
 	subscriber  resourcebus.Subscriber
 	group       resourcebus.Group
@@ -180,12 +182,14 @@ func (b *busInformer) runOnce(ctx context.Context, run func(context.Context) err
 	b.started = true
 	b.mu.Unlock()
 
+	b.record = informermetrics.NewBusRecorder(ctx, b.kind)
 	b.runErr = run(ctx)
 	close(b.stopped)
 	return b.runErr
 }
 
 func (b *busInformer) run(ctx context.Context) error {
+	b.record.InitializeDeliveries(string(DeliveryLive), "add", "delete")
 	sub, err := b.subscribe(ctx, busSubscriptionHooks{})
 	if err != nil {
 		if ctx.Err() != nil {
@@ -193,7 +197,7 @@ func (b *busInformer) run(ctx context.Context) error {
 		}
 		return err
 	}
-	defer b.closeSubscription(ctx, sub)
+	defer b.closeReadySubscription(ctx, sub)
 	close(b.synced)
 
 	for ctx.Err() == nil {
@@ -232,9 +236,13 @@ func (b *busInformer) subscribe(ctx context.Context, hooks busSubscriptionHooks)
 func (b *busInformer) openSubscription(ctx context.Context, hooks busSubscriptionHooks) (resourcebus.Subscription, error) {
 	attemptCtx, cancelAttempt := context.WithCancel(ctx)
 	opts := []resourcebus.SubscribeOption{resourcebus.WithGroup(b.group)}
-	if hooks.onReconnect != nil {
+	if hooks.onReconnect != nil || b.record.Enabled() {
 		opts = append(opts, resourcebus.WithOnReconnect(func() {
-			if attemptCtx.Err() == nil {
+			if attemptCtx.Err() != nil {
+				return
+			}
+			b.record.Reconnect()
+			if hooks.onReconnect != nil {
 				hooks.onReconnect()
 			}
 		}))
@@ -263,6 +271,7 @@ func (b *busInformer) openSubscription(ctx context.Context, hooks busSubscriptio
 		b.closeSubscription(ctx, active)
 		return nil, fmt.Errorf("wait for subscription readiness: %w", err)
 	}
+	b.record.Ready(1)
 	return active, nil
 }
 
@@ -274,6 +283,11 @@ type busSubscription struct {
 func (s busSubscription) Close() error {
 	s.cancel()
 	return s.Subscription.Close()
+}
+
+func (b *busInformer) closeReadySubscription(ctx context.Context, sub resourcebus.Subscription) {
+	defer b.record.Ready(-1)
+	b.closeSubscription(ctx, sub)
 }
 
 func (b *busInformer) closeSubscription(ctx context.Context, sub resourcebus.Subscription) {
@@ -294,6 +308,7 @@ func (b *busInformer) enqueue(ctx context.Context, event resourcebus.Event, onOv
 	select {
 	case b.events <- event:
 	default:
+		b.record.QueueFull()
 		if onOverflow != nil {
 			onOverflow()
 		}
@@ -301,7 +316,7 @@ func (b *busInformer) enqueue(ctx context.Context, event resourcebus.Event, onOv
 }
 
 func (b *busInformer) handleNotification(ctx context.Context, event resourcebus.Event) {
-	if !b.acceptEvent(event) {
+	if ctx.Err() != nil || !b.acceptEvent(event) {
 		return
 	}
 	ctx = ContextWithAnnouncedVersion(ContextWithDelivery(ctx, DeliveryLive), event.ResourceVersion)
@@ -309,30 +324,41 @@ func (b *busInformer) handleNotification(ctx context.Context, event resourcebus.
 	obj := b.kind.NewIdentityObject(id, event.ResourceVersion)
 	switch event.Verb {
 	case resourcebus.VerbAdded, resourcebus.VerbModified:
-		b.dispatch(ctx, obj, func(ctx context.Context, w ResourceWatcher, target resource.Object) error {
+		b.dispatch(ctx, obj, "add", func(ctx context.Context, w ResourceWatcher, target resource.Object) error {
 			return w.Add(ctx, target)
 		})
 	case resourcebus.VerbDeleted:
-		b.dispatch(ctx, obj, func(ctx context.Context, w ResourceWatcher, target resource.Object) error {
+		b.dispatch(ctx, obj, "delete", func(ctx context.Context, w ResourceWatcher, target resource.Object) error {
 			return w.Delete(ctx, target)
 		})
 	default:
+		b.record.Drop(informermetrics.DropUnsupportedVerb)
 		b.reportError(ctx, fmt.Errorf("unknown bus verb %q", event.Verb))
 	}
 }
 
 func (b *busInformer) acceptEvent(event resourcebus.Event) bool {
-	return event.Name != "" && (b.namespace == "" || b.namespace == event.Namespace)
+	if b.namespace != "" && b.namespace != event.Namespace {
+		return false
+	}
+	if event.Name == "" {
+		b.record.Drop(informermetrics.DropMissingName)
+		return false
+	}
+	return true
 }
 
-func (b *busInformer) dispatch(ctx context.Context, obj resource.Object, fn func(context.Context, ResourceWatcher, resource.Object) error) {
-	for _, handler := range b.handlers {
+func (b *busInformer) dispatch(ctx context.Context, obj resource.Object, action string, fn func(context.Context, ResourceWatcher, resource.Object) error) {
+	for i, handler := range b.handlers {
 		if ctx.Err() != nil {
 			return
 		}
 		target := obj
 		if len(b.handlers) > 1 {
 			target = obj.Copy()
+		}
+		if i == 0 {
+			b.record.Delivery(string(DeliveryLive), action, AnnouncedVersionFromContext(ctx))
 		}
 		err := withInformerEventTimeout(ctx, b.timeout, handler, func(eventCtx context.Context) error {
 			return fn(eventCtx, handler, target)

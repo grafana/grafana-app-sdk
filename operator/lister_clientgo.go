@@ -8,6 +8,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
+	"github.com/grafana/grafana-app-sdk/internal/informermetrics"
 	"github.com/grafana/grafana-app-sdk/resource"
 )
 
@@ -35,10 +36,16 @@ type pagedIdentityLister struct {
 }
 
 func (l pagedIdentityLister) List(ctx context.Context) ([]resource.Object, string, error) {
-	return collectListPages(ctx, func(ctx context.Context, token string) (listPage, error) {
+	projection := informermetrics.ProjectionMetadata
+	objects, version, err := collectListPages(ctx, func(ctx context.Context, token string) (listPage, error) {
 		page, err := l.read(ctx, metav1.ListOptions{Limit: l.pageSize, Continue: token})
 		if err != nil {
 			return listPage{}, err
+		}
+		// Metadata lists have a dedicated type. Other PageFuncs may return
+		// custom projections that cannot be inferred from their list type.
+		if _, metadata := page.(*metav1.PartialObjectMetadataList); !metadata {
+			projection = informermetrics.ProjectionUnknown
 		}
 		accessor, err := meta.ListAccessor(page)
 		if err != nil {
@@ -61,4 +68,8 @@ func (l pagedIdentityLister) List(ctx context.Context) ([]resource.Object, strin
 		}
 		return listPage{objects: objects, version: accessor.GetResourceVersion(), next: accessor.GetContinue()}, nil
 	})
+	if err == nil {
+		informermetrics.SelectIdentityListProjection(ctx, projection)
+	}
+	return objects, version, err
 }

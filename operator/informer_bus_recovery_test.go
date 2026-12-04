@@ -10,10 +10,12 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"github.com/grafana/grafana-app-sdk/metrics"
 	"github.com/grafana/grafana-app-sdk/resource"
 	"github.com/grafana/grafana-app-sdk/resourcebus"
 )
@@ -136,7 +138,8 @@ func TestBusRecoverySchedulesRelistOnOverflow(t *testing.T) {
 
 func TestBusRecoveryDegradedStartAndReconnect(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
+		eventMetrics := metrics.NewInformerEventMetrics(metrics.InformerEventMetricsConfig{})
+		ctx, cancel := context.WithCancel(metrics.WithInformerEventMetrics(t.Context(), eventMetrics))
 		defer cancel()
 		var attempts atomic.Int64
 		recovered := &testBusSubscription{}
@@ -155,18 +158,24 @@ func TestBusRecoveryDegradedStartAndReconnect(t *testing.T) {
 			ResyncInterval:     time.Hour,
 		})
 		require.NoError(t, err)
+		registry := prometheus.NewRegistry()
+		registry.MustRegister(eventMetrics.PrometheusCollectors()...)
 		done := make(chan error, 1)
 		go func() { done <- informer.Run(ctx) }()
 		require.NoError(t, informer.WaitForSync(ctx))
 		synctest.Wait()
 		require.Equal(t, int64(1), lists.Load())
+		const ready = "informer_bus_ready_subscriptions"
+		require.Zero(t, gatheredMetric(t, registry, ready).GetGauge().GetValue())
 		time.Sleep(busRetryInterval * 2)
 		synctest.Wait()
 		require.Equal(t, int64(2), attempts.Load())
 		require.Equal(t, int64(2), lists.Load())
+		require.EqualValues(t, 1, gatheredMetric(t, registry, ready).GetGauge().GetValue())
 		cancel()
 		require.NoError(t, <-done)
 		require.True(t, recovered.closed)
+		require.Zero(t, gatheredMetric(t, registry, ready).GetGauge().GetValue())
 	})
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"iter"
 
+	"github.com/grafana/grafana-app-sdk/internal/informermetrics"
 	"github.com/grafana/grafana-app-sdk/resource"
 )
 
@@ -89,12 +90,16 @@ type identityLister struct {
 func (l identityLister) List(ctx context.Context) ([]resource.Object, string, error) {
 	if l.keys != nil {
 		items, rv, err := l.listKeys(ctx)
+		if err == nil {
+			informermetrics.SelectIdentityListProjection(ctx, informermetrics.ProjectionKeys)
+			return items, rv, nil
+		}
 		if !errors.Is(err, ErrProjectionUnsupported) {
 			return items, rv, err
 		}
 	}
 
-	items, rv, err := l.fallback.List(ctx)
+	items, rv, err := listWithProjectionMetrics(ctx, l.fallback, WatchDetailIdentity)
 	if err != nil {
 		return nil, "", err
 	}

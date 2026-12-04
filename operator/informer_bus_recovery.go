@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/wait"
 
+	"github.com/grafana/grafana-app-sdk/internal/informermetrics"
 	"github.com/grafana/grafana-app-sdk/resource"
 	"github.com/grafana/grafana-app-sdk/resourcebus"
 )
@@ -145,11 +146,14 @@ type BusInformerWithRecovery struct {
 
 // WatchOptions describes the live and scheduled deliveries provided by the informer.
 func (b *BusInformerWithRecovery) WatchOptions() WatchOptions {
-	detail := WatchDetailIdentity
+	return recoveryWatchOptions(b.group, b.watchDetail())
+}
+
+func (b *BusInformerWithRecovery) watchDetail() WatchDetail {
 	if b.getObject != nil {
-		detail = WatchDetailFullObject
+		return WatchDetailFullObject
 	}
-	return recoveryWatchOptions(b.group, detail)
+	return WatchDetailIdentity
 }
 
 // Schema returns the kind served by the informer.
@@ -178,7 +182,20 @@ func (b *BusInformerWithRecovery) Run(ctx context.Context) error {
 	return b.runOnce(ctx, b.run)
 }
 
+func (b *BusInformerWithRecovery) initializeMetrics() {
+	b.record.InitializeList()
+	b.record.InitializeDeliveries(string(DeliveryLive), "add", "update", "delete")
+	b.record.InitializeDeliveries(string(DeliveryRelist), "add", "update", "delete")
+	b.record.InitializeDrops(informermetrics.DropInvalidVersion, informermetrics.DropSuperseded)
+	if b.getObject == nil {
+		b.record.InitializeIdentityProjections()
+	} else {
+		b.record.InitializeDrops(informermetrics.DropUnreadable, informermetrics.DropUnavailableDeletePayload)
+	}
+}
+
 func (b *BusInformerWithRecovery) run(parent context.Context) error {
+	b.initializeMetrics()
 	ctx, cancel := context.WithCancelCause(parent)
 	var workers sync.WaitGroup
 	b.startDeliveryWorkers(ctx, &workers)
@@ -186,7 +203,7 @@ func (b *BusInformerWithRecovery) run(parent context.Context) error {
 	defer func() {
 		cancel(nil)
 		if sub != nil {
-			b.closeSubscription(ctx, sub)
+			b.closeReadySubscription(ctx, sub)
 		}
 		workers.Wait()
 	}()
@@ -233,7 +250,7 @@ func (b *BusInformerWithRecovery) retrySubscription(ctx context.Context, cancel 
 	}
 	b.requestRelist()
 	<-ctx.Done()
-	b.closeSubscription(ctx, sub)
+	b.closeReadySubscription(ctx, sub)
 }
 
 func (b *BusInformerWithRecovery) initialList(ctx context.Context) error {
@@ -432,6 +449,10 @@ type busDelivery struct {
 	old     resource.Object
 	current resource.Object
 	flushed chan struct{}
+
+	// replacementDelete marks the synthetic delete for the old UID when a new
+	// object takes its name. The announced version dates the new object.
+	replacementDelete bool
 }
 
 func (b *BusInformerWithRecovery) startDeliveryWorkers(ctx context.Context, workers *sync.WaitGroup) {
@@ -480,7 +501,7 @@ func (b *BusInformerWithRecovery) waitForInitialDeliveries(ctx context.Context) 
 
 func (b *BusInformerWithRecovery) deliverChange(ctx context.Context, old, current resource.Object) {
 	if busObjectReplaced(old, current) {
-		b.queueDelivery(busDelivery{ctx: ctx, old: old})
+		b.queueDelivery(busDelivery{ctx: ctx, old: old, replacementDelete: true})
 		old = nil
 	}
 	b.queueDelivery(busDelivery{ctx: ctx, old: old, current: current})
@@ -508,10 +529,32 @@ func (b *BusInformerWithRecovery) queueDelivery(d busDelivery) {
 	}
 }
 
+func (d busDelivery) observation() (action, version string) {
+	version = AnnouncedVersionFromContext(d.ctx)
+	switch {
+	case d.current == nil:
+		if d.replacementDelete {
+			version = ""
+		}
+		return "delete", version
+	case d.old == nil:
+		if DeliveryFromContext(d.ctx) == DeliveryRelist && !isInitialList(d.ctx) {
+			version = d.current.GetResourceVersion()
+		}
+		return "add", version
+	default:
+		return "update", version
+	}
+}
+
 func (b *BusInformerWithRecovery) dispatchChange(d busDelivery) {
-	for _, handler := range b.handlers {
+	for i, handler := range b.handlers {
 		if d.ctx.Err() != nil {
 			return
+		}
+		if i == 0 {
+			action, version := d.observation()
+			b.record.Delivery(string(DeliveryFromContext(d.ctx)), action, version)
 		}
 		err := withInformerEventTimeout(d.ctx, b.timeout, handler, func(ctx context.Context) error {
 			// The snapshot and queued deliveries own their objects. A watcher may

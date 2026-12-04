@@ -9,6 +9,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/util/wait"
 
+	"github.com/grafana/grafana-app-sdk/internal/informermetrics"
 	"github.com/grafana/grafana-app-sdk/resource"
 )
 
@@ -67,6 +68,7 @@ type PeriodicInformerOptions struct {
 // PeriodicInformer performs one complete LIST at a time and dispatches every
 // object through Add. Objects removed between sweeps generate no delete event.
 type PeriodicInformer struct {
+	record informermetrics.Recorder
 	kind   resource.Kind
 	lister ResourceLister
 	opts   PeriodicInformerOptions
@@ -167,6 +169,12 @@ func (p *PeriodicInformer) Run(ctx context.Context) error {
 	p.started = true
 	p.mu.Unlock()
 	defer close(p.stopped)
+	p.record = informermetrics.NewRecorder(ctx, p.kind)
+	p.record.InitializeList()
+	if p.detail == WatchDetailIdentity {
+		p.record.InitializeIdentityProjections()
+	}
+	p.record.InitializeDeliveries("periodic", "add")
 
 	for ctx.Err() == nil {
 		delay := p.opts.ResyncInterval
@@ -187,7 +195,9 @@ func (p *PeriodicInformer) Run(ctx context.Context) error {
 }
 
 func (p *PeriodicInformer) sweep(ctx context.Context) error {
-	objects, _, err := p.lister.List(ctx)
+	listCtx := p.record.ListContext(ctx)
+	objects, _, err := listWithProjectionMetrics(listCtx, p.lister, p.detail)
+	informermetrics.RecordListResult(listCtx, err)
 	if err != nil {
 		return fmt.Errorf("periodic LIST: %w", err)
 	}
@@ -196,13 +206,19 @@ func (p *PeriodicInformer) sweep(ctx context.Context) error {
 		ctx = contextWithInitialList(ctx)
 	}
 	for _, obj := range objects {
-		for _, handler := range p.handlers {
+		if ctx.Err() != nil {
+			break
+		}
+		for i, handler := range p.handlers {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			delivered := obj
 			if len(p.handlers) > 1 {
 				delivered = obj.Copy()
+			}
+			if i == 0 {
+				p.record.Delivery("periodic", "add", "")
 			}
 			err := withInformerEventTimeout(ctx, p.opts.EventTimeout, handler, func(eventCtx context.Context) error {
 				return handler.Add(eventCtx, delivered)
