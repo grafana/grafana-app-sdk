@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -396,14 +394,6 @@ func WithInsecureSkipAuthentication() RunOption {
 	}
 }
 
-// WithPluginJSON sets the plugin.json the plugin's MetadataService returns. Without it, Run reads
-// plugin.json from the directory of the plugin's executable, as a plugin bundle has it, if it is there.
-func WithPluginJSON(pluginJSON []byte) RunOption {
-	return func(cfg *runConfig) {
-		cfg.pluginJSON = pluginJSON
-	}
-}
-
 type RunOption func(cfg *runConfig)
 
 type runConfig struct {
@@ -417,45 +407,6 @@ type runConfig struct {
 	// and the environment (see resolveAuthentication).
 	authentication auth.Settings
 	targets        []string
-	pluginJSON     []byte
-}
-
-// metadata describes the plugin for its MetadataService: its ID, the version it was built as,
-// its plugin.json, and its manifest.
-func (cfg *runConfig) metadata(manifestData *app.ManifestData) (appadapter.Metadata, error) {
-	manifest, err := appadapter.ManifestJSON(*manifestData)
-	if err != nil {
-		return appadapter.Metadata{}, err
-	}
-	m := appadapter.Metadata{
-		PluginID:   cfg.pluginID,
-		PluginJSON: cfg.pluginJSON,
-		Manifests:  [][]byte{manifest},
-	}
-	if info, err := buildinfo.GetBuildInfo(); err == nil {
-		m.Version = info.Version
-	}
-	if m.PluginJSON == nil {
-		m.PluginJSON = pluginJSONBesideExecutable()
-	}
-	return m, nil
-}
-
-// pluginJSONBesideExecutable returns the plugin.json in the directory of the running executable, or
-// nil if there is none.
-func pluginJSONBesideExecutable() []byte {
-	exe, err := os.Executable()
-	if err != nil {
-		return nil
-	}
-	b, err := os.ReadFile(filepath.Join(filepath.Dir(exe), "plugin.json"))
-	if err != nil {
-		if !errors.Is(err, fs.ErrNotExist) {
-			logging.DefaultLogger.Warn("could not read plugin.json", "error", err)
-		}
-		return nil
-	}
-	return b
 }
 
 type stubInstance struct{}
@@ -473,19 +424,20 @@ func newStubAppInstance(_ context.Context, _ backend.AppInstanceSettings) (insta
 }
 
 // serve sets the manage options that serve a: ExtraPlugins for the plugin v3
-// interfaces, including the MetadataService describing the plugin, the resolved authentication, with which the plugin SDK
-// authenticates plugin v2 and v3 requests alike, and a middleware that gives
-// resource handlers the app instance settings as RouteRequestInfo.
+// interfaces, including the DiscoveryService listing the app's manifest, the
+// resolved authentication, with which the plugin SDK authenticates plugin v2
+// and v3 requests alike, and a middleware that gives resource handlers the app
+// instance settings as RouteRequestInfo.
 func (cfg *runConfig) serve(a app.App, manifestData *app.ManifestData) error {
 	if len(cfg.manageOpts.ExtraPlugins) > 0 {
 		return errors.New("ExtraPlugins cannot be overridden")
 	}
-	metadata, err := cfg.metadata(manifestData)
+	discovery, err := appadapter.NewDiscoveryAdapter(*manifestData)
 	if err != nil {
 		return err
 	}
 	serveOpts := appadapter.ServeOpts(a)
-	serveOpts.MetadataServer = appadapter.NewMetadataAdapter(metadata)
+	serveOpts.DiscoveryServer = discovery
 	serveOpts.Authenticator = cfg.authentication.Authenticator
 	serveOpts.PluginID = cfg.pluginID
 	serveOpts.InsecureSkipAuthentication = cfg.authentication.InsecureSkipAuthentication

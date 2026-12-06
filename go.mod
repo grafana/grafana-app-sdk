@@ -24,7 +24,7 @@ require (
 	github.com/grafana/codejen v0.0.4
 	github.com/grafana/cog v0.2.4
 	github.com/grafana/grafana-app-sdk/logging v0.0.0 // placeholder: rewritten to the release version on the tagged commit by scripts/release.sh
-	github.com/grafana/grafana-plugin-sdk-go v0.303.2-0.20261206120758-505e6db24bc2
+	github.com/grafana/grafana-plugin-sdk-go v0.303.2-0.20261206123240-904842358758
 	github.com/hashicorp/go-multierror v1.1.1
 	github.com/hashicorp/go-plugin v1.8.0
 	github.com/nats-io/nats-server/v2 v2.14.6

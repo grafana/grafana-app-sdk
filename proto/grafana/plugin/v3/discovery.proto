@@ -1,0 +1,31 @@
+// EXPERIMENTAL: Plugin protocol v3 is a work in progress.
+// The APIs and wire format may change or be removed without notice.
+edition = "2024";
+
+package grafana.plugin.v3;
+
+// DiscoveryService describes the APIs a backend serves. A caller that dials
+// the backend directly, rather than starting it from a plugin bundle, learns
+// what it serves from the backend itself, on the connection it sends calls on.
+service DiscoveryService {
+  // ListManifests returns the app manifests of the API groups this backend
+  // serves, as Grafana's /apis/discovery/v1alpha2/manifests does for the
+  // groups it serves.
+  rpc ListManifests(ListManifestsRequest) returns (ListManifestsResponse);
+}
+
+// ListManifestsRequest selects the form of the manifests.
+message ListManifestsRequest {
+  // The version of the apps.grafana.app AppManifest kind to return them as.
+  // Empty means v1alpha2, the only version served.
+  string version = 1;
+}
+
+// ListManifestsResponse holds the manifests.
+message ListManifestsResponse {
+  // An apps.grafana.app AppManifestList in JSON, the document
+  // /apis/discovery/<version>/manifests serves: one AppManifest per API group,
+  // named by the group, without the operator and extraPermissions that
+  // describe how the backend itself is deployed and authorized.
+  bytes manifest_list = 1;
+}

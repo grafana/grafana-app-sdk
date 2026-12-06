@@ -22,12 +22,11 @@ type ServeOpts struct {
 	ConversionServer pluginv3.ConversionServiceServer
 	RouteServer      pluginv3.RouteServiceServer
 
-	// MetadataServer, if set, serves grafana.plugin.v3.MetadataService, which
-	// describes the plugin to callers that dial its backend directly. Each
-	// plugin it returns with no services gets the services registered on the
-	// gRPC server, and every plugin gets its hash (see MetadataHash). It is
-	// registered on its own, without the other v3 services.
-	MetadataServer pluginv3.MetadataServiceServer
+	// DiscoveryServer, if set, serves grafana.plugin.v3.DiscoveryService,
+	// which lists the app manifests of the API groups the plugin serves, for
+	// callers that dial its backend directly. It is registered on its own,
+	// without the other v3 services.
+	DiscoveryServer pluginv3.DiscoveryServiceServer
 
 	// Authenticator is the authenticator the plugin SDK verifies each request's
 	// access token with (backend.ServeOpts.Authentication, which plugin.Run
@@ -73,8 +72,8 @@ func (opts ServeOpts) PluginSet() plugin.PluginSet {
 		pluginID: opts.PluginID,
 		insecure: opts.Authenticator == nil && opts.InsecureSkipAuthentication,
 	}
-	if opts.MetadataServer != nil {
-		pSet[pluginKeyMetadata] = &metadataGRPCPlugin{server: &authenticatedMetadataServer{opts.MetadataServer, auth}}
+	if opts.DiscoveryServer != nil {
+		pSet[pluginKeyDiscovery] = &discoveryGRPCPlugin{server: &authenticatedDiscoveryServer{opts.DiscoveryServer, auth}}
 	}
 	if opts.AdmissionServer == nil && opts.ConversionServer == nil && opts.RouteServer == nil {
 		return pSet

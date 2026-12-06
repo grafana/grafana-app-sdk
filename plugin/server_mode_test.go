@@ -15,13 +15,14 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/grafana/grafana-app-sdk/health"
+	"github.com/grafana/grafana-app-sdk/plugin/appadapter"
 	pluginv3 "github.com/grafana/grafana-app-sdk/plugin/genproto/grafana/plugin/v3"
 )
 
-func TestRunServesMetadata(t *testing.T) {
+func TestRunServesDiscovery(t *testing.T) {
 	call := stubManage(t, nil)
-	pluginJSON := []byte(`{"id":"my-app","type":"app"}`)
-	require.NoError(t, Run(newFakeProvider("my-app"), WithInsecureSkipAuthentication(), WithPluginJSON(pluginJSON)))
+	p := newFakeProvider("my-app")
+	require.NoError(t, Run(p, WithInsecureSkipAuthentication()))
 
 	listener := bufconn.Listen(1 << 20)
 	server := grpc.NewServer()
@@ -36,30 +37,22 @@ func TestRunServesMetadata(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 
-	resp, err := pluginv3.NewMetadataServiceClient(conn).GetMetadata(context.Background(), &pluginv3.GetMetadataRequest{})
+	resp, err := pluginv3.NewDiscoveryServiceClient(conn).ListManifests(context.Background(), &pluginv3.ListManifestsRequest{})
 	require.NoError(t, err)
-	require.Len(t, resp.GetPlugins(), 1)
-	got := resp.GetPlugins()[0]
-	assert.Equal(t, "my-app", got.GetPluginId())
-	assert.JSONEq(t, string(pluginJSON), string(got.GetPluginJson()))
-	assert.Contains(t, got.GetServices(), "grafana.plugin.v3.RouteService")
-	assert.NotEmpty(t, got.GetHash())
+	want, err := appadapter.ManifestListJSON(*p.manifest.ManifestData)
+	require.NoError(t, err)
+	assert.Equal(t, string(want), string(resp.GetManifestList()))
 
-	require.Len(t, got.GetManifests(), 1)
-	var manifest struct {
-		APIVersion string            `json:"apiVersion"`
-		Kind       string            `json:"kind"`
-		Metadata   map[string]string `json:"metadata"`
-		Spec       struct {
-			AppName string `json:"appName"`
-			Group   string `json:"group"`
-		} `json:"spec"`
+	var list struct {
+		Kind  string `json:"kind"`
+		Items []struct {
+			Metadata map[string]string `json:"metadata"`
+		} `json:"items"`
 	}
-	require.NoError(t, json.Unmarshal(got.GetManifests()[0], &manifest))
-	assert.Equal(t, "apps.grafana.app/v1alpha2", manifest.APIVersion)
-	assert.Equal(t, "AppManifest", manifest.Kind)
-	assert.Equal(t, "my-app", manifest.Metadata["name"])
-	assert.Equal(t, "my-app.grafana.app", manifest.Spec.Group)
+	require.NoError(t, json.Unmarshal(resp.GetManifestList(), &list))
+	assert.Equal(t, "AppManifestList", list.Kind)
+	require.Len(t, list.Items, 1)
+	assert.Equal(t, "my-app.grafana.app", list.Items[0].Metadata["name"])
 
 	require.NotNil(t, call.opts.ReadinessCheck)
 	assert.NoError(t, call.opts.ReadinessCheck(context.Background()))
