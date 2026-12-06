@@ -106,12 +106,10 @@ func (b0 ListManifestsRequest_builder) Build() *ListManifestsRequest {
 
 // ListManifestsResponse holds the manifests.
 type ListManifestsResponse struct {
-	state                   protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_ManifestList []byte                 `protobuf:"bytes,1,opt,name=manifest_list,json=manifestList"`
-	XXX_raceDetectHookData  protoimpl.RaceDetectHookData
-	XXX_presence            [1]uint32
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	state                protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Manifests [][]byte               `protobuf:"bytes,1,rep,name=manifests"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *ListManifestsResponse) Reset() {
@@ -139,51 +137,33 @@ func (x *ListManifestsResponse) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-func (x *ListManifestsResponse) GetManifestList() []byte {
+func (x *ListManifestsResponse) GetManifests() [][]byte {
 	if x != nil {
-		return x.xxx_hidden_ManifestList
+		return x.xxx_hidden_Manifests
 	}
 	return nil
 }
 
-func (x *ListManifestsResponse) SetManifestList(v []byte) {
-	if v == nil {
-		v = []byte{}
-	}
-	x.xxx_hidden_ManifestList = v
-	protoimpl.X.SetPresent(&(x.XXX_presence[0]), 0, 1)
-}
-
-func (x *ListManifestsResponse) HasManifestList() bool {
-	if x == nil {
-		return false
-	}
-	return protoimpl.X.Present(&(x.XXX_presence[0]), 0)
-}
-
-func (x *ListManifestsResponse) ClearManifestList() {
-	protoimpl.X.ClearPresent(&(x.XXX_presence[0]), 0)
-	x.xxx_hidden_ManifestList = nil
+func (x *ListManifestsResponse) SetManifests(v [][]byte) {
+	x.xxx_hidden_Manifests = v
 }
 
 type ListManifestsResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	// An apps.grafana.app AppManifestList in JSON, the document
-	// /apis/discovery/<version>/manifests serves: one AppManifest per API group,
-	// named by the group, without the operator and extraPermissions that
-	// describe how the backend itself is deployed and authorized.
-	ManifestList []byte
+	// One apps.grafana.app AppManifest in JSON per API group, each decoded on
+	// its own: the items of the AppManifestList /apis/discovery/<version>/manifests
+	// serves. Each is named by its group, without the operator and
+	// extraPermissions that describe how the backend itself is deployed and
+	// authorized.
+	Manifests [][]byte
 }
 
 func (b0 ListManifestsResponse_builder) Build() *ListManifestsResponse {
 	m0 := &ListManifestsResponse{}
 	b, x := &b0, m0
 	_, _ = b, x
-	if b.ManifestList != nil {
-		protoimpl.X.SetPresentNonAtomic(&(x.XXX_presence[0]), 0, 1)
-		x.xxx_hidden_ManifestList = b.ManifestList
-	}
+	x.xxx_hidden_Manifests = b.Manifests
 	return m0
 }
 
@@ -193,9 +173,9 @@ const file_grafana_plugin_v3_discovery_proto_rawDesc = "" +
 	"\n" +
 	"!grafana/plugin/v3/discovery.proto\x12\x11grafana.plugin.v3\"0\n" +
 	"\x14ListManifestsRequest\x12\x18\n" +
-	"\aversion\x18\x01 \x01(\tR\aversion\"<\n" +
-	"\x15ListManifestsResponse\x12#\n" +
-	"\rmanifest_list\x18\x01 \x01(\fR\fmanifestList2v\n" +
+	"\aversion\x18\x01 \x01(\tR\aversion\"5\n" +
+	"\x15ListManifestsResponse\x12\x1c\n" +
+	"\tmanifests\x18\x01 \x03(\fR\tmanifests2v\n" +
 	"\x10DiscoveryService\x12b\n" +
 	"\rListManifests\x12'.grafana.plugin.v3.ListManifestsRequest\x1a(.grafana.plugin.v3.ListManifestsResponseB\xda\x01\n" +
 	"\x15com.grafana.plugin.v3B\x0eDiscoveryProtoZMgithub.com/grafana/grafana-app-sdk/plugin/genproto/grafana/plugin/v3;pluginv3\xa2\x02\x03GPX\xaa\x02\x11Grafana.Plugin.V3\xca\x02\x11Grafana\\Plugin\\V3\xe2\x02\x1dGrafana\\Plugin\\V3\\GPBMetadata\xea\x02\x13Grafana::Plugin::V3b\beditionsp\xe9\a"

@@ -19,13 +19,13 @@ import (
 	pluginv3 "github.com/grafana/grafana-app-sdk/plugin/genproto/grafana/plugin/v3"
 )
 
-const testManifestList = `{"apiVersion":"apps.grafana.app/v1alpha2","kind":"AppManifestList","metadata":{},"items":[]}`
+const testManifest = `{"apiVersion":"apps.grafana.app/v1alpha2","kind":"AppManifest","metadata":{"name":"myapp.ext.grafana.app"},"spec":{}}`
 
 type staticDiscoveryServer struct{}
 
 func (staticDiscoveryServer) ListManifests(context.Context, *pluginv3.ListManifestsRequest) (*pluginv3.ListManifestsResponse, error) {
 	resp := &pluginv3.ListManifestsResponse{}
-	resp.SetManifestList([]byte(testManifestList))
+	resp.SetManifests([][]byte{[]byte(testManifest)})
 	return resp, nil
 }
 
@@ -82,7 +82,8 @@ func TestDiscoveryServiceAuthentication(t *testing.T) {
 			resp, err := discoveryClient(t, tt.opts, tt.interceptor).ListManifests(context.Background(), &pluginv3.ListManifestsRequest{})
 			require.Equal(t, tt.wantCode, status.Code(err), err)
 			if err == nil {
-				assert.JSONEq(t, testManifestList, string(resp.GetManifestList()))
+				require.Len(t, resp.GetManifests(), 1)
+				assert.JSONEq(t, testManifest, string(resp.GetManifests()[0]))
 			}
 		})
 	}

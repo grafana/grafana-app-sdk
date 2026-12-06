@@ -23,9 +23,10 @@ message ListManifestsRequest {
 
 // ListManifestsResponse holds the manifests.
 message ListManifestsResponse {
-  // An apps.grafana.app AppManifestList in JSON, the document
-  // /apis/discovery/<version>/manifests serves: one AppManifest per API group,
-  // named by the group, without the operator and extraPermissions that
-  // describe how the backend itself is deployed and authorized.
-  bytes manifest_list = 1;
+  // One apps.grafana.app AppManifest in JSON per API group, each decoded on
+  // its own: the items of the AppManifestList /apis/discovery/<version>/manifests
+  // serves. Each is named by its group, without the operator and
+  // extraPermissions that describe how the backend itself is deployed and
+  // authorized.
+  repeated bytes manifests = 1;
 }

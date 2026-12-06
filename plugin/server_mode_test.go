@@ -39,20 +39,18 @@ func TestRunServesDiscovery(t *testing.T) {
 
 	resp, err := pluginv3.NewDiscoveryServiceClient(conn).ListManifests(context.Background(), &pluginv3.ListManifestsRequest{})
 	require.NoError(t, err)
-	want, err := appadapter.ManifestListJSON(*p.manifest.ManifestData)
+	want, err := appadapter.ManifestJSON(*p.manifest.ManifestData)
 	require.NoError(t, err)
-	assert.Equal(t, string(want), string(resp.GetManifestList()))
+	require.Len(t, resp.GetManifests(), 1)
+	assert.Equal(t, string(want), string(resp.GetManifests()[0]))
 
-	var list struct {
-		Kind  string `json:"kind"`
-		Items []struct {
-			Metadata map[string]string `json:"metadata"`
-		} `json:"items"`
+	var manifest struct {
+		Kind     string            `json:"kind"`
+		Metadata map[string]string `json:"metadata"`
 	}
-	require.NoError(t, json.Unmarshal(resp.GetManifestList(), &list))
-	assert.Equal(t, "AppManifestList", list.Kind)
-	require.Len(t, list.Items, 1)
-	assert.Equal(t, "my-app.grafana.app", list.Items[0].Metadata["name"])
+	require.NoError(t, json.Unmarshal(resp.GetManifests()[0], &manifest))
+	assert.Equal(t, "AppManifest", manifest.Kind)
+	assert.Equal(t, "my-app.grafana.app", manifest.Metadata["name"])
 
 	require.NotNil(t, call.opts.ReadinessCheck)
 	assert.NoError(t, call.opts.ReadinessCheck(context.Background()))
