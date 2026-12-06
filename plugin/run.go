@@ -61,6 +61,16 @@ import (
 //
 //	err = plugin.Run(myapp.Provider(), plugin.WithKubeConfig(kubeConfig))
 //
+// In the plugin SDK's server mode, the plugin reports ready once the App's
+// health checks pass, and those of its runner. If the manifest has
+// ExtraPermissions, it must also have a Cloud Access Policy token
+// (GF_API_ACCESS_CAP_TOKEN and GF_API_ACCESS_TOKEN_EXCHANGE_URL), even with
+// WithKubeConfig, whose policy allows the token exchange audiences and grants
+// every action of the access kinds. If there are delegated access kinds, the
+// policy must also delegate them and the access kinds. An App that reaches the
+// API server some other way can replace the check with
+// backendapp.ManageOpts.ReadinessCheck.
+//
 // An App that implements app.NamedRunnerProvider (simple.App does, see
 // simple.App.AddNamedRunnable) can run just some of its named runnables, for
 // example to split its informers from its other background work across
@@ -143,6 +153,11 @@ func Run(provider app.Provider, opts ...RunOption) error {
 		return err
 	}
 
+	var readinessChecks []health.Check
+	if check := newAPIAccessCheck(*manifestData); check != nil {
+		readinessChecks = append(readinessChecks, check)
+	}
+
 	if cfg.kubeConfig == nil {
 		kubeConfig, err := BuildKubeConfig(*manifestData)
 		if err != nil {
@@ -188,7 +203,7 @@ func Run(provider app.Provider, opts ...RunOption) error {
 		if started {
 			startedRunner = runner
 		}
-		cfg.manageOpts.ReadinessCheck = readinessCheck(a, startedRunner)
+		cfg.manageOpts.ReadinessCheck = readinessCheck(a, startedRunner, readinessChecks...)
 	}
 
 	return manage(cfg.pluginID, cfg.appFunc, cfg.manageOpts)
@@ -289,10 +304,10 @@ func startRunner(runner app.Runnable, cfg *runConfig) (stop func(), started bool
 }
 
 // readinessCheck reports the plugin ready, in the plugin SDK's server mode,
-// once the App's health checks pass, and those of the runner that was started,
-// if any, such as informers that have synced.
-func readinessCheck(a app.App, startedRunner app.Runnable) func(context.Context) error {
-	checks := a.HealthChecks()
+// once checks pass, then the App's health checks, and those of the runner that
+// was started, if any, such as informers that have synced.
+func readinessCheck(a app.App, startedRunner app.Runnable, checks ...health.Check) func(context.Context) error {
+	checks = append(slices.Clip(checks), a.HealthChecks()...)
 	if checker, ok := startedRunner.(health.Checker); ok {
 		checks = append(checks, checker.HealthChecks()...)
 	}
