@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -20,6 +22,7 @@ import (
 	"github.com/grafana/grafana-plugin-sdk-go/build/buildinfo"
 
 	"github.com/grafana/grafana-app-sdk/app"
+	"github.com/grafana/grafana-app-sdk/health"
 	"github.com/grafana/grafana-app-sdk/logging"
 	"github.com/grafana/grafana-app-sdk/plugin/appadapter"
 )
@@ -171,7 +174,7 @@ func Run(provider app.Provider, opts ...RunOption) error {
 		cfg.appFunc = newStubAppInstance
 	}
 
-	if err := cfg.serve(a); err != nil {
+	if err := cfg.serve(a, manifestData); err != nil {
 		return err
 	}
 
@@ -180,8 +183,15 @@ func Run(provider app.Provider, opts ...RunOption) error {
 		return err
 	}
 
-	stopRunner := startRunner(runner, &cfg)
+	stopRunner, started := startRunner(runner, &cfg)
 	defer stopRunner()
+	if cfg.manageOpts.ReadinessCheck == nil {
+		var startedRunner app.Runnable
+		if started {
+			startedRunner = runner
+		}
+		cfg.manageOpts.ReadinessCheck = readinessCheck(a, startedRunner)
+	}
 
 	return manage(cfg.pluginID, cfg.appFunc, cfg.manageOpts)
 }
@@ -258,13 +268,13 @@ func parseTargets(v string) []string {
 // startRunner starts any background operations that the App requires in the background, if it can
 // reach the API server. Without a kube config, they would only fail repeatedly.
 // The returned func stops the runner and waits for it to exit.
-func startRunner(runner app.Runnable, cfg *runConfig) (stop func()) {
+func startRunner(runner app.Runnable, cfg *runConfig) (stop func(), started bool) {
 	if runner == nil {
-		return func() {}
+		return func() {}, false
 	}
 	if cfg.kubeConfig == nil {
 		logging.DefaultLogger.Info("not starting the app runner: no kube config for api access", "pluginId", cfg.pluginID)
-		return func() {}
+		return func() {}, false
 	}
 	var wait sync.WaitGroup
 	ctx, cancel := context.WithCancel(context.Background())
@@ -277,6 +287,24 @@ func startRunner(runner app.Runnable, cfg *runConfig) (stop func()) {
 	return func() {
 		cancel()
 		wait.Wait()
+	}, true
+}
+
+// readinessCheck reports the plugin ready, in the plugin SDK's server mode,
+// once the App's health checks pass, and those of the runner that was started,
+// if any, such as informers that have synced.
+func readinessCheck(a app.App, startedRunner app.Runnable) func(context.Context) error {
+	checks := a.HealthChecks()
+	if checker, ok := startedRunner.(health.Checker); ok {
+		checks = append(checks, checker.HealthChecks()...)
+	}
+	return func(ctx context.Context) error {
+		for _, check := range checks {
+			if err := check.HealthCheck(ctx); err != nil {
+				return fmt.Errorf("%s: %w", check.HealthCheckName(), err)
+			}
+		}
+		return nil
 	}
 }
 
@@ -368,6 +396,14 @@ func WithInsecureSkipAuthentication() RunOption {
 	}
 }
 
+// WithPluginJSON sets the plugin.json the plugin's MetadataService returns. Without it, Run reads
+// plugin.json from the directory of the plugin's executable, as a plugin bundle has it, if it is there.
+func WithPluginJSON(pluginJSON []byte) RunOption {
+	return func(cfg *runConfig) {
+		cfg.pluginJSON = pluginJSON
+	}
+}
+
 type RunOption func(cfg *runConfig)
 
 type runConfig struct {
@@ -381,6 +417,45 @@ type runConfig struct {
 	// and the environment (see resolveAuthentication).
 	authentication auth.Settings
 	targets        []string
+	pluginJSON     []byte
+}
+
+// metadata describes the plugin for its MetadataService: its ID, the version it was built as,
+// its plugin.json, and its manifest.
+func (cfg *runConfig) metadata(manifestData *app.ManifestData) (appadapter.Metadata, error) {
+	manifest, err := appadapter.ManifestJSON(*manifestData)
+	if err != nil {
+		return appadapter.Metadata{}, err
+	}
+	m := appadapter.Metadata{
+		PluginID:   cfg.pluginID,
+		PluginJSON: cfg.pluginJSON,
+		Manifests:  [][]byte{manifest},
+	}
+	if info, err := buildinfo.GetBuildInfo(); err == nil {
+		m.Version = info.Version
+	}
+	if m.PluginJSON == nil {
+		m.PluginJSON = pluginJSONBesideExecutable()
+	}
+	return m, nil
+}
+
+// pluginJSONBesideExecutable returns the plugin.json in the directory of the running executable, or
+// nil if there is none.
+func pluginJSONBesideExecutable() []byte {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil
+	}
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(exe), "plugin.json"))
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			logging.DefaultLogger.Warn("could not read plugin.json", "error", err)
+		}
+		return nil
+	}
+	return b
 }
 
 type stubInstance struct{}
@@ -398,14 +473,19 @@ func newStubAppInstance(_ context.Context, _ backend.AppInstanceSettings) (insta
 }
 
 // serve sets the manage options that serve a: ExtraPlugins for the plugin v3
-// interfaces, the resolved authentication, with which the plugin SDK
+// interfaces, including the MetadataService describing the plugin, the resolved authentication, with which the plugin SDK
 // authenticates plugin v2 and v3 requests alike, and a middleware that gives
 // resource handlers the app instance settings as RouteRequestInfo.
-func (cfg *runConfig) serve(a app.App) error {
+func (cfg *runConfig) serve(a app.App, manifestData *app.ManifestData) error {
 	if len(cfg.manageOpts.ExtraPlugins) > 0 {
 		return errors.New("ExtraPlugins cannot be overridden")
 	}
+	metadata, err := cfg.metadata(manifestData)
+	if err != nil {
+		return err
+	}
 	serveOpts := appadapter.ServeOpts(a)
+	serveOpts.MetadataServer = appadapter.NewMetadataAdapter(metadata)
 	serveOpts.Authenticator = cfg.authentication.Authenticator
 	serveOpts.PluginID = cfg.pluginID
 	serveOpts.InsecureSkipAuthentication = cfg.authentication.InsecureSkipAuthentication

@@ -22,6 +22,13 @@ type ServeOpts struct {
 	ConversionServer pluginv3.ConversionServiceServer
 	RouteServer      pluginv3.RouteServiceServer
 
+	// MetadataServer, if set, serves grafana.plugin.v3.MetadataService, which
+	// describes the plugin to callers that dial its backend directly. Each
+	// plugin it returns with no services gets the services registered on the
+	// gRPC server, and every plugin gets its hash (see MetadataHash). It is
+	// registered on its own, without the other v3 services.
+	MetadataServer pluginv3.MetadataServiceServer
+
 	// Authenticator is the authenticator the plugin SDK verifies each request's
 	// access token with (backend.ServeOpts.Authentication, which plugin.Run
 	// sets): its server rejects a request without a single access token, or
@@ -60,6 +67,15 @@ const (
 // removed without notice.
 func (opts ServeOpts) PluginSet() plugin.PluginSet {
 	pSet := make(plugin.PluginSet)
+	// A nil Authenticator rejects requests unless authentication is explicitly skipped.
+	auth := serverAuth{
+		verifies: opts.Authenticator != nil,
+		pluginID: opts.PluginID,
+		insecure: opts.Authenticator == nil && opts.InsecureSkipAuthentication,
+	}
+	if opts.MetadataServer != nil {
+		pSet[pluginKeyMetadata] = &metadataGRPCPlugin{server: &authenticatedMetadataServer{opts.MetadataServer, auth}}
+	}
 	if opts.AdmissionServer == nil && opts.ConversionServer == nil && opts.RouteServer == nil {
 		return pSet
 	}
@@ -78,12 +94,6 @@ func (opts ServeOpts) PluginSet() plugin.PluginSet {
 		routeServer = fallback
 	}
 
-	// A nil Authenticator rejects requests unless authentication is explicitly skipped.
-	auth := serverAuth{
-		verifies: opts.Authenticator != nil,
-		pluginID: opts.PluginID,
-		insecure: opts.Authenticator == nil && opts.InsecureSkipAuthentication,
-	}
 	admissionServer = &authenticatedAdmissionServer{admissionServer, auth}
 	conversionServer = &authenticatedConversionServer{conversionServer, auth}
 	routeServer = &authenticatedRouteServer{routeServer, auth}
