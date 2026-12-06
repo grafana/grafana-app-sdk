@@ -66,6 +66,10 @@ func dashboards(actions ...app.KindPermissionAction) app.KindPermission {
 	return app.KindPermission{Group: "dashboard.grafana.app", Resource: "dashboards", Actions: actions}
 }
 
+func agents(actions ...app.KindPermissionAction) app.KindPermission {
+	return app.KindPermission{Group: "agenthub.ext.grafana.app", Resource: "agents", Actions: actions}
+}
+
 func manifestWith(p *app.Permissions) app.ManifestData {
 	return app.ManifestData{AppName: "my-app", Group: "myapp.ext.grafana.app", ExtraPermissions: p}
 }
@@ -151,6 +155,36 @@ func TestAPIAccessCheck(t *testing.T) {
 			granted:   []string{"folder.grafana.app/folders:get"},
 			delegated: []string{"dashboard.grafana.app/dashboards:get"},
 			wantErr:   "the access policy does not delegate folder.grafana.app/folders:get, dashboard.grafana.app/dashboards:update",
+		},
+		{
+			name: "delegation into an app plugin's group needs app access",
+			permissions: &app.Permissions{
+				DelegatedAccessKinds: []app.KindPermission{agents("get")},
+			},
+			delegated: []string{"agenthub.ext.grafana.app/agents:get"},
+			wantErr:   "the access policy does not delegate plugins.app:access",
+		},
+		{
+			name: "delegated app access",
+			permissions: &app.Permissions{
+				AccessKinds:          []app.KindPermission{agents("get")},
+				DelegatedAccessKinds: []app.KindPermission{dashboards("get")},
+			},
+			granted:   []string{"agenthub.ext.grafana.app/agents:get"},
+			delegated: []string{"agenthub.ext.grafana.app:*", "dashboard.grafana.app/dashboards:get", "plugins.app:access"},
+		},
+		{
+			name: "app access is matched exactly",
+			permissions: &app.Permissions{
+				DelegatedAccessKinds: []app.KindPermission{agents("get")},
+			},
+			delegated: []string{"agenthub.ext.grafana.app/agents:get", "plugins.app:*"},
+			wantErr:   "the access policy does not delegate plugins.app:access",
+		},
+		{
+			name:        "app access is not needed without delegation",
+			permissions: &app.Permissions{AccessKinds: []app.KindPermission{agents("get")}},
+			granted:     []string{"agenthub.ext.grafana.app/agents:get"},
 		},
 		{
 			name: "only delegated access kinds",

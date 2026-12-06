@@ -67,7 +67,9 @@ import (
 // (GF_API_ACCESS_CAP_TOKEN and GF_API_ACCESS_TOKEN_EXCHANGE_URL), even with
 // WithKubeConfig, whose policy allows the token exchange audiences and grants
 // every action of the access kinds. If there are delegated access kinds, the
-// policy must also delegate them and the access kinds. An App that reaches the
+// policy must also delegate them and the access kinds, and delegate
+// plugins.app:access if any is in an app plugin's group: Grafana requires it of
+// the user before serving such a group. An App that reaches the
 // API server some other way can replace the check with
 // backendapp.ManageOpts.ReadinessCheck.
 //

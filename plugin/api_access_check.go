@@ -23,6 +23,13 @@ const (
 	// before it is tried again, so that readiness probes don't hammer the token
 	// exchange service.
 	apiAccessRetryInterval = 10 * time.Second
+
+	// appAccessPermission is the RBAC action Grafana requires of a user before
+	// serving an app plugin's API group. A token on behalf of a user carries only
+	// the user's permissions that it delegates, so it must delegate this one.
+	appAccessPermission = "plugins.app:access"
+	// pluginGroupSuffix ends the API groups of app plugins.
+	pluginGroupSuffix = ".ext.grafana.app"
 )
 
 // apiAccessCheck reports whether the access policy behind the Cloud Access
@@ -31,7 +38,8 @@ const (
 //   - the policy allows the token exchange audiences, and its permissions cover
 //     every action of every access kind;
 //   - if the manifest has delegated access kinds, the policy's delegated
-//     permissions cover them and the access kinds, which are delegated too.
+//     permissions cover them and the access kinds, which are delegated too,
+//     and include plugins.app:access if any of them is in an app plugin's group.
 //
 // It exchanges the CAP token for a token of the app's own, as the app's
 // clients do, and reads the permissions the exchange signed into it.
@@ -99,7 +107,12 @@ func (c *apiAccessCheck) HealthCheck(ctx context.Context) error {
 		problems = append(problems, "the access policy does not grant "+strings.Join(missing, ", "))
 	}
 	if len(extra.DelegatedAccessKinds) > 0 {
-		if missing := uncoveredPermissions(claims.Rest.DelegatedPermissions, extra.AccessKinds, extra.DelegatedAccessKinds); len(missing) > 0 {
+		missing := uncoveredPermissions(claims.Rest.DelegatedPermissions, extra.AccessKinds, extra.DelegatedAccessKinds)
+		// Grafana matches it as an RBAC action, exactly, not as a group permission.
+		if inPluginGroup(extra.AccessKinds, extra.DelegatedAccessKinds) && !slices.Contains(claims.Rest.DelegatedPermissions, appAccessPermission) {
+			missing = append(missing, appAccessPermission)
+		}
+		if len(missing) > 0 {
 			problems = append(problems, "the access policy does not delegate "+strings.Join(missing, ", "))
 		}
 	}
@@ -142,6 +155,18 @@ func (c *apiAccessCheck) exchangeOnce(ctx context.Context) (*authn.Claims[authn.
 		return nil, fmt.Errorf("reading the exchanged access token: %w", err)
 	}
 	return claims, nil
+}
+
+// inPluginGroup reports whether any of kinds is in an app plugin's API group.
+func inPluginGroup(kinds ...[]app.KindPermission) bool {
+	for _, list := range kinds {
+		for _, kind := range list {
+			if name, ok := strings.CutSuffix(kind.Group, pluginGroupSuffix); ok && name != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // uncoveredPermissions returns, as group/resource:action, the actions of kinds
