@@ -49,15 +49,15 @@ func (a *discoveryAdapter) ListManifests(_ context.Context, req *pluginv3.ListMa
 // as one item of the AppManifestList Grafana's
 // /apis/discovery/v1alpha2/manifests serves. It is named by its API group,
 // which is unique where app names need not be, with only apiVersion, kind,
-// metadata and spec. Its Operator and ExtraPermissions are left out: they
-// describe how the app's own backend is deployed and authorized, not the API
-// clients call.
+// metadata and spec. Its Operator is left out: its webhook URLs are addresses
+// inside the app's deployment, not part of the API clients call. Its
+// ExtraPermissions are kept, so whoever deploys the backend can read the access
+// it needs.
 //
 // Experimental: Plugin protocol v3 is a work in progress and may change or be
 // removed without notice.
 func ManifestJSON(m app.ManifestData) ([]byte, error) {
 	m.Operator = nil
-	m.ExtraPermissions = nil
 	spec, err := v1alpha2.SpecFromManifestData(m)
 	if err != nil {
 		return nil, err

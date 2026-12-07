@@ -153,9 +153,8 @@ type ListManifestsResponse_builder struct {
 
 	// One apps.grafana.app AppManifest in JSON per API group, each decoded on
 	// its own: the items of the AppManifestList /apis/discovery/<version>/manifests
-	// serves. Each is named by its group, without the operator and
-	// extraPermissions that describe how the backend itself is deployed and
-	// authorized.
+	// serves. Each is named by its group, without the operator, whose webhook
+	// URLs are addresses inside the app's deployment.
 	Manifests [][]byte
 }
 

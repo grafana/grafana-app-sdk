@@ -36,7 +36,7 @@ func TestManifestJSON(t *testing.T) {
 	var spec map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(item["spec"], &spec))
 	assert.NotContains(t, spec, "operator")
-	assert.NotContains(t, spec, "extraPermissions")
+	assert.JSONEq(t, `{"accessKinds":[{"group":"folder.grafana.app","resource":"folders","actions":["get"]}]}`, string(spec["extraPermissions"]))
 
 	// The caller's manifest is left alone.
 	assert.NotNil(t, m.Operator)
