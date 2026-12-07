@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -36,8 +37,8 @@ func WithSubscriptionErrorHandler(handler func(error)) SubscriberOption {
 
 // WithQueueGroupName selects the broker queue name for a named group. Use it
 // to share work with existing subscribers during a migration. The function
-// must return a non-empty name and must distinguish overlapping scopes if
-// those scopes should each receive a copy.
+// must return a non-empty NATS queue name that can be quoted without escaping.
+// Use distinct names for overlapping scopes that should each receive a copy.
 func WithQueueGroupName(name func(group string, gvr schema.GroupVersionResource, namespace string) string) SubscriberOption {
 	return func(s *subscriber) {
 		if name != nil {
@@ -125,6 +126,11 @@ func (s *subscriber) Subscribe(
 		queue = s.queueGroupName(cfg.Group.Name, gvr, namespace)
 		if queue == "" {
 			return nil, fmt.Errorf("%w: NATS queue group name is empty", resourcebus.ErrSubscriptionRejected)
+		}
+		// The broker formats denied queue names with %q. The client matches the
+		// quoted contents against the original name without unescaping them.
+		if quoted := strconv.Quote(queue); quoted[1:len(quoted)-1] != queue {
+			return nil, fmt.Errorf("%w: NATS queue group name %q requires escaping in permission errors", resourcebus.ErrSubscriptionRejected, queue)
 		}
 	}
 	subject := s.subjectFor(gvr, namespace)

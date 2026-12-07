@@ -337,6 +337,40 @@ func TestWaitReadyRejectsDeniedSubscription(t *testing.T) {
 	require.Equal(t, "one", receiveEvent(t, events).Name)
 }
 
+func TestSubscriberRejectsQueueNamesEscapedInPermissionDenials(t *testing.T) {
+	url := startServer(t, &natsserver.User{
+		Username: "watcher",
+		Password: "test",
+		Permissions: &natsserver.Permissions{Subscribe: &natsserver.SubjectPermission{
+			Allow: []string{testSubject + " allowed-workers"},
+		}},
+	})
+	for _, tc := range []struct {
+		name  string
+		queue string
+	}{
+		{name: "double quote", queue: `existing"workers`},
+		{name: "backslash", queue: `existing\workers`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := connect(t, url, natsclient.UserInfo("watcher", "test"))
+			bus, err := natsbus.NewSubscriber(conn, subjectFor, decode, natsbus.WithQueueGroupName(
+				func(string, schema.GroupVersionResource, string) string { return tc.queue },
+			))
+			require.NoError(t, err)
+			sub, err := bus.Subscribe(t.Context(), testGVR, "default", func(context.Context, resourcebus.Event) {},
+				resourcebus.WithGroup(resourcebus.Group{Name: "workers"}))
+			if sub != nil {
+				t.Cleanup(func() { require.NoError(t, sub.Close()) })
+				t.Fatalf("Subscribe accepted queue %q, WaitReady returned %v, broker error: %v",
+					tc.queue, waitReady(t.Context(), sub), conn.LastError())
+			}
+			require.ErrorIs(t, err, resourcebus.ErrSubscriptionRejected)
+			require.Zero(t, conn.NumSubscriptions())
+		})
+	}
+}
+
 func TestClosedConnectionRejectsStartup(t *testing.T) {
 	url := startServer(t)
 	dialer := &pingGateDialer{pings: make(chan struct{}, 1), gateDial: 1}
