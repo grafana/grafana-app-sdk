@@ -7,6 +7,8 @@ package grafana.plugin.v3;
 // DiscoveryService describes the APIs a backend serves. A caller that dials
 // the backend directly, rather than starting it from a plugin bundle, learns
 // what it serves from the backend itself, on the connection it sends calls on.
+// It needs no access token: the manifests are public and the same for every
+// caller, so a caller can read them before it has a token for the plugin.
 service DiscoveryService {
   // ListManifests returns the app manifests of the API groups this backend
   // serves, as Grafana's /apis/discovery/v1alpha2/manifests does for the
@@ -25,7 +27,8 @@ message ListManifestsRequest {
 message ListManifestsResponse {
   // One apps.grafana.app AppManifest in JSON per API group, each decoded on
   // its own: the items of the AppManifestList /apis/discovery/<version>/manifests
-  // serves. Each is named by its group, without the operator, whose webhook
-  // URLs are addresses inside the app's deployment.
+  // serves. Each is named by its group, and labeled plugins.grafana.app/id
+  // with the ID of the plugin that serves it. The operator is left out: its
+  // webhook URLs are addresses inside the app's deployment.
   repeated bytes manifests = 1;
 }

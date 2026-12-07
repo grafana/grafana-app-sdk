@@ -22,7 +22,7 @@ import (
 func TestRunServesDiscovery(t *testing.T) {
 	call := stubManage(t, nil)
 	p := newFakeProvider("my-app")
-	require.NoError(t, Run(p, WithInsecureSkipAuthentication()))
+	require.NoError(t, Run(p, WithInsecureSkipAuthentication(), WithPluginID("grafana-my-app")))
 
 	listener := bufconn.Listen(1 << 20)
 	server := grpc.NewServer()
@@ -39,18 +39,23 @@ func TestRunServesDiscovery(t *testing.T) {
 
 	resp, err := pluginv3.NewDiscoveryServiceClient(conn).ListManifests(context.Background(), &pluginv3.ListManifestsRequest{})
 	require.NoError(t, err)
-	want, err := appadapter.ManifestJSON(*p.manifest.ManifestData)
+	want, err := appadapter.ManifestJSON("grafana-my-app", *p.manifest.ManifestData)
 	require.NoError(t, err)
 	require.Len(t, resp.GetManifests(), 1)
 	assert.Equal(t, string(want), string(resp.GetManifests()[0]))
 
 	var manifest struct {
-		Kind     string            `json:"kind"`
-		Metadata map[string]string `json:"metadata"`
+		Kind     string `json:"kind"`
+		Metadata struct {
+			Name   string            `json:"name"`
+			Labels map[string]string `json:"labels"`
+		} `json:"metadata"`
 	}
 	require.NoError(t, json.Unmarshal(resp.GetManifests()[0], &manifest))
 	assert.Equal(t, "AppManifest", manifest.Kind)
-	assert.Equal(t, "my-app.grafana.app", manifest.Metadata["name"])
+	assert.Equal(t, "my-app.grafana.app", manifest.Metadata.Name)
+	assert.Equal(t, map[string]string{appadapter.PluginIDLabel: "grafana-my-app"}, manifest.Metadata.Labels,
+		"labeled with the plugin that serves it")
 
 	require.NotNil(t, call.opts.ReadinessCheck)
 	assert.NoError(t, call.opts.ReadinessCheck(context.Background()))

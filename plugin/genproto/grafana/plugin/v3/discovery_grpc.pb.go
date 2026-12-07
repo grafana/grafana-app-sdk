@@ -32,6 +32,8 @@ const (
 // DiscoveryService describes the APIs a backend serves. A caller that dials
 // the backend directly, rather than starting it from a plugin bundle, learns
 // what it serves from the backend itself, on the connection it sends calls on.
+// It needs no access token: the manifests are public and the same for every
+// caller, so a caller can read them before it has a token for the plugin.
 type DiscoveryServiceClient interface {
 	// ListManifests returns the app manifests of the API groups this backend
 	// serves, as Grafana's /apis/discovery/v1alpha2/manifests does for the
@@ -64,6 +66,8 @@ func (c *discoveryServiceClient) ListManifests(ctx context.Context, in *ListMani
 // DiscoveryService describes the APIs a backend serves. A caller that dials
 // the backend directly, rather than starting it from a plugin bundle, learns
 // what it serves from the backend itself, on the connection it sends calls on.
+// It needs no access token: the manifests are public and the same for every
+// caller, so a caller can read them before it has a token for the plugin.
 type DiscoveryServiceServer interface {
 	// ListManifests returns the app manifests of the API groups this backend
 	// serves, as Grafana's /apis/discovery/v1alpha2/manifests does for the

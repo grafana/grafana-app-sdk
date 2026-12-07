@@ -73,7 +73,9 @@ func (opts ServeOpts) PluginSet() plugin.PluginSet {
 		insecure: opts.Authenticator == nil && opts.InsecureSkipAuthentication,
 	}
 	if opts.DiscoveryServer != nil {
-		pSet[pluginKeyDiscovery] = &discoveryGRPCPlugin{server: &authenticatedDiscoveryServer{opts.DiscoveryServer, auth}}
+		// ListManifests lists public manifests and needs no token; the plugin
+		// SDK's interceptor lets it through.
+		pSet[pluginKeyDiscovery] = &discoveryGRPCPlugin{server: opts.DiscoveryServer}
 	}
 	if opts.AdmissionServer == nil && opts.ConversionServer == nil && opts.RouteServer == nil {
 		return pSet

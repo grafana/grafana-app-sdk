@@ -451,7 +451,7 @@ func (cfg *runConfig) serve(a app.App, manifestData *app.ManifestData) error {
 	if len(cfg.manageOpts.ExtraPlugins) > 0 {
 		return errors.New("ExtraPlugins cannot be overridden")
 	}
-	discovery, err := appadapter.NewDiscoveryAdapter(*manifestData)
+	discovery, err := appadapter.NewDiscoveryAdapter(cfg.pluginID, *manifestData)
 	if err != nil {
 		return err
 	}

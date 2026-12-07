@@ -6,14 +6,11 @@ import (
 	"testing"
 
 	"github.com/grafana/authlib/authn"
-	"github.com/grafana/authlib/types"
 	plugin "github.com/hashicorp/go-plugin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
 	pluginv3 "github.com/grafana/grafana-app-sdk/plugin/genproto/grafana/plugin/v3"
@@ -59,32 +56,22 @@ func TestDiscoveryServiceIsRegisteredOnItsOwn(t *testing.T) {
 	require.Contains(t, plugins, pluginKeyDiscovery)
 }
 
-func TestDiscoveryServiceAuthentication(t *testing.T) {
+func TestDiscoveryServiceNeedsNoCaller(t *testing.T) {
 	authenticator := authn.NewAccessTokenAuthenticator(authn.NewUnsafeAccessTokenVerifier(authn.VerifierConfig{}))
-	withCaller := func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		info := authn.NewAccessTokenAuthInfo(authn.Claims[authn.AccessTokenClaims]{Subject: "access-policy:plugin-manifests"})
-		return handler(types.WithAuthInfo(ctx, info), req)
-	}
-
 	for _, tt := range []struct {
-		name        string
-		opts        ServeOpts
-		interceptor grpc.UnaryServerInterceptor
-		wantCode    codes.Code
+		name string
+		opts ServeOpts
 	}{
-		{name: "verified caller", opts: ServeOpts{Authenticator: authenticator}, interceptor: withCaller, wantCode: codes.OK},
-		{name: "insecure, no caller", opts: ServeOpts{InsecureSkipAuthentication: true}, interceptor: passThrough, wantCode: codes.OK},
-		{name: "no caller", opts: ServeOpts{Authenticator: authenticator}, interceptor: passThrough, wantCode: codes.Unauthenticated},
-		{name: "no authenticator", opts: ServeOpts{}, interceptor: passThrough, wantCode: codes.FailedPrecondition},
+		{name: "with an authenticator", opts: ServeOpts{Authenticator: authenticator}},
+		{name: "insecure", opts: ServeOpts{InsecureSkipAuthentication: true}},
+		{name: "no authenticator", opts: ServeOpts{}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.opts.DiscoveryServer = staticDiscoveryServer{}
-			resp, err := discoveryClient(t, tt.opts, tt.interceptor).ListManifests(context.Background(), &pluginv3.ListManifestsRequest{})
-			require.Equal(t, tt.wantCode, status.Code(err), err)
-			if err == nil {
-				require.Len(t, resp.GetManifests(), 1)
-				assert.JSONEq(t, testManifest, string(resp.GetManifests()[0]))
-			}
+			resp, err := discoveryClient(t, tt.opts, passThrough).ListManifests(context.Background(), &pluginv3.ListManifestsRequest{})
+			require.NoError(t, err)
+			require.Len(t, resp.GetManifests(), 1)
+			assert.JSONEq(t, testManifest, string(resp.GetManifests()[0]))
 		})
 	}
 }
