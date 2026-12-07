@@ -8,6 +8,7 @@ import (
 	"iter"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -434,6 +435,98 @@ func TestPeriodicListThroughRESTClient(t *testing.T) {
 	require.Equal(t, expectedRequests, server.takeRequests(), "start the next sweep with a fresh continue token")
 	resume <- struct{}{}
 	expectDelivery(added)
+}
+
+func TestStreamingPeriodicListRetriesFromFirstPage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		first, second := listerObj("first"), listerObj("second")
+		created := metav1.NewTime(time.Unix(123, 0))
+		first.SetCreationTimestamp(created)
+		first.Spec = map[string]any{"body": "from LIST"}
+		pageError := errors.New("second page failed")
+		var mu sync.Mutex
+		var tokens []string
+		var additions []string
+		var reported error
+		readState := func() ([]string, []string, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			return slices.Clone(tokens), slices.Clone(additions), reported
+		}
+		client := keyListerFallbackClient{list: func(_ context.Context, _ string, opts resource.ListOptions, into resource.ListObject) error {
+			mu.Lock()
+			defer mu.Unlock()
+			tokens = append(tokens, opts.Continue)
+			if opts.Continue == "" {
+				into.SetItems([]resource.Object{first})
+				into.SetContinue("page-2")
+				return nil
+			}
+			assert.Equal(t, "page-2", opts.Continue)
+			if len(tokens) == 2 {
+				assert.Equal(t, []string{"first"}, additions, "dispatch page one before asking for page two")
+				return pageError
+			}
+			into.SetItems([]resource.Object{second})
+			return nil
+		}}
+		retry := time.Second
+		informer, err := BuildInformer(InformerRequest{
+			Kind:     listerTestKind,
+			Clients:  keyListerClientGenerator{Client: client},
+			Selector: NewInformerSelector(nil, NewStreamingPeriodicList(PeriodicListOptions{RetryInterval: retry})),
+			Options: InformerOptions{
+				WatchNeeds: WatchOptions{Resync: &WatchResyncOptions{Detail: WatchDetailFullObject}},
+				ErrorHandler: func(_ context.Context, err error) {
+					mu.Lock()
+					defer mu.Unlock()
+					reported = err
+				},
+			},
+		})
+		require.NoError(t, err)
+		periodic, ok := informer.(*PeriodicInformer)
+		require.True(t, ok, "expected a periodic informer, got %T", informer)
+
+		finish := make(chan struct{})
+		require.NoError(t, informer.AddEventHandler(&SimpleWatcher{AddFunc: func(ctx context.Context, obj resource.Object) error {
+			mu.Lock()
+			additions = append(additions, obj.GetName())
+			mu.Unlock()
+			if obj.GetName() == "first" {
+				assert.Equal(t, created, obj.GetCreationTimestamp())
+				assert.Equal(t, map[string]any{"body": "from LIST"}, obj.GetSpec())
+			} else {
+				select {
+				case <-finish:
+				case <-ctx.Done():
+				}
+			}
+			return nil
+		}}))
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- informer.Run(ctx) }()
+		defer func() {
+			cancel()
+			assert.NoError(t, <-done)
+		}()
+		synctest.Wait()
+		_, firstAttempt, firstError := readState()
+		require.ErrorIs(t, firstError, pageError)
+		require.Equal(t, []string{"first"}, firstAttempt)
+		require.False(t, periodic.HasSynced())
+
+		time.Sleep(retry + retry/10)
+		synctest.Wait()
+		requested, delivered, _ := readState()
+		require.Equal(t, []string{"", "page-2", "", "page-2"}, requested)
+		require.Equal(t, []string{"first", "first", "second"}, delivered)
+		require.False(t, periodic.HasSynced(), "the last page is still being dispatched")
+		close(finish)
+		synctest.Wait()
+		require.True(t, periodic.HasSynced())
+	})
 }
 
 type periodicListRequest struct {
