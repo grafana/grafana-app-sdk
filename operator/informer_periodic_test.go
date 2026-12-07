@@ -464,7 +464,6 @@ func TestStreamingPeriodicListRetriesFromFirstPage(t *testing.T) {
 			}
 			assert.Equal(t, "page-2", opts.Continue)
 			if len(tokens) == 2 {
-				assert.Equal(t, []string{"first"}, additions, "dispatch page one before asking for page two")
 				return pageError
 			}
 			into.SetItems([]resource.Object{second})
@@ -488,19 +487,20 @@ func TestStreamingPeriodicListRetriesFromFirstPage(t *testing.T) {
 		periodic, ok := informer.(*PeriodicInformer)
 		require.True(t, ok, "expected a periodic informer, got %T", informer)
 
-		finish := make(chan struct{})
+		releaseFirst, releaseLast := make(chan struct{}), make(chan struct{})
 		require.NoError(t, informer.AddEventHandler(&SimpleWatcher{AddFunc: func(ctx context.Context, obj resource.Object) error {
 			mu.Lock()
 			additions = append(additions, obj.GetName())
 			mu.Unlock()
+			release := releaseLast
 			if obj.GetName() == "first" {
 				assert.Equal(t, created, obj.GetCreationTimestamp())
 				assert.Equal(t, map[string]any{"body": "from LIST"}, obj.GetSpec())
-			} else {
-				select {
-				case <-finish:
-				case <-ctx.Done():
-				}
+				release = releaseFirst
+			}
+			select {
+			case <-release:
+			case <-ctx.Done():
 			}
 			return nil
 		}}))
@@ -512,6 +512,11 @@ func TestStreamingPeriodicListRetriesFromFirstPage(t *testing.T) {
 			assert.NoError(t, <-done)
 		}()
 		synctest.Wait()
+		requested, delivered, _ := readState()
+		require.Equal(t, []string{"first"}, delivered)
+		require.Equal(t, []string{""}, requested, "page two waits for the first handler to return")
+		close(releaseFirst)
+		synctest.Wait()
 		_, firstAttempt, firstError := readState()
 		require.ErrorIs(t, firstError, pageError)
 		require.Equal(t, []string{"first"}, firstAttempt)
@@ -519,11 +524,11 @@ func TestStreamingPeriodicListRetriesFromFirstPage(t *testing.T) {
 
 		time.Sleep(retry + retry/10)
 		synctest.Wait()
-		requested, delivered, _ := readState()
+		requested, delivered, _ = readState()
 		require.Equal(t, []string{"", "page-2", "", "page-2"}, requested)
 		require.Equal(t, []string{"first", "first", "second"}, delivered)
 		require.False(t, periodic.HasSynced(), "the last page is still being dispatched")
-		close(finish)
+		close(releaseLast)
 		synctest.Wait()
 		require.True(t, periodic.HasSynced())
 	})
