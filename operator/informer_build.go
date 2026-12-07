@@ -51,6 +51,7 @@ func BuildInformer(req InformerRequest) (Informer, error) {
 // Experimental: this API may change in a minor release.
 func BuildInformerWithSelection(req InformerRequest) (InformerChoice, error) {
 	req.Options.WatchNeeds = req.Options.WatchNeeds.WithDefaults()
+	req.Options.hasOpinionatedHandler = req.Options.hasOpinionatedHandler || req.Opinionated
 	if err := req.validate(); err != nil {
 		return InformerChoice{}, err
 	}

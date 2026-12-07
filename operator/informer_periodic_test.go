@@ -136,6 +136,57 @@ func TestPeriodicInformer_ProvidesAResyncAndNothingLive(t *testing.T) {
 	}.SatisfiedBy(provided), "a kind which also acts on changes needs a mechanism with a live channel")
 }
 
+func TestPeriodicListHonorsResyncIgnore(t *testing.T) {
+	observed, deleting, pending := listerObj("observed"), listerObj("deleting"), listerObj("pending")
+	observed.SetGeneration(2)
+	deleting.SetGeneration(2)
+	now := metav1.Now()
+	deleting.SetDeletionTimestamp(&now)
+	pending.SetGeneration(3)
+
+	client := keyListerFallbackClient{list: func(_ context.Context, _ string, _ resource.ListOptions, into resource.ListObject) error {
+		into.SetItems([]resource.Object{observed, deleting, pending})
+		return nil
+	}}
+	for _, mechanism := range []struct {
+		name  string
+		build InformerMechanism
+	}{
+		{name: "complete LIST", build: NewPeriodicList(PeriodicListOptions{})},
+		{name: "streaming LIST", build: NewStreamingPeriodicList(PeriodicListOptions{})},
+	} {
+		t.Run(mechanism.name, func(t *testing.T) {
+			for _, handler := range []struct {
+				name        string
+				opinionated bool
+				want        []string
+			}{
+				{name: "plain", want: []string{"deleting", "pending"}},
+				{name: "opinionated", opinionated: true, want: []string{"observed", "deleting", "pending"}},
+			} {
+				t.Run(handler.name, func(t *testing.T) {
+					informer, err := BuildInformer(InformerRequest{
+						Kind:        listerTestKind,
+						Clients:     keyListerClientGenerator{Client: client},
+						Selector:    NewInformerSelector(nil, mechanism.build),
+						Opinionated: handler.opinionated,
+						Options: InformerOptions{WatchNeeds: WatchOptions{Resync: &WatchResyncOptions{
+							Ignore: AlreadyObserved(func(resource.Object) (int64, bool) { return 2, true }),
+						}}},
+					})
+					require.NoError(t, err)
+					periodic, ok := informer.(*PeriodicInformer)
+					require.True(t, ok, "expected a periodic informer, got %T", informer)
+					watcher := &addRecordingWatcher{}
+					require.NoError(t, informer.AddEventHandler(watcher))
+					require.NoError(t, periodic.sweep(t.Context()))
+					require.Equal(t, handler.want, watcher.addedNames())
+				})
+			}
+		})
+	}
+}
+
 // Every pass delivers every listed object as an add, unchanged objects included: re-delivery is what re-triggers
 // cadence-driven work.
 func TestPeriodicInformer_ResyncsOnCadence(t *testing.T) {
@@ -655,6 +706,7 @@ func TestPeriodicKeysListSelectionAndDelivery(t *testing.T) {
 				ListWatchOptions: query,
 				WatchNeeds: WatchOptions{Resync: &WatchResyncOptions{
 					Detail: WatchDetailIdentity, Interval: interval, ListPageSize: pageSize,
+					Ignore: func(resource.Object) bool { return true },
 				}},
 				ErrorHandler: func(_ context.Context, err error) {
 					fixture.mu.Lock()

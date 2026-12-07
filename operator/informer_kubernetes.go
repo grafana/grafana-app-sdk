@@ -114,6 +114,9 @@ type InformerOptions struct {
 	//
 	// Experimental: this API may change in a minor release.
 	WatchNeeds WatchOptions
+
+	// Opinionated handlers need deliveries to set up missing finalizers.
+	hasOpinionatedHandler bool
 }
 
 // ResyncOptions is the resync an informer built from these options should run, and the page size any listing it

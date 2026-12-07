@@ -27,6 +27,8 @@ type PeriodicListOptions struct {
 }
 
 // NewPeriodicList offers scheduled delivery of full objects from a paginated LIST.
+// Plain handlers can use WatchResyncOptions.Ignore to skip objects based on their
+// current state. Objects being deleted still reach the handler.
 func NewPeriodicList(defaults PeriodicListOptions) InformerMechanism {
 	return newPeriodicList(defaults, func(lister *clientLister) periodicListDelivery {
 		return completeListDelivery(lister)
@@ -38,6 +40,7 @@ func NewPeriodicList(defaults PeriodicListOptions) InformerMechanism {
 // reports synced once the first complete sweep has been dispatched. A failure
 // on a later page leaves earlier deliveries in place. A retry starts at the
 // first page, so handlers may receive the same objects again.
+// It applies WatchResyncOptions.Ignore the same way as NewPeriodicList.
 func NewStreamingPeriodicList(defaults PeriodicListOptions) InformerMechanism {
 	return newPeriodicList(defaults, func(lister *clientLister) periodicListDelivery {
 		return lister.stream
@@ -52,7 +55,14 @@ func newPeriodicList(defaults PeriodicListOptions, deliveryFor func(*clientListe
 		if err != nil {
 			return nil, err
 		}
-		return newPeriodicInformer(kind, deliveryFor(lister), periodicOptions(opts, defaults), WatchDetailFullObject)
+		informer, err := newPeriodicInformer(kind, deliveryFor(lister), periodicOptions(opts, defaults), WatchDetailFullObject)
+		if err != nil {
+			return nil, err
+		}
+		if resync := opts.WatchNeeds.Resync; resync != nil && !opts.hasOpinionatedHandler {
+			informer.ignore = resync.Ignore
+		}
+		return informer, nil
 	})
 }
 
@@ -90,6 +100,7 @@ type PeriodicInformer struct {
 	list   periodicListDelivery
 	opts   PeriodicInformerOptions
 	detail WatchDetail
+	ignore WatchIgnoreFunc
 
 	mu       sync.Mutex
 	handlers []ResourceWatcher
@@ -234,6 +245,12 @@ func (p *PeriodicInformer) sweep(ctx context.Context) error {
 
 func (p *PeriodicInformer) dispatch(ctx context.Context, objects []resource.Object) error {
 	for _, obj := range objects {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if p.ignore.Ignores(obj) {
+			continue
+		}
 		for _, handler := range p.handlers {
 			if err := ctx.Err(); err != nil {
 				return err
