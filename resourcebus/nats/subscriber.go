@@ -144,6 +144,9 @@ func (s *subscriber) Subscribe(
 		raw, err = s.conn.SubscribeSync(subject)
 	} else {
 		raw, err = s.conn.QueueSubscribeSync(subject, queue)
+		if errors.Is(err, natsclient.ErrBadQueueName) {
+			err = fmt.Errorf("%w: %w", resourcebus.ErrSubscriptionRejected, err)
+		}
 	}
 	if err != nil {
 		s.conn.RemoveStatusListener(changes)
