@@ -167,6 +167,55 @@ func TestAppDoesNotReportFailedInformerRegistration(t *testing.T) {
 	assert.Empty(t, selections)
 }
 
+func TestAppDisablesResyncIgnoreWhenHandlersShareAKind(t *testing.T) {
+	kind := testKind()
+	resync := &operator.WatchResyncOptions{Ignore: func(resource.Object) bool { return true }}
+	plain := AppUnmanagedKind{
+		Kind:       kind,
+		Reconciler: &Reconciler{},
+		ReconcileOptions: UnmanagedKindReconcileOptions{
+			Namespace:  "plain",
+			WatchNeeds: operator.WatchOptions{Resync: resync},
+		},
+	}
+	opinionated := AppUnmanagedKind{
+		Kind:       kind,
+		Reconciler: &Reconciler{},
+		ReconcileOptions: UnmanagedKindReconcileOptions{
+			Namespace:      "opinionated",
+			UseOpinionated: true,
+			WatchNeeds:     operator.WatchOptions{Resync: &operator.WatchResyncOptions{}},
+		},
+	}
+	for _, tt := range []struct {
+		name    string
+		kinds   []AppUnmanagedKind
+		ignored bool
+	}{
+		{name: "only plain", kinds: []AppUnmanagedKind{plain}, ignored: true},
+		{name: "plain registered first", kinds: []AppUnmanagedKind{plain, opinionated}},
+		{name: "opinionated registered first", kinds: []AppUnmanagedKind{opinionated, plain}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var ignoresPlainKind bool
+			_, err := NewApp(AppConfig{
+				UnmanagedKinds: tt.kinds,
+				InformerConfig: AppInformerConfig{
+					InformerSupplier: func(_ resource.Kind, _ resource.ClientGenerator, opts operator.InformerOptions) (operator.Informer, error) {
+						if opts.ListWatchOptions.Namespace == "plain" {
+							ignoresPlainKind = opts.WatchNeeds.Resync.Ignore != nil
+						}
+						return &statedInformer{provides: operator.WatchOptions{Resync: &operator.WatchResyncOptions{}}}, nil
+					},
+				},
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tt.ignored, ignoresPlainKind)
+			assert.NotNil(t, resync.Ignore, "preserve the caller's declaration")
+		})
+	}
+}
+
 func TestApp_WatchOptions(t *testing.T) {
 	// Each mechanism is labelled so a kind served by the API watch is told apart from one served by an offer which
 	// provides the same options.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"sync"
 	"time"
 
@@ -27,8 +28,9 @@ type PeriodicListOptions struct {
 }
 
 // NewPeriodicList offers scheduled delivery of full objects from a paginated LIST.
-// Plain handlers can use WatchResyncOptions.Ignore to skip objects based on their
-// current state. Objects being deleted still reach the handler.
+// When built for plain handlers through BuildInformer, it applies
+// WatchResyncOptions.Ignore to the current object. Objects being deleted still
+// reach the handler.
 func NewPeriodicList(defaults PeriodicListOptions) InformerMechanism {
 	return newPeriodicList(defaults, func(lister *clientLister) periodicListDelivery {
 		return completeListDelivery(lister)
@@ -59,7 +61,7 @@ func newPeriodicList(defaults PeriodicListOptions, deliveryFor func(*clientListe
 		if err != nil {
 			return nil, err
 		}
-		if resync := opts.WatchNeeds.Resync; resync != nil && !opts.hasOpinionatedHandler {
+		if resync := opts.WatchNeeds.Resync; resync != nil && opts.handlerMode == plainInformerHandler {
 			informer.ignore = resync.Ignore
 		}
 		return informer, nil
@@ -247,6 +249,11 @@ func (p *PeriodicInformer) dispatch(ctx context.Context, objects []resource.Obje
 	for _, obj := range objects {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		value := reflect.ValueOf(obj)
+		if obj == nil || (value.Kind() == reflect.Pointer && value.IsNil()) {
+			p.opts.ErrorHandler(ctx, ErrNilObject)
+			continue
 		}
 		if p.ignore.Ignores(obj) {
 			continue

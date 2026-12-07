@@ -187,6 +187,48 @@ func TestPeriodicListHonorsResyncIgnore(t *testing.T) {
 	}
 }
 
+func TestPeriodicListDirectConstructionLeavesIgnoreDisabled(t *testing.T) {
+	client := keyListerFallbackClient{list: func(_ context.Context, _ string, _ resource.ListOptions, into resource.ListObject) error {
+		into.SetItems([]resource.Object{listerObj("needs-finalizer")})
+		return nil
+	}}
+	informer, err := NewPeriodicList(PeriodicListOptions{}).NewInformer(listerTestKind,
+		keyListerClientGenerator{Client: client}, InformerOptions{WatchNeeds: WatchOptions{Resync: &WatchResyncOptions{
+			Ignore: func(resource.Object) bool { return true },
+		}}})
+	require.NoError(t, err)
+	watcher := &addRecordingWatcher{}
+	require.NoError(t, informer.AddEventHandler(watcher))
+	require.NoError(t, informer.(*PeriodicInformer).sweep(t.Context()))
+	require.Equal(t, []string{"needs-finalizer"}, watcher.addedNames())
+}
+
+func TestStreamingPeriodicListReportsNilItemsAndContinues(t *testing.T) {
+	var typedNil *resource.UntypedObject
+	client := keyListerFallbackClient{list: func(_ context.Context, _ string, _ resource.ListOptions, into resource.ListObject) error {
+		into.SetItems([]resource.Object{nil, typedNil, listerObj("valid")})
+		return nil
+	}}
+	var reported []error
+	informer, err := BuildInformer(InformerRequest{
+		Kind:     listerTestKind,
+		Clients:  keyListerClientGenerator{Client: client},
+		Selector: NewInformerSelector(nil, NewStreamingPeriodicList(PeriodicListOptions{})),
+		Options: InformerOptions{
+			WatchNeeds: WatchOptions{Resync: &WatchResyncOptions{Ignore: func(resource.Object) bool { return false }}},
+			ErrorHandler: func(_ context.Context, err error) {
+				reported = append(reported, err)
+			},
+		},
+	})
+	require.NoError(t, err)
+	watcher := &addRecordingWatcher{}
+	require.NoError(t, informer.AddEventHandler(watcher))
+	require.NotPanics(t, func() { assert.NoError(t, informer.(*PeriodicInformer).sweep(t.Context())) })
+	require.Equal(t, []error{ErrNilObject, ErrNilObject}, reported)
+	require.Equal(t, []string{"valid"}, watcher.addedNames())
+}
+
 // Every pass delivers every listed object as an add, unchanged objects included: re-delivery is what re-triggers
 // cadence-driven work.
 func TestPeriodicInformer_ResyncsOnCadence(t *testing.T) {
