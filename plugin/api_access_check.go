@@ -57,10 +57,10 @@ type apiAccessCheck struct {
 }
 
 // newAPIAccessCheck returns the check for manifest, reading the CAP token and
-// token exchange URL from the environment, or nil if the manifest asks for no
-// permissions on kinds it does not own.
+// token exchange URL from the environment, or nil if the manifest requests no
+// permissions on kinds it does not own: then no CAP token is needed.
 func newAPIAccessCheck(manifest app.ManifestData) health.Check {
-	if !hasExtraPermissions(manifest) {
+	if !requestsPermissions(manifest) {
 		return nil
 	}
 	check := &apiAccessCheck{
@@ -85,9 +85,21 @@ func newAPIAccessCheck(manifest app.ManifestData) health.Check {
 	return check
 }
 
-func hasExtraPermissions(manifest app.ManifestData) bool {
+// requestsPermissions reports whether the manifest's ExtraPermissions request
+// any action.
+func requestsPermissions(manifest app.ManifestData) bool {
 	p := manifest.ExtraPermissions
-	return p != nil && (len(p.AccessKinds) > 0 || len(p.DelegatedAccessKinds) > 0)
+	if p == nil {
+		return false
+	}
+	for _, list := range [][]app.KindPermission{p.AccessKinds, p.DelegatedAccessKinds} {
+		for _, kind := range list {
+			if len(kind.Actions) > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (*apiAccessCheck) HealthCheckName() string { return apiAccessCheckName }

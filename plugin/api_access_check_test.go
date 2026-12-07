@@ -79,8 +79,14 @@ func testAPIAccessCheck(manifest app.ManifestData, exchanger authn.TokenExchange
 }
 
 func TestNewAPIAccessCheckWithoutPermissions(t *testing.T) {
+	// No CAP token is needed for a manifest that requests nothing.
 	assert.Nil(t, newAPIAccessCheck(manifestWith(nil)))
 	assert.Nil(t, newAPIAccessCheck(manifestWith(&app.Permissions{})))
+	assert.Nil(t, newAPIAccessCheck(manifestWith(&app.Permissions{
+		AccessKinds:          []app.KindPermission{folders()},
+		DelegatedAccessKinds: []app.KindPermission{dashboards()},
+	})), "kinds without actions request nothing")
+	assert.NotNil(t, newAPIAccessCheck(manifestWith(&app.Permissions{DelegatedAccessKinds: []app.KindPermission{dashboards("get")}})))
 }
 
 func TestNewAPIAccessCheckConfiguration(t *testing.T) {
@@ -120,6 +126,11 @@ func TestAPIAccessCheck(t *testing.T) {
 			name:        "every action granted",
 			permissions: &app.Permissions{AccessKinds: []app.KindPermission{folders("get", "list")}},
 			granted:     []string{"folder.grafana.app/folders:get"},
+		},
+		{
+			name:        "the policy may grant more than requested",
+			permissions: &app.Permissions{AccessKinds: []app.KindPermission{folders("get")}},
+			granted:     []string{"folder.grafana.app/folders:get", "folder.grafana.app/folders:create", "dashboard.grafana.app:*"},
 		},
 		{
 			name:        "granted by wildcards",
@@ -171,7 +182,7 @@ func TestAPIAccessCheck(t *testing.T) {
 				DelegatedAccessKinds: []app.KindPermission{dashboards("get")},
 			},
 			granted:   []string{"agenthub.ext.grafana.app/agents:get"},
-			delegated: []string{"agenthub.ext.grafana.app:*", "dashboard.grafana.app/dashboards:get", "plugins.app:access"},
+			delegated: []string{"agenthub.ext.grafana.app:*", "dashboard.grafana.app/dashboards:*", "plugins.app:access", "folder.grafana.app/folders:get"},
 		},
 		{
 			name: "app access is matched exactly",
