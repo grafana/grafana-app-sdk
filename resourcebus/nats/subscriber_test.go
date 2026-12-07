@@ -389,6 +389,28 @@ func TestSubscriberRejectsInvalidConfiguration(t *testing.T) {
 	_, err = bus.Subscribe(t.Context(), testGVR, "invalid namespace", handler)
 	require.ErrorIs(t, err, resourcebus.ErrSubscriptionRejected)
 	require.Zero(t, conn.NumSubscriptions())
+
+	for _, tc := range []struct {
+		name  string
+		queue string
+	}{
+		{name: "empty queue name"},
+		{name: "queue name with whitespace", queue: "existing workers"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := connect(t, url)
+			bus, err := natsbus.NewSubscriber(conn, subjectFor, decode, natsbus.WithQueueGroupName(
+				func(string, schema.GroupVersionResource, string) string { return tc.queue },
+			))
+			require.NoError(t, err)
+
+			sub, err := bus.Subscribe(t.Context(), testGVR, "default", handler,
+				resourcebus.WithGroup(resourcebus.Group{Name: "workers", Delivery: resourcebus.GroupDeliveryRoundRobin}))
+			require.ErrorIs(t, err, resourcebus.ErrSubscriptionRejected)
+			require.Nil(t, sub)
+			require.Zero(t, conn.NumSubscriptions())
+		})
+	}
 }
 
 func TestMalformedSubjectLeavesSharedConnectionOpen(t *testing.T) {
