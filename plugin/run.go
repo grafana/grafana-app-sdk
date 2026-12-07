@@ -61,8 +61,10 @@ import (
 //
 //	err = plugin.Run(myapp.Provider(), plugin.WithKubeConfig(kubeConfig))
 //
-// In the plugin SDK's server mode, the plugin reports ready once the App's
-// health checks pass, and those of its runner. If the manifest has
+// Run gives the plugin SDK a readiness check, which it reports over
+// grpc.health.v1 in every mode, whether Grafana starts the plugin or it runs as
+// its own service (and on /readyz in server mode). The plugin is ready once the
+// App's health checks pass, and those of its runner. If the manifest has
 // ExtraPermissions, it must also have a Cloud Access Policy token
 // (GF_API_ACCESS_CAP_TOKEN and GF_API_ACCESS_TOKEN_EXCHANGE_URL), even with
 // WithKubeConfig, whose policy allows the token exchange audiences and grants
@@ -305,7 +307,7 @@ func startRunner(runner app.Runnable, cfg *runConfig) (stop func(), started bool
 	}, true
 }
 
-// readinessCheck reports the plugin ready, in the plugin SDK's server mode,
+// readinessCheck reports the plugin ready, over grpc.health.v1 in every mode,
 // once checks pass, then the App's health checks, and those of the runner that
 // was started, if any, such as informers that have synced.
 func readinessCheck(a app.App, startedRunner app.Runnable, checks ...health.Check) func(context.Context) error {
