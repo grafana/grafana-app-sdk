@@ -466,16 +466,14 @@ func (c *InformerController) informerAddFunc(resourceKind string) func(context.C
 			reconcilers = c.reconcilers.snapshot(resourceKind)
 			ignoreWatchers = ignoredPeriodicHandlers(watchers, obj)
 			ignoreReconcilers = ignoredPeriodicHandlers(reconcilers, obj)
+			c.dequeueIgnoredAdds(resourceKind, obj, ignoreWatchers, ignoreReconcilers)
 		}
 		// Handle all watchers for the add for this resource kind
 		for idx, registration := range watchers {
-			// Generate the unique key for this object
-			retryKey := c.keyForWatcherEvent(resourceKind, idx, obj)
-
 			if ignoreWatchers != nil && ignoreWatchers[idx] {
-				c.dequeueIgnoredAddIfStale(retryKey, obj)
 				continue
 			}
+			retryKey := c.keyForWatcherEvent(resourceKind, idx, obj)
 			c.dequeueIfRequired(retryKey, obj, ResourceActionCreate)
 
 			// Do the watcher's Add, check for error
@@ -500,13 +498,10 @@ func (c *InformerController) informerAddFunc(resourceKind string) func(context.C
 			reconcilers = c.reconcilers.snapshot(resourceKind)
 		}
 		for idx, registration := range reconcilers {
-			// Generate the unique key for this object
-			retryKey := c.keyForReconcilerEvent(resourceKind, idx, obj)
-
 			if ignoreReconcilers != nil && ignoreReconcilers[idx] {
-				c.dequeueIgnoredAddIfStale(retryKey, obj)
 				continue
 			}
+			retryKey := c.keyForReconcilerEvent(resourceKind, idx, obj)
 			c.dequeueIfRequired(retryKey, obj, ResourceActionCreate)
 
 			// Do the reconciler's add, check for error or a response with a specified RetryAfter
@@ -520,10 +515,27 @@ func (c *InformerController) informerAddFunc(resourceKind string) func(context.C
 	}
 }
 
-func (c *InformerController) dequeueIgnoredAddIfStale(retryKey string, obj resource.Object) {
+func (c *InformerController) dequeueIgnoredAdds(resourceKind string, obj resource.Object, watchers, reconcilers []bool) {
 	// An ignored delivery cannot replace pending work. An explicit policy may
-	// still drop stale retries. Check for legacy retries before taking a per-key lock.
-	if c.RetryDequeuePolicy != nil && (c.retryProcessor != nil || c.toRetry.KeySize(retryKey) > 0) {
+	// still drop stale retries based on the object as listed.
+	if c.RetryDequeuePolicy == nil {
+		return
+	}
+	for idx, ignored := range watchers {
+		if ignored {
+			c.dequeueIgnoredAddIfStale(c.keyForWatcherEvent(resourceKind, idx, obj), obj)
+		}
+	}
+	for idx, ignored := range reconcilers {
+		if ignored {
+			c.dequeueIgnoredAddIfStale(c.keyForReconcilerEvent(resourceKind, idx, obj), obj)
+		}
+	}
+}
+
+func (c *InformerController) dequeueIgnoredAddIfStale(retryKey string, obj resource.Object) {
+	// Check for legacy retries before taking a per-key lock.
+	if c.retryProcessor != nil || c.toRetry.KeySize(retryKey) > 0 {
 		c.dequeueIfRequired(retryKey, obj, ResourceActionCreate)
 	}
 }

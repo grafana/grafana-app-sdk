@@ -324,6 +324,46 @@ func TestPeriodicListPreservesRetriesUnlessExplicitlyStale(t *testing.T) {
 	assert.Equal(t, 1, reconcilerCalls)
 }
 
+func TestPeriodicListChecksSkippedRetriesBeforeHandlersMutateObject(t *testing.T) {
+	const key = "widgets"
+	queued := listerObj("item")
+	queued.SetGeneration(1)
+	var listed resource.Object = queued
+	informer, err := newPeriodicInformer(listerTestKind, func(_ context.Context, deliver func([]resource.Object) error) error {
+		return deliver([]resource.Object{listed})
+	}, PeriodicInformerOptions{}, WatchDetailFullObject)
+	require.NoError(t, err)
+	controller := NewInformerController(InformerControllerConfig{})
+	controller.ErrorHandler = nil
+	controller.RetryDequeuePolicy = OpinionatedRetryDequeuePolicy
+	require.NoError(t, controller.AddInformer(informer, key))
+	skip := func(obj resource.Object) bool { return obj.GetAnnotations()["observed"] == "true" }
+	require.NoError(t, controller.AddWatcher(&SimpleWatcher{AddFunc: func(_ context.Context, obj resource.Object) error {
+		if skip(obj) {
+			obj.SetGeneration(2)
+		}
+		return nil
+	}}, key))
+	require.NoError(t, controller.AddWatcherWithResyncIgnore(&SimpleWatcher{AddFunc: func(context.Context, resource.Object) error {
+		return errors.New("retry watcher")
+	}}, key, skip))
+	require.NoError(t, controller.AddReconcilerWithResyncIgnore(&SimpleReconciler{ReconcileFunc: func(context.Context, ReconcileRequest) (ReconcileResult, error) {
+		return ReconcileResult{}, errors.New("retry reconciler")
+	}}, key, skip))
+	watcherKey := controller.keyForWatcherEvent(key, 1, queued)
+	reconcilerKey := controller.keyForReconcilerEvent(key, 0, queued)
+	require.NoError(t, informer.sweep(t.Context()))
+	require.Equal(t, 1, controller.toRetry.KeySize(watcherKey))
+	require.Equal(t, 1, controller.toRetry.KeySize(reconcilerKey))
+
+	listed = queued.Copy()
+	listed.SetAnnotations(map[string]string{"observed": "true"})
+	require.NoError(t, informer.sweep(t.Context()))
+	require.EqualValues(t, 2, listed.GetGeneration())
+	assert.Equal(t, 1, controller.toRetry.KeySize(watcherKey))
+	assert.Equal(t, 1, controller.toRetry.KeySize(reconcilerKey))
+}
+
 func TestStreamingPeriodicListReportsNilItemsAndContinues(t *testing.T) {
 	var typedNil *resource.UntypedObject
 	client := keyListerFallbackClient{list: func(_ context.Context, _ string, _ resource.ListOptions, into resource.ListObject) error {
