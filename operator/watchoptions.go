@@ -52,8 +52,9 @@ type WatchResyncOptions struct {
 	// ignores it.
 	ListPageSize int64
 	// Ignore asks a handler to skip an object during a resync based on the
-	// current object alone. simple.App registers this predicate for plain
-	// handlers on full-object periodic LIST deliveries.
+	// current object alone. simple.App registers this predicate on full-object
+	// periodic LIST deliveries. For an opinionated handler it skips only objects
+	// that already carry the handler's finalizer.
 	// Direct callers register it with PeriodicInformer.AddEventHandlerWithResyncOptions,
 	// InformerController.AddWatcherWithResyncOptions, or InformerController.AddReconcilerWithResyncOptions.
 	// A skipped delivery never cancels the handler's pending retries, including a
