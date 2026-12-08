@@ -156,43 +156,26 @@ func TestPeriodicListHonorsResyncIgnore(t *testing.T) {
 		{name: "streaming LIST", build: NewStreamingPeriodicList(PeriodicListOptions{})},
 	} {
 		t.Run(mechanism.name, func(t *testing.T) {
-			for _, handler := range []struct {
-				name          string
-				opinionated   bool
-				disableIgnore bool
-				want          []string
-			}{
-				{name: "plain", want: []string{"deleting", "pending"}},
-				{name: "opinionated", opinionated: true, want: []string{"observed", "deleting", "pending"}},
-				{name: "filter disabled", disableIgnore: true, want: []string{"observed", "deleting", "pending"}},
-			} {
-				t.Run(handler.name, func(t *testing.T) {
-					informer, err := BuildInformer(InformerRequest{
-						Kind:        listerTestKind,
-						Clients:     keyListerClientGenerator{Client: client},
-						Selector:    NewInformerSelector(nil, mechanism.build),
-						Opinionated: handler.opinionated,
-						Options: InformerOptions{
-							DisableResyncIgnore: handler.disableIgnore,
-							WatchNeeds: WatchOptions{Resync: &WatchResyncOptions{
-								Ignore: AlreadyObserved(func(resource.Object) (int64, bool) { return 2, true }),
-							}},
-						},
-					})
-					require.NoError(t, err)
-					periodic, ok := informer.(*PeriodicInformer)
-					require.True(t, ok, "expected a periodic informer, got %T", informer)
-					watcher := &addRecordingWatcher{}
-					require.NoError(t, informer.AddEventHandler(watcher))
-					require.NoError(t, periodic.sweep(t.Context()))
-					require.Equal(t, handler.want, watcher.addedNames())
-				})
-			}
+			ignore := AlreadyObserved(func(resource.Object) (int64, bool) { return 2, true })
+			informer, err := BuildInformer(InformerRequest{
+				Kind:     listerTestKind,
+				Clients:  keyListerClientGenerator{Client: client},
+				Selector: NewInformerSelector(nil, mechanism.build),
+				Options:  InformerOptions{WatchNeeds: WatchOptions{Resync: &WatchResyncOptions{Ignore: ignore}}},
+			})
+			require.NoError(t, err)
+			periodic := informer.(*PeriodicInformer)
+			filtered, all := &addRecordingWatcher{}, &addRecordingWatcher{}
+			require.NoError(t, periodic.AddEventHandlerWithResyncIgnore(filtered, ignore))
+			require.NoError(t, periodic.AddEventHandler(all))
+			require.NoError(t, periodic.sweep(t.Context()))
+			assert.Equal(t, []string{"deleting", "pending"}, filtered.addedNames())
+			assert.Equal(t, []string{"observed", "deleting", "pending"}, all.addedNames())
 		})
 	}
 }
 
-func TestPeriodicListFiltersOnlyASinglePlainControllerHandler(t *testing.T) {
+func TestPeriodicListIgnoreBelongsToTheControllerRegistration(t *testing.T) {
 	for _, opinionated := range []bool{false, true} {
 		name := "second plain handler"
 		if opinionated {
@@ -215,9 +198,9 @@ func TestPeriodicListFiltersOnlyASinglePlainControllerHandler(t *testing.T) {
 			})
 			require.NoError(t, err)
 			controller := NewInformerController(InformerControllerConfig{})
-			require.NoError(t, controller.AddInformer(informer, key))
+			require.NoError(t, controller.AddInformer(&wrappingPeriodicInformer{informer.(*PeriodicInformer)}, key))
 			first := &addRecordingWatcher{}
-			require.NoError(t, controller.AddWatcher(first, key))
+			require.NoError(t, controller.AddWatcherWithResyncIgnore(first, key, func(resource.Object) bool { return true }))
 			sweep := informer.(*PeriodicInformer).sweep
 			require.NoError(t, sweep(t.Context()))
 			require.Empty(t, first.addedNames(), "a single plain handler can use Ignore")
@@ -238,37 +221,107 @@ func TestPeriodicListFiltersOnlyASinglePlainControllerHandler(t *testing.T) {
 				}, "example.grafana.app/widget")
 				require.NoError(t, err)
 				reconciler.Wrap(plain)
-				recipient = reconciler
+				recipient = &struct{ *OpinionatedReconciler }{reconciler}
 			}
 			require.NoError(t, controller.AddReconciler(recipient, key))
 			require.NoError(t, sweep(t.Context()))
-			require.Equal(t, []string{"already-observed"}, first.addedNames())
+			require.Empty(t, first.addedNames(), "the opt-in applies only to the first handler")
 			require.Equal(t, []string{"already-observed"}, reconciled)
 
 			if opinionated {
 				require.Equal(t, 1, patches, "the late reconciler can install its finalizer")
-				controller.RemoveWatcher(first, key)
-				require.NoError(t, sweep(t.Context()))
-				require.Len(t, reconciled, 2, "a sole opinionated handler still gets the object")
 			}
+			controller.RemoveWatcher(first, key)
+			require.NoError(t, sweep(t.Context()))
+			require.Len(t, reconciled, 2, "the removed handler's filter does not follow the object")
 		})
 	}
 }
 
-func TestPeriodicListDirectConstructionLeavesIgnoreDisabled(t *testing.T) {
-	client := keyListerFallbackClient{list: func(_ context.Context, _ string, _ resource.ListOptions, into resource.ListObject) error {
-		into.SetItems([]resource.Object{listerObj("needs-finalizer")})
+type wrappingPeriodicInformer struct{ *PeriodicInformer }
+
+func (i *wrappingPeriodicInformer) AddEventHandler(watcher ResourceWatcher) error {
+	return i.PeriodicInformer.AddEventHandler(&SimpleWatcher{AddFunc: watcher.Add})
+}
+
+func TestPeriodicListEvaluatesAllPredicatesBeforeCallingHandlers(t *testing.T) {
+	obj := listerObj("item")
+	informer, err := NewPeriodicInformer(listerTestKind, staticLister(obj), PeriodicInformerOptions{})
+	require.NoError(t, err)
+	controller := NewInformerController(InformerControllerConfig{})
+	const key = "widgets"
+	require.NoError(t, controller.AddInformer(informer, key))
+	require.NoError(t, controller.AddWatcher(&SimpleWatcher{AddFunc: func(_ context.Context, obj resource.Object) error {
+		obj.SetAnnotations(map[string]string{"observed": "true"})
+		return nil
+	}}, key))
+
+	calls := 0
+	reconciler := &SimpleReconciler{ReconcileFunc: func(context.Context, ReconcileRequest) (ReconcileResult, error) {
+		calls++
+		return ReconcileResult{}, nil
+	}}
+	require.NoError(t, controller.AddReconcilerWithResyncIgnore(reconciler, key, func(obj resource.Object) bool {
+		return obj.GetAnnotations()["observed"] == "true"
+	}))
+	require.NoError(t, informer.sweep(t.Context()))
+	assert.Equal(t, 1, calls, "the predicate uses the LIST object before the watcher changes it")
+}
+
+func TestPeriodicListPreservesRetriesUnlessExplicitlyStale(t *testing.T) {
+	const key = "widgets"
+	older := listerObj("item")
+	older.SetGeneration(1)
+	current := older.Copy()
+	current.SetGeneration(2)
+	listed := current
+	client := keyListerFallbackClient{list: func(_ context.Context, _ string, _ resource.ListOptions, list resource.ListObject) error {
+		list.SetItems([]resource.Object{listed})
 		return nil
 	}}
-	informer, err := NewPeriodicList(PeriodicListOptions{}).NewInformer(listerTestKind,
-		keyListerClientGenerator{Client: client}, InformerOptions{WatchNeeds: WatchOptions{Resync: &WatchResyncOptions{
-			Ignore: func(resource.Object) bool { return true },
-		}}})
+	lister, err := NewClientLister(client, listerTestKind, ClientListerOptions{})
 	require.NoError(t, err)
-	watcher := &addRecordingWatcher{}
-	require.NoError(t, informer.AddEventHandler(watcher))
-	require.NoError(t, informer.(*PeriodicInformer).sweep(t.Context()))
-	require.Equal(t, []string{"needs-finalizer"}, watcher.addedNames())
+	informer, err := NewPeriodicInformer(listerTestKind, lister, PeriodicInformerOptions{})
+	require.NoError(t, err)
+	controller := NewInformerController(InformerControllerConfig{})
+	controller.ErrorHandler = nil
+	require.NoError(t, controller.AddInformer(informer, key))
+	retry := errors.New("retry")
+	skip := AlreadyObserved(func(resource.Object) (int64, bool) { return 2, true })
+	watcherCalls, reconcilerCalls := 0, 0
+	require.NoError(t, controller.AddWatcherWithResyncIgnore(&SimpleWatcher{AddFunc: func(context.Context, resource.Object) error {
+		watcherCalls++
+		return retry
+	}}, key, skip))
+	require.NoError(t, controller.AddReconcilerWithResyncIgnore(&SimpleReconciler{ReconcileFunc: func(context.Context, ReconcileRequest) (ReconcileResult, error) {
+		reconcilerCalls++
+		delay := time.Hour
+		return ReconcileResult{RequeueAfter: &delay}, nil
+	}}, key, skip))
+	watcherKey := controller.keyForWatcherEvent(key, 0, current)
+	reconcilerKey := controller.keyForReconcilerEvent(key, 0, current)
+
+	controller.RetryDequeuePolicy = OpinionatedRetryDequeuePolicy
+	require.NoError(t, informer.sweep(t.Context()))
+	assert.Zero(t, controller.toRetry.muxes.Size(), "an ignored object with no pending work needs no retry lock")
+
+	listed = older
+	require.NoError(t, informer.sweep(t.Context()))
+	require.Equal(t, 1, controller.toRetry.KeySize(watcherKey))
+	require.Equal(t, 1, controller.toRetry.KeySize(reconcilerKey))
+
+	listed = current
+	controller.RetryDequeuePolicy = nil
+	require.NoError(t, informer.sweep(t.Context()))
+	assert.Equal(t, 1, controller.toRetry.KeySize(watcherKey))
+	assert.Equal(t, 1, controller.toRetry.KeySize(reconcilerKey))
+
+	controller.RetryDequeuePolicy = OpinionatedRetryDequeuePolicy
+	require.NoError(t, informer.sweep(t.Context()))
+	assert.Zero(t, controller.toRetry.KeySize(watcherKey))
+	assert.Zero(t, controller.toRetry.KeySize(reconcilerKey))
+	assert.Equal(t, 1, watcherCalls)
+	assert.Equal(t, 1, reconcilerCalls)
 }
 
 func TestStreamingPeriodicListReportsNilItemsAndContinues(t *testing.T) {

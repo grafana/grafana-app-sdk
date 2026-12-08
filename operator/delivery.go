@@ -30,16 +30,17 @@ const (
 
 type deliveryContextKey struct{}
 
+type eventDelivery struct {
+	source       Delivery
+	allowsIgnore bool
+}
+
 // DeliveryFromContext reports how the event being handled reached the watcher, or DeliveryUnknown outside a dispatch
 // and for an informer which does not distinguish.
 //
 // Experimental: the resource change bus is a work in progress and may change or be removed without notice.
 func DeliveryFromContext(ctx context.Context) Delivery {
-	delivery, ok := ctx.Value(deliveryContextKey{}).(Delivery)
-	if !ok {
-		return DeliveryUnknown
-	}
-	return delivery
+	return eventDeliveryFromContext(ctx).source
 }
 
 // ContextWithDelivery returns ctx carrying how an event reached a watcher. Informers call it before dispatching; an
@@ -47,7 +48,18 @@ func DeliveryFromContext(ctx context.Context) Delivery {
 //
 // Experimental: the resource change bus is a work in progress and may change or be removed without notice.
 func ContextWithDelivery(ctx context.Context, delivery Delivery) context.Context {
-	return context.WithValue(ctx, deliveryContextKey{}, delivery)
+	return context.WithValue(ctx, deliveryContextKey{}, eventDelivery{source: delivery})
+}
+
+func contextWithPeriodicList(ctx context.Context, allowsIgnore bool) context.Context {
+	return context.WithValue(ctx, deliveryContextKey{}, eventDelivery{source: DeliveryRelist, allowsIgnore: allowsIgnore})
+}
+
+func eventDeliveryFromContext(ctx context.Context) eventDelivery {
+	if delivery, ok := ctx.Value(deliveryContextKey{}).(eventDelivery); ok {
+		return delivery
+	}
+	return eventDelivery{}
 }
 
 type announcedVersionContextKey struct{}

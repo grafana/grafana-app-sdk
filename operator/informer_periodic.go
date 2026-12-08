@@ -28,9 +28,7 @@ type PeriodicListOptions struct {
 }
 
 // NewPeriodicList offers scheduled delivery of full objects from a paginated LIST.
-// When built through BuildInformer for a single plain handler, it applies
-// WatchResyncOptions.Ignore to the current object. Objects being deleted still
-// reach the handler.
+// Register filters with individual handlers. Objects being deleted still reach every handler.
 func NewPeriodicList(defaults PeriodicListOptions) InformerMechanism {
 	return newPeriodicList(defaults, func(lister *clientLister) periodicListDelivery {
 		return completeListDelivery(lister)
@@ -42,7 +40,7 @@ func NewPeriodicList(defaults PeriodicListOptions) InformerMechanism {
 // reports synced once the first complete sweep has been dispatched. A failure
 // on a later page leaves earlier deliveries in place. A retry starts at the
 // first page, so handlers may receive the same objects again.
-// It applies WatchResyncOptions.Ignore the same way as NewPeriodicList.
+// It supports the same handler filtering as NewPeriodicList.
 func NewStreamingPeriodicList(defaults PeriodicListOptions) InformerMechanism {
 	return newPeriodicList(defaults, func(lister *clientLister) periodicListDelivery {
 		return lister.stream
@@ -57,14 +55,7 @@ func newPeriodicList(defaults PeriodicListOptions, deliveryFor func(*clientListe
 		if err != nil {
 			return nil, err
 		}
-		informer, err := newPeriodicInformer(kind, deliveryFor(lister), periodicOptions(opts, defaults), WatchDetailFullObject)
-		if err != nil {
-			return nil, err
-		}
-		if resync := opts.WatchNeeds.Resync; resync != nil && opts.handlerMode == plainInformerHandler && !opts.DisableResyncIgnore {
-			informer.ignore = resync.Ignore
-		}
-		return informer, nil
+		return newPeriodicInformer(kind, deliveryFor(lister), periodicOptions(opts, defaults), WatchDetailFullObject)
 	})
 }
 
@@ -102,10 +93,9 @@ type PeriodicInformer struct {
 	list   periodicListDelivery
 	opts   PeriodicInformerOptions
 	detail WatchDetail
-	ignore WatchIgnoreFunc
 
 	mu       sync.Mutex
-	handlers []ResourceWatcher
+	handlers []registeredHandler[ResourceWatcher]
 	started  bool
 	synced   chan struct{}
 	stopped  chan struct{}
@@ -155,12 +145,18 @@ func (p *PeriodicInformer) WatchOptions() WatchOptions { return periodicWatchOpt
 func (p *PeriodicInformer) Schema() resource.Schema    { return p.kind.Schema }
 
 func (p *PeriodicInformer) AddEventHandler(handler ResourceWatcher) error {
+	return p.AddEventHandlerWithResyncIgnore(handler, nil)
+}
+
+// AddEventHandlerWithResyncIgnore registers a plain watcher with an optional
+// filter for its own full-object periodic LIST deliveries.
+func (p *PeriodicInformer) AddEventHandlerWithResyncIgnore(handler ResourceWatcher, ignore WatchIgnoreFunc) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.started || handler == nil {
 		return errors.New("register a non-nil periodic informer handler before Run")
 	}
-	p.handlers = append(p.handlers, handler)
+	p.handlers = append(p.handlers, registeredHandler[ResourceWatcher]{handler: handler, ignore: ignore})
 	return nil
 }
 
@@ -232,7 +228,7 @@ func (p *PeriodicInformer) Run(ctx context.Context) error {
 }
 
 func (p *PeriodicInformer) sweep(ctx context.Context) error {
-	deliveryCtx := ContextWithDelivery(ctx, DeliveryRelist)
+	deliveryCtx := contextWithPeriodicList(ctx, p.detail == WatchDetailFullObject)
 	if !p.HasSynced() {
 		deliveryCtx = contextWithInitialList(deliveryCtx)
 	}
@@ -255,19 +251,19 @@ func (p *PeriodicInformer) dispatch(ctx context.Context, objects []resource.Obje
 			p.opts.ErrorHandler(ctx, ErrNilObject)
 			continue
 		}
-		if p.shouldIgnore(obj) {
-			continue
-		}
-		for _, handler := range p.handlers {
+		for _, registration := range p.handlers {
 			if err := ctx.Err(); err != nil {
 				return err
+			}
+			if p.detail == WatchDetailFullObject && registration.ignore.Ignores(obj) {
+				continue
 			}
 			delivered := obj
 			if len(p.handlers) > 1 {
 				delivered = obj.Copy()
 			}
-			err := withInformerEventTimeout(ctx, p.opts.EventTimeout, handler, func(eventCtx context.Context) error {
-				return handler.Add(eventCtx, delivered)
+			err := withInformerEventTimeout(ctx, p.opts.EventTimeout, registration.handler, func(eventCtx context.Context) error {
+				return registration.handler.Add(eventCtx, delivered)
 			})
 			if err != nil {
 				p.opts.ErrorHandler(ctx, err)
@@ -275,28 +271,6 @@ func (p *PeriodicInformer) dispatch(ctx context.Context, objects []resource.Obje
 		}
 	}
 	return ctx.Err()
-}
-
-func (p *PeriodicInformer) shouldIgnore(obj resource.Object) bool {
-	if p.ignore == nil || len(p.handlers) != 1 {
-		return false
-	}
-	handler := p.handlers[0]
-	for {
-		switch current := handler.(type) {
-		case *concurrentWatcher:
-			handler = current.watcher
-		case *controllerInformerWatcher:
-			// The predicate is caller code. Check again before skipping in case a
-			// recipient registered while it was running.
-			return current.controller.hasSinglePlainHandler(current.resourceKind) &&
-				p.ignore.Ignores(obj) && current.controller.hasSinglePlainHandler(current.resourceKind)
-		case *OpinionatedWatcher:
-			return false
-		default:
-			return p.ignore.Ignores(obj)
-		}
-	}
 }
 
 func waitInformerInterval(ctx context.Context, delay time.Duration) bool {

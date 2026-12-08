@@ -484,14 +484,18 @@ func NewApp(config AppConfig) (*App, error) {
 		return nil, err
 	}
 	a.patcher = p
+	handlerCounts := countInformerHandlers(config)
+	shared := func(kind resource.Kind) bool {
+		return kind.Schema != nil && handlerCounts[kind.GroupVersionKind()] > 1
+	}
 	for _, kind := range config.ManagedKinds {
-		err := a.manageKind(kind)
+		err := a.manageKind(kind, shared(kind.Kind))
 		if err != nil {
 			return nil, err
 		}
 	}
 	for _, kind := range config.UnmanagedKinds {
-		err := a.watchKind(kind)
+		err := a.watchKind(kind, shared(kind.Kind))
 		if err != nil {
 			return nil, err
 		}
@@ -613,8 +617,23 @@ func (a *App) NamedRunners() map[string]app.Runnable {
 	return a.namedRunners
 }
 
+func countInformerHandlers(config AppConfig) map[schema.GroupVersionKind]int {
+	counts := make(map[schema.GroupVersionKind]int)
+	for _, kind := range config.ManagedKinds {
+		if kind.Kind.Schema != nil && (kind.Reconciler != nil || kind.Watcher != nil) {
+			counts[kind.Kind.GroupVersionKind()]++
+		}
+	}
+	for _, kind := range config.UnmanagedKinds {
+		if kind.Kind.Schema != nil && (kind.Reconciler != nil || kind.Watcher != nil) {
+			counts[kind.Kind.GroupVersionKind()]++
+		}
+	}
+	return counts
+}
+
 // manageKind introduces a new kind to manage.
-func (a *App) manageKind(kind AppManagedKind) error {
+func (a *App) manageKind(kind AppManagedKind, shared bool) error {
 	if kind.Kind.Schema == nil {
 		return errors.New("cannot manage an empty kind")
 	}
@@ -649,13 +668,13 @@ func (a *App) manageKind(kind AppManagedKind) error {
 				UseOpinionated: !kind.ReconcileOptions.UsePlain,
 				WatchNeeds:     kind.ReconcileOptions.WatchNeeds,
 			},
-		})
+		}, shared)
 	}
 	return nil
 }
 
 // addInformerFor builds the informer for a kind the App manages or watches, and adds it to the controller.
-func (a *App) addInformerFor(kind AppUnmanagedKind) error {
+func (a *App) addInformerFor(kind AppUnmanagedKind, shared bool) error {
 	opts := a.cfg.InformerConfig.InformerOptions
 	if opts.MetricsConfig == (metrics.Config{}) {
 		opts.MetricsConfig = a.cfg.InformerConfig.MetricsConfig
@@ -665,15 +684,13 @@ func (a *App) addInformerFor(kind AppUnmanagedKind) error {
 		supplier = DefaultInformerSupplier
 	}
 	opts.WatchNeeds = kind.ReconcileOptions.WatchNeeds
-	gvk := kind.Kind.GroupVersionKind()
-	// All informers for this GVK can deliver to the handler that installs finalizers.
-	opts.DisableResyncIgnore = opts.DisableResyncIgnore || a.hasOpinionatedHandlerFor(gvk)
+	opts.DisableResyncIgnore = opts.DisableResyncIgnore || shared || kind.ReconcileOptions.UseOpinionated
 	opts.ListWatchOptions = operator.ListWatchOptions{
 		Namespace:      kind.ReconcileOptions.Namespace,
 		LabelFilters:   kind.ReconcileOptions.LabelFilters,
 		FieldSelectors: kind.ReconcileOptions.FieldSelectors,
 	}
-	return a.watches.register(gvk.String(), operator.InformerRequest{
+	return a.watches.register(kind.Kind.GroupVersionKind().String(), operator.InformerRequest{
 		Kind:               kind.Kind,
 		Clients:            a.clientGenerator,
 		Supplier:           supplier,
@@ -685,25 +702,20 @@ func (a *App) addInformerFor(kind AppUnmanagedKind) error {
 	}, a.informerController.AddInformer)
 }
 
-func (a *App) hasOpinionatedHandlerFor(gvk schema.GroupVersionKind) bool {
-	return slices.ContainsFunc(a.cfg.ManagedKinds, func(kind AppManagedKind) bool {
-		return !kind.ReconcileOptions.UsePlain && (kind.Reconciler != nil || kind.Watcher != nil) &&
-			kind.Kind.Schema != nil && kind.Kind.GroupVersionKind() == gvk
-	}) || slices.ContainsFunc(a.cfg.UnmanagedKinds, func(kind AppUnmanagedKind) bool {
-		return kind.ReconcileOptions.UseOpinionated && (kind.Reconciler != nil || kind.Watcher != nil) &&
-			kind.Kind.Schema != nil && kind.Kind.GroupVersionKind() == gvk
-	})
-}
-
-func (a *App) watchKind(kind AppUnmanagedKind) error {
+func (a *App) watchKind(kind AppUnmanagedKind, shared bool) error {
 	if kind.Kind.Schema == nil {
 		return errors.New("cannot watch an empty kind")
 	}
 	if kind.Reconciler != nil && kind.Watcher != nil {
 		return errors.New("please provide either Watcher or Reconciler, not both")
 	}
+	var ignore operator.WatchIgnoreFunc
+	if resync := kind.ReconcileOptions.WatchNeeds.Resync; resync != nil &&
+		!kind.ReconcileOptions.UseOpinionated && !a.cfg.InformerConfig.InformerOptions.DisableResyncIgnore {
+		ignore = resync.Ignore
+	}
 	if kind.Reconciler != nil || kind.Watcher != nil {
-		if err := a.addInformerFor(kind); err != nil {
+		if err := a.addInformerFor(kind, shared); err != nil {
 			return err
 		}
 		if kind.Reconciler != nil {
@@ -716,7 +728,7 @@ func (a *App) watchKind(kind AppUnmanagedKind) error {
 				op.Wrap(kind.Reconciler)
 				reconciler = op
 			}
-			err := a.informerController.AddReconciler(reconciler, kind.Kind.GroupVersionKind().String())
+			err := a.informerController.AddReconcilerWithResyncIgnore(reconciler, kind.Kind.GroupVersionKind().String(), ignore)
 			if err != nil {
 				return fmt.Errorf("could not add reconciler to controller: %v", err)
 			}
@@ -739,7 +751,7 @@ func (a *App) watchKind(kind AppUnmanagedKind) error {
 				}
 				watcher = op
 			}
-			err := a.informerController.AddWatcher(watcher, kind.Kind.GroupVersionKind().String())
+			err := a.informerController.AddWatcherWithResyncIgnore(watcher, kind.Kind.GroupVersionKind().String(), ignore)
 			if err != nil {
 				return fmt.Errorf("could not add watcher to controller: %v", err)
 			}

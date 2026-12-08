@@ -51,8 +51,11 @@ type WatchResyncOptions struct {
 	// initial list it does at startup. The least likely field to be honored, since a mechanism which lists nothing
 	// ignores it.
 	ListPageSize int64
-	// Ignore leaves an object out of a resync pass, judged on the current object alone. It is a request: a
-	// mechanism that doesn't apply it delivers the object anyway.
+	// Ignore asks a handler to skip an object during a resync based on the
+	// current object alone. simple.App registers this predicate for plain
+	// handlers on full-object periodic LIST deliveries.
+	// Direct callers register it with PeriodicInformer.AddEventHandlerWithResyncIgnore,
+	// InformerController.AddWatcherWithResyncIgnore, or InformerController.AddReconcilerWithResyncIgnore.
 	Ignore WatchIgnoreFunc
 	// IgnoreUnchanged makes each resync pass deliver only what changed since the last delivery, leaving out objects
 	// it reports unchanged. Leave it nil if handlers use the resync to repair drift. It is a request: only a
