@@ -130,7 +130,17 @@ type InformerController struct {
 
 type registeredHandler[T any] struct {
 	handler T
-	ignore  WatchIgnoreFunc
+	resync  WatchResyncOptions
+}
+
+// newRegisteredHandler copies resync, so a caller reusing the options for a later registration does not change this
+// one. A nil resync applies nothing.
+func newRegisteredHandler[T any](handler T, resync *WatchResyncOptions) registeredHandler[T] {
+	registration := registeredHandler[T]{handler: handler}
+	if resync != nil {
+		registration.resync = *resync
+	}
+	return registration
 }
 
 type retryInfo struct {
@@ -267,8 +277,8 @@ func NewInformerController(cfg InformerControllerConfig) *InformerController {
 // and each will trigger all watchers for that resource kind.
 // The most common usage of this is to have informers partitioned by namespace or labels for the same resource kind,
 // which share a watcher.
-// Register periodic LIST filters with AddWatcherWithResyncIgnore or
-// AddReconcilerWithResyncIgnore so each filter stays with its handler as recipients change.
+// Register a handler's resync options with AddWatcherWithResyncOptions or
+// AddReconcilerWithResyncOptions so its filters stay with it as recipients change.
 //
 //nolint:gocognit,funlen,dupl
 func (c *InformerController) AddInformer(informer Informer, resourceKind string) error {
@@ -306,19 +316,21 @@ func (c *InformerController) RemoveInformer(informer Informer, resourceKind stri
 // Multiple watchers can exist for the same resource kind.
 // They will be run in the order they were added to the informer.
 func (c *InformerController) AddWatcher(watcher ResourceWatcher, resourceKind string) error {
-	return c.AddWatcherWithResyncIgnore(watcher, resourceKind, nil)
+	return c.AddWatcherWithResyncOptions(watcher, resourceKind, nil)
 }
 
-// AddWatcherWithResyncIgnore registers a plain watcher with an optional
-// filter for its own full-object periodic LIST deliveries.
-func (c *InformerController) AddWatcherWithResyncIgnore(watcher ResourceWatcher, resourceKind string, ignore WatchIgnoreFunc) error {
+// AddWatcherWithResyncOptions registers a plain watcher with the resync
+// options it needs, typically its kind's WatchNeeds.Resync. Only the watcher's
+// own deliveries are filtered: resync.Ignore applies to full-object periodic
+// LIST deliveries. A nil resync filters nothing.
+func (c *InformerController) AddWatcherWithResyncOptions(watcher ResourceWatcher, resourceKind string, resync *WatchResyncOptions) error {
 	if watcher == nil {
 		return errors.New("watcher cannot be nil")
 	}
 	if resourceKind == "" {
 		return errors.New("resourceKind cannot be empty")
 	}
-	c.watchers.AddItem(resourceKind, registeredHandler[ResourceWatcher]{handler: watcher, ignore: ignore})
+	c.watchers.AddItem(resourceKind, newRegisteredHandler(watcher, resync))
 	return nil
 }
 
@@ -339,19 +351,21 @@ func (c *InformerController) RemoveAllWatchersForResource(resourceKind string) {
 // Multiple reconcilers can exist for the same resource kind. If multiple reconcilers exist,
 // they will be run in the order they were added to the informer.
 func (c *InformerController) AddReconciler(reconciler Reconciler, resourceKind string) error {
-	return c.AddReconcilerWithResyncIgnore(reconciler, resourceKind, nil)
+	return c.AddReconcilerWithResyncOptions(reconciler, resourceKind, nil)
 }
 
-// AddReconcilerWithResyncIgnore registers a plain reconciler with an optional
-// filter for its own full-object periodic LIST deliveries.
-func (c *InformerController) AddReconcilerWithResyncIgnore(reconciler Reconciler, resourceKind string, ignore WatchIgnoreFunc) error {
+// AddReconcilerWithResyncOptions registers a plain reconciler with the resync
+// options it needs, typically its kind's WatchNeeds.Resync. Only the
+// reconciler's own deliveries are filtered: resync.Ignore applies to
+// full-object periodic LIST deliveries. A nil resync filters nothing.
+func (c *InformerController) AddReconcilerWithResyncOptions(reconciler Reconciler, resourceKind string, resync *WatchResyncOptions) error {
 	if reconciler == nil {
 		return errors.New("reconciler cannot be nil")
 	}
 	if resourceKind == "" {
 		return errors.New("resourceKind cannot be empty")
 	}
-	c.reconcilers.AddItem(resourceKind, registeredHandler[Reconciler]{handler: reconciler, ignore: ignore})
+	c.reconcilers.AddItem(resourceKind, newRegisteredHandler(reconciler, resync))
 	return nil
 }
 
@@ -543,7 +557,7 @@ func (c *InformerController) dequeueIgnoredAddIfStale(retryKey string, obj resou
 func ignoredPeriodicHandlers[T any](registrations []registeredHandler[T], obj resource.Object) []bool {
 	var ignored []bool
 	for idx, registration := range registrations {
-		if registration.ignore.Ignores(obj) {
+		if registration.resync.Ignore.Ignores(obj) {
 			if ignored == nil {
 				ignored = make([]bool, len(registrations))
 			}

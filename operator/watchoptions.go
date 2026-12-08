@@ -54,8 +54,8 @@ type WatchResyncOptions struct {
 	// Ignore asks a handler to skip an object during a resync based on the
 	// current object alone. simple.App registers this predicate for plain
 	// handlers on full-object periodic LIST deliveries.
-	// Direct callers register it with PeriodicInformer.AddEventHandlerWithResyncIgnore,
-	// InformerController.AddWatcherWithResyncIgnore, or InformerController.AddReconcilerWithResyncIgnore.
+	// Direct callers register it with PeriodicInformer.AddEventHandlerWithResyncOptions,
+	// InformerController.AddWatcherWithResyncOptions, or InformerController.AddReconcilerWithResyncOptions.
 	Ignore WatchIgnoreFunc
 	// IgnoreUnchanged makes each resync pass deliver only what changed since the last delivery, leaving out objects
 	// it reports unchanged. Leave it nil if handlers use the resync to repair drift. It is a request: only a

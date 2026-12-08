@@ -709,10 +709,9 @@ func (a *App) watchKind(kind AppUnmanagedKind, shared bool) error {
 	if kind.Reconciler != nil && kind.Watcher != nil {
 		return errors.New("please provide either Watcher or Reconciler, not both")
 	}
-	var ignore operator.WatchIgnoreFunc
-	if resync := kind.ReconcileOptions.WatchNeeds.Resync; resync != nil &&
-		!kind.ReconcileOptions.UseOpinionated && !a.cfg.InformerConfig.InformerOptions.DisableResyncIgnore {
-		ignore = resync.Ignore
+	var resync *operator.WatchResyncOptions
+	if !kind.ReconcileOptions.UseOpinionated && !a.cfg.InformerConfig.InformerOptions.DisableResyncIgnore {
+		resync = kind.ReconcileOptions.WatchNeeds.Resync
 	}
 	if kind.Reconciler != nil || kind.Watcher != nil {
 		if err := a.addInformerFor(kind, shared); err != nil {
@@ -728,7 +727,7 @@ func (a *App) watchKind(kind AppUnmanagedKind, shared bool) error {
 				op.Wrap(kind.Reconciler)
 				reconciler = op
 			}
-			err := a.informerController.AddReconcilerWithResyncIgnore(reconciler, kind.Kind.GroupVersionKind().String(), ignore)
+			err := a.informerController.AddReconcilerWithResyncOptions(reconciler, kind.Kind.GroupVersionKind().String(), resync)
 			if err != nil {
 				return fmt.Errorf("could not add reconciler to controller: %v", err)
 			}
@@ -751,7 +750,7 @@ func (a *App) watchKind(kind AppUnmanagedKind, shared bool) error {
 				}
 				watcher = op
 			}
-			err := a.informerController.AddWatcherWithResyncIgnore(watcher, kind.Kind.GroupVersionKind().String(), ignore)
+			err := a.informerController.AddWatcherWithResyncOptions(watcher, kind.Kind.GroupVersionKind().String(), resync)
 			if err != nil {
 				return fmt.Errorf("could not add watcher to controller: %v", err)
 			}

@@ -145,18 +145,19 @@ func (p *PeriodicInformer) WatchOptions() WatchOptions { return periodicWatchOpt
 func (p *PeriodicInformer) Schema() resource.Schema    { return p.kind.Schema }
 
 func (p *PeriodicInformer) AddEventHandler(handler ResourceWatcher) error {
-	return p.AddEventHandlerWithResyncIgnore(handler, nil)
+	return p.AddEventHandlerWithResyncOptions(handler, nil)
 }
 
-// AddEventHandlerWithResyncIgnore registers a plain watcher with an optional
-// filter for its own full-object periodic LIST deliveries.
-func (p *PeriodicInformer) AddEventHandlerWithResyncIgnore(handler ResourceWatcher, ignore WatchIgnoreFunc) error {
+// AddEventHandlerWithResyncOptions registers a plain watcher with the resync
+// options it needs, typically its kind's WatchNeeds.Resync. resync.Ignore
+// applies to this watcher's full-object deliveries. A nil resync filters nothing.
+func (p *PeriodicInformer) AddEventHandlerWithResyncOptions(handler ResourceWatcher, resync *WatchResyncOptions) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.started || handler == nil {
 		return errors.New("register a non-nil periodic informer handler before Run")
 	}
-	p.handlers = append(p.handlers, registeredHandler[ResourceWatcher]{handler: handler, ignore: ignore})
+	p.handlers = append(p.handlers, newRegisteredHandler(handler, resync))
 	return nil
 }
 
@@ -255,7 +256,7 @@ func (p *PeriodicInformer) dispatch(ctx context.Context, objects []resource.Obje
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if p.detail == WatchDetailFullObject && registration.ignore.Ignores(obj) {
+			if p.detail == WatchDetailFullObject && registration.resync.Ignore.Ignores(obj) {
 				continue
 			}
 			delivered := obj

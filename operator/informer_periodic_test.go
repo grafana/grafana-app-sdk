@@ -166,13 +166,42 @@ func TestPeriodicListHonorsResyncIgnore(t *testing.T) {
 			require.NoError(t, err)
 			periodic := informer.(*PeriodicInformer)
 			filtered, all := &addRecordingWatcher{}, &addRecordingWatcher{}
-			require.NoError(t, periodic.AddEventHandlerWithResyncIgnore(filtered, ignore))
+			require.NoError(t, periodic.AddEventHandlerWithResyncOptions(filtered, &WatchResyncOptions{Ignore: ignore}))
 			require.NoError(t, periodic.AddEventHandler(all))
 			require.NoError(t, periodic.sweep(t.Context()))
 			assert.Equal(t, []string{"deleting", "pending"}, filtered.addedNames())
 			assert.Equal(t, []string{"observed", "deleting", "pending"}, all.addedNames())
 		})
 	}
+}
+
+// A registration keeps the options it was given, so a caller reusing them for a later registration changes nothing.
+func TestPeriodicListRegistrationCopiesResyncOptions(t *testing.T) {
+	const key = "widgets"
+	client := keyListerFallbackClient{list: func(_ context.Context, _ string, _ resource.ListOptions, into resource.ListObject) error {
+		into.SetItems([]resource.Object{listerObj("observed")})
+		return nil
+	}}
+	informer, err := BuildInformer(InformerRequest{
+		Kind:     listerTestKind,
+		Clients:  keyListerClientGenerator{Client: client},
+		Selector: NewInformerSelector(nil, NewPeriodicList(PeriodicListOptions{})),
+		Options:  InformerOptions{WatchNeeds: WatchOptions{Resync: &WatchResyncOptions{}}},
+	})
+	require.NoError(t, err)
+	periodic, ok := informer.(*PeriodicInformer)
+	require.True(t, ok, "expected a periodic informer, got %T", informer)
+	controller := NewInformerController(InformerControllerConfig{})
+	require.NoError(t, controller.AddInformer(periodic, key))
+
+	resync := &WatchResyncOptions{Ignore: func(resource.Object) bool { return true }}
+	watcher, direct := &addRecordingWatcher{}, &addRecordingWatcher{}
+	require.NoError(t, controller.AddWatcherWithResyncOptions(watcher, key, resync))
+	require.NoError(t, periodic.AddEventHandlerWithResyncOptions(direct, resync))
+	resync.Ignore = nil
+	require.NoError(t, periodic.sweep(t.Context()))
+	assert.Empty(t, watcher.addedNames())
+	assert.Empty(t, direct.addedNames())
 }
 
 func TestPeriodicListIgnoreBelongsToTheControllerRegistration(t *testing.T) {
@@ -200,7 +229,7 @@ func TestPeriodicListIgnoreBelongsToTheControllerRegistration(t *testing.T) {
 			controller := NewInformerController(InformerControllerConfig{})
 			require.NoError(t, controller.AddInformer(&wrappingPeriodicInformer{informer.(*PeriodicInformer)}, key))
 			first := &addRecordingWatcher{}
-			require.NoError(t, controller.AddWatcherWithResyncIgnore(first, key, func(resource.Object) bool { return true }))
+			require.NoError(t, controller.AddWatcherWithResyncOptions(first, key, &WatchResyncOptions{Ignore: func(resource.Object) bool { return true }}))
 			sweep := informer.(*PeriodicInformer).sweep
 			require.NoError(t, sweep(t.Context()))
 			require.Empty(t, first.addedNames(), "a single plain handler can use Ignore")
@@ -261,9 +290,9 @@ func TestPeriodicListEvaluatesAllPredicatesBeforeCallingHandlers(t *testing.T) {
 		calls++
 		return ReconcileResult{}, nil
 	}}
-	require.NoError(t, controller.AddReconcilerWithResyncIgnore(reconciler, key, func(obj resource.Object) bool {
+	require.NoError(t, controller.AddReconcilerWithResyncOptions(reconciler, key, &WatchResyncOptions{Ignore: func(obj resource.Object) bool {
 		return obj.GetAnnotations()["observed"] == "true"
-	}))
+	}}))
 	require.NoError(t, informer.sweep(t.Context()))
 	assert.Equal(t, 1, calls, "the predicate uses the LIST object before the watcher changes it")
 }
@@ -289,15 +318,15 @@ func TestPeriodicListPreservesRetriesUnlessExplicitlyStale(t *testing.T) {
 	retry := errors.New("retry")
 	skip := AlreadyObserved(func(resource.Object) (int64, bool) { return 2, true })
 	watcherCalls, reconcilerCalls := 0, 0
-	require.NoError(t, controller.AddWatcherWithResyncIgnore(&SimpleWatcher{AddFunc: func(context.Context, resource.Object) error {
+	require.NoError(t, controller.AddWatcherWithResyncOptions(&SimpleWatcher{AddFunc: func(context.Context, resource.Object) error {
 		watcherCalls++
 		return retry
-	}}, key, skip))
-	require.NoError(t, controller.AddReconcilerWithResyncIgnore(&SimpleReconciler{ReconcileFunc: func(context.Context, ReconcileRequest) (ReconcileResult, error) {
+	}}, key, &WatchResyncOptions{Ignore: skip}))
+	require.NoError(t, controller.AddReconcilerWithResyncOptions(&SimpleReconciler{ReconcileFunc: func(context.Context, ReconcileRequest) (ReconcileResult, error) {
 		reconcilerCalls++
 		delay := time.Hour
 		return ReconcileResult{RequeueAfter: &delay}, nil
-	}}, key, skip))
+	}}, key, &WatchResyncOptions{Ignore: skip}))
 	watcherKey := controller.keyForWatcherEvent(key, 0, current)
 	reconcilerKey := controller.keyForReconcilerEvent(key, 0, current)
 
@@ -344,12 +373,12 @@ func TestPeriodicListChecksSkippedRetriesBeforeHandlersMutateObject(t *testing.T
 		}
 		return nil
 	}}, key))
-	require.NoError(t, controller.AddWatcherWithResyncIgnore(&SimpleWatcher{AddFunc: func(context.Context, resource.Object) error {
+	require.NoError(t, controller.AddWatcherWithResyncOptions(&SimpleWatcher{AddFunc: func(context.Context, resource.Object) error {
 		return errors.New("retry watcher")
-	}}, key, skip))
-	require.NoError(t, controller.AddReconcilerWithResyncIgnore(&SimpleReconciler{ReconcileFunc: func(context.Context, ReconcileRequest) (ReconcileResult, error) {
+	}}, key, &WatchResyncOptions{Ignore: skip}))
+	require.NoError(t, controller.AddReconcilerWithResyncOptions(&SimpleReconciler{ReconcileFunc: func(context.Context, ReconcileRequest) (ReconcileResult, error) {
 		return ReconcileResult{}, errors.New("retry reconciler")
-	}}, key, skip))
+	}}, key, &WatchResyncOptions{Ignore: skip}))
 	watcherKey := controller.keyForWatcherEvent(key, 1, queued)
 	reconcilerKey := controller.keyForReconcilerEvent(key, 0, queued)
 	require.NoError(t, informer.sweep(t.Context()))
