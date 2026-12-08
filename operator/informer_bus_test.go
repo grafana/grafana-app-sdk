@@ -173,6 +173,52 @@ func TestNotificationInformerHealthChecks(t *testing.T) {
 	})
 }
 
+func TestBusInformersStopOnTerminalSubscriptionError(t *testing.T) {
+	for _, recovery := range []bool{false, true} {
+		name := "notifications"
+		if recovery {
+			name = "recovery"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var terminal func(error)
+				sub := &testBusSubscription{}
+				bus := busSubscribeFunc(func(_ context.Context, _ schema.GroupVersionResource, _ string, _ func(context.Context, resourcebus.Event), opts ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
+					terminal = resourcebus.NewSubscribeConfig(opts...).OnTerminalError
+					return sub, nil
+				})
+				var inf interface {
+					Run(context.Context) error
+					WaitForSync(context.Context) error
+					HealthCheck(context.Context) error
+				}
+				var err error
+				if recovery {
+					inf, err = NewBusInformerWithRecovery(notificationKind, bus, listerFunc(func(context.Context) ([]resource.Object, string, error) {
+						return nil, "1", nil
+					}), BusInformerOptions{}, BusRecoveryOptions{ResyncInterval: time.Hour})
+				} else {
+					inf, err = newBusInformer(notificationKind, bus, BusInformerOptions{})
+				}
+				require.NoError(t, err)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				done := make(chan error, 1)
+				go func() { done <- inf.Run(ctx) }()
+				require.NoError(t, inf.WaitForSync(ctx))
+				require.NoError(t, inf.HealthCheck(ctx))
+				require.NotNil(t, terminal)
+
+				failure := errors.New("bus delivery stopped")
+				terminal(failure)
+				require.ErrorIs(t, <-done, failure)
+				require.ErrorIs(t, inf.HealthCheck(ctx), failure)
+				require.True(t, sub.closed)
+			})
+		})
+	}
+}
+
 func TestNotificationInformerCancelsFailedSubscriptionBeforeRetry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())

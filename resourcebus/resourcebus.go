@@ -114,6 +114,13 @@ type SubscribeConfig struct {
 	// OnReconnect is called each time the subscription is re-established after a gap. Events published during the gap
 	// were never delivered, so a consumer uses this to trigger whatever recovery it has. It must not block.
 	OnReconnect func()
+	// OnOverflow reports notifications dropped by the subscription under load.
+	// Consumers can use it to schedule rate-limited recovery. It must not block.
+	OnOverflow func()
+	// OnTerminalError reports that a ready subscription has stopped delivering
+	// and cannot recover on its own. Adapters that can detect this must call it
+	// once, apart from normal cancellation or Close. The callback must not block.
+	OnTerminalError func(error)
 }
 
 // SubscribeOption configures one subscription.
@@ -132,6 +139,16 @@ func WithOnReconnect(fn func()) SubscribeOption {
 	return func(cfg *SubscribeConfig) {
 		cfg.OnReconnect = fn
 	}
+}
+
+// WithOnOverflow registers a callback for notifications dropped under load.
+func WithOnOverflow(fn func()) SubscribeOption {
+	return func(cfg *SubscribeConfig) { cfg.OnOverflow = fn }
+}
+
+// WithOnTerminalError registers a callback for terminal delivery failures.
+func WithOnTerminalError(fn func(error)) SubscribeOption {
+	return func(cfg *SubscribeConfig) { cfg.OnTerminalError = fn }
 }
 
 // NewSubscribeConfig applies opts in order and returns the resulting config, so that Subscriber implementations

@@ -156,6 +156,9 @@ func (b *busInformer) HealthCheckName() string {
 func (b *busInformer) HealthCheck(context.Context) error {
 	select {
 	case <-b.stopped:
+		if b.runErr != nil {
+			return b.runErr
+		}
 		return errors.New("bus informer has stopped")
 	default:
 	}
@@ -185,11 +188,16 @@ func (b *busInformer) runOnce(ctx context.Context, run func(context.Context) err
 	return b.runErr
 }
 
-func (b *busInformer) run(ctx context.Context) error {
-	sub, err := b.subscribe(ctx, busSubscriptionHooks{})
+func (b *busInformer) run(parent context.Context) error {
+	ctx, cancel := context.WithCancelCause(parent)
+	defer cancel(nil)
+	sub, err := b.subscribe(ctx, busSubscriptionHooks{onTerminalError: cancel})
 	if err != nil {
-		if ctx.Err() != nil {
+		if parent.Err() != nil {
 			return nil
+		}
+		if cause := context.Cause(ctx); cause != nil {
+			return cause
 		}
 		return err
 	}
@@ -199,17 +207,20 @@ func (b *busInformer) run(ctx context.Context) error {
 	for ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
-			return nil
 		case event := <-b.events:
 			b.handleNotification(ctx, event)
 		}
 	}
-	return nil
+	if parent.Err() != nil {
+		return nil
+	}
+	return context.Cause(ctx)
 }
 
 type busSubscriptionHooks struct {
-	onReconnect func()
-	onOverflow  func()
+	onReconnect     func()
+	onOverflow      func()
+	onTerminalError func(error)
 }
 
 func (b *busInformer) subscribe(ctx context.Context, hooks busSubscriptionHooks) (resourcebus.Subscription, error) {
@@ -236,6 +247,20 @@ func (b *busInformer) openSubscription(ctx context.Context, hooks busSubscriptio
 		opts = append(opts, resourcebus.WithOnReconnect(func() {
 			if attemptCtx.Err() == nil {
 				hooks.onReconnect()
+			}
+		}))
+	}
+	if hooks.onOverflow != nil {
+		opts = append(opts, resourcebus.WithOnOverflow(func() {
+			if attemptCtx.Err() == nil {
+				hooks.onOverflow()
+			}
+		}))
+	}
+	if hooks.onTerminalError != nil {
+		opts = append(opts, resourcebus.WithOnTerminalError(func(err error) {
+			if attemptCtx.Err() == nil {
+				hooks.onTerminalError(err)
 			}
 		}))
 	}

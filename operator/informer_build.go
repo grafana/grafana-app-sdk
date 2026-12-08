@@ -4,20 +4,25 @@ import (
 	"fmt"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
 	"github.com/grafana/grafana-app-sdk/resource"
 )
 
-// InformerRequest is what building one kind's informer takes. It holds no policy of its own: Supplier is what
-// decides, and the caller resolves it.
+// InformerRequest describes how to build one kind's informer. Supplier or Selector decides what to build.
 //
 // Experimental: this API may change in a minor release.
 type InformerRequest struct {
 	Kind     resource.Kind
 	Clients  resource.ClientGenerator
 	Supplier InformerSupplier
+	// Selector builds the informer and supplies fallback metadata. It takes precedence over Supplier when set.
+	Selector InformerSelector
 	// Options is the informer's configuration, with Options.WatchNeeds the kind's declaration as given. It is
 	// defaulted in a copy, so a declaration is never defaulted in place.
 	Options InformerOptions
+	// OnInformerSelected is called by BuildInformer after the chosen informer passes validation.
+	OnInformerSelected func(InformerSelection)
 	// Opinionated states that the kind's handler is wrapped in its Opinionated variant, which reads the deletion
 	// timestamp, the finalizer list and the generation off the object on the event.
 	Opinionated bool
@@ -27,25 +32,104 @@ type InformerRequest struct {
 	DiscardsResyncs bool
 }
 
-// BuildInformer asks the request's supplier for the kind's informer, handing it the kind's needs as
-// InformerOptions.WatchNeeds, and reports an error when an informer which says what it provides provides less than
-// those needs.
+// BuildInformer builds and validates the informer for the kind's WatchNeeds. It calls OnInformerSelected
+// after validating the result.
 //
 // Experimental: this API may change in a minor release.
 func BuildInformer(req InformerRequest) (Informer, error) {
-	req.Options.WatchNeeds = req.Options.WatchNeeds.WithDefaults()
-	if err := req.validate(); err != nil {
-		return nil, err
-	}
-
-	inf, err := req.Supplier(req.Kind, req.Clients, req.Options)
+	choice, err := BuildInformerWithSelection(req)
 	if err != nil {
 		return nil, err
 	}
-	if err := req.checkProvision(inf); err != nil {
-		return nil, err
+	choice.ReportSelection(req.Kind, req.OnInformerSelected)
+	return choice.Informer, nil
+}
+
+// BuildInformerWithSelection builds and validates an informer and returns its fallback status for callers
+// composing selectors. Call ReportSelection when the informer is ready to be reported.
+//
+// Experimental: this API may change in a minor release.
+func BuildInformerWithSelection(req InformerRequest) (InformerChoice, error) {
+	req.Options.WatchNeeds = req.Options.WatchNeeds.WithDefaults()
+	if req.Opinionated {
+		req.Options.handlerMode = opinionatedInformerHandler
+	} else if req.Options.handlerMode == unknownInformerHandler {
+		req.Options.handlerMode = plainInformerHandler
 	}
-	return inf, nil
+	if err := req.validate(); err != nil {
+		return InformerChoice{}, err
+	}
+
+	var choice InformerChoice
+	var err error
+	if req.Selector != nil {
+		choice, err = req.Selector(req.Kind, req.Clients, req.Options)
+	} else {
+		choice.Informer, err = req.Supplier(req.Kind, req.Clients, req.Options)
+	}
+	if err != nil {
+		return InformerChoice{}, err
+	}
+	if err := req.checkProvision(choice.Informer); err != nil {
+		return InformerChoice{}, err
+	}
+	return choice, nil
+}
+
+// ReportSelection invokes report for a successfully built informer when a callback is configured.
+func (choice InformerChoice) ReportSelection(kind resource.Kind, report func(InformerSelection)) {
+	if report == nil || choice.Informer == nil {
+		return
+	}
+	report(InformerSelection{
+		Kind:      kind.GroupVersionKind(),
+		Mechanism: informerMechanismName(choice.Informer),
+		Fallback:  choice.Fallback,
+	})
+}
+
+// InformerSelection describes the informer chosen for a kind at startup.
+type InformerSelection struct {
+	Kind schema.GroupVersionKind
+	// Mechanism is one of the InformerMechanism constants below.
+	Mechanism string
+	// Fallback is nil when fallback status is unknown, including for InformerSupplier results.
+	// Use NewInformerSelector to distinguish a fallback from a selected mechanism.
+	Fallback *bool
+}
+
+const (
+	// InformerMechanismWatch is the API watch.
+	InformerMechanismWatch = "watch"
+	// InformerMechanismPeriodicList delivers objects from scheduled LISTs.
+	InformerMechanismPeriodicList = "periodic_list"
+	// InformerMechanismBusNotifications delivers live bus notifications.
+	InformerMechanismBusNotifications = "bus_notifications"
+	// InformerMechanismBusRecovery combines live bus notifications with LIST recovery.
+	InformerMechanismBusRecovery = "bus_recovery"
+	// InformerMechanismCustom is an informer the SDK cannot identify as one of its own.
+	InformerMechanismCustom = "custom"
+)
+
+func informerMechanismName(inf Informer) string {
+	for {
+		switch current := inf.(type) {
+		case *KubernetesBasedInformer, *CustomCacheInformer:
+			return InformerMechanismWatch
+		case *PeriodicInformer:
+			return InformerMechanismPeriodicList
+		case *busInformer:
+			return InformerMechanismBusNotifications
+		case *BusInformerWithRecovery:
+			return InformerMechanismBusRecovery
+		case *ConcurrentInformer:
+			inf = current.Unwrap()
+		case advertisedInformer:
+			inf = current.Unwrap()
+		default:
+			return InformerMechanismCustom
+		}
+	}
 }
 
 // validate rejects a declaration no mechanism which satisfies it could serve: the Opinionated variants read the

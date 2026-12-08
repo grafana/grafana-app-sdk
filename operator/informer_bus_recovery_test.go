@@ -471,7 +471,9 @@ func TestBusRecoveryRetainsOverflowDuringCooldown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		sub := busSubscribeFunc(func(context.Context, schema.GroupVersionResource, string, func(context.Context, resourcebus.Event), ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
+		var callbacks resourcebus.SubscribeConfig
+		sub := busSubscribeFunc(func(_ context.Context, _ schema.GroupVersionResource, _ string, _ func(context.Context, resourcebus.Event), opts ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
+			callbacks = resourcebus.NewSubscribeConfig(opts...)
 			return &testBusSubscription{}, nil
 		})
 		var lists atomic.Int64
@@ -486,16 +488,23 @@ func TestBusRecoveryRetainsOverflowDuringCooldown(t *testing.T) {
 		go func() { done <- informer.Run(ctx) }()
 		require.NoError(t, informer.WaitForSync(ctx))
 
-		informer.requestRateLimitedRelist()
+		require.NotNil(t, callbacks.OnOverflow)
+		callbacks.OnOverflow()
 		synctest.Wait()
 		require.Equal(t, int64(2), lists.Load())
-		informer.requestRateLimitedRelist()
+		callbacks.OnOverflow()
 		time.Sleep(2 * overflowRelistInterval)
 		synctest.Wait()
 		require.Equal(t, int64(2), lists.Load(), "cooldown starts after the slow LIST")
 		time.Sleep(overflowRelistInterval)
 		synctest.Wait()
 		require.Equal(t, int64(3), lists.Load(), "recover the second drop before the normal resync")
+		callbacks.OnOverflow()
+		synctest.Wait()
+		require.Equal(t, int64(3), lists.Load(), "another overflow waits for the cooldown")
+		callbacks.OnReconnect()
+		synctest.Wait()
+		require.Equal(t, int64(4), lists.Load(), "reconnect catches up immediately")
 		cancel()
 		require.NoError(t, <-done)
 	})

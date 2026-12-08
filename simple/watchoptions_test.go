@@ -1,6 +1,7 @@
 package simple
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -9,7 +10,212 @@ import (
 
 	"github.com/grafana/grafana-app-sdk/operator"
 	"github.com/grafana/grafana-app-sdk/resource"
+	"github.com/grafana/grafana-app-sdk/resourcebus"
 )
+
+func TestAppReportsInformerSelection(t *testing.T) {
+	// This test builds each informer. It never starts a subscription.
+	bus := struct{ resourcebus.Subscriber }{}
+	notifications := operator.NewBusNotifications(bus, resourcebus.Group{})
+	recovery := operator.NewBusRecovery(bus, resourcebus.Group{}, operator.BusRecoveryDefaults{
+		AllowDegradedStart: true,
+	})
+	periodic := operator.NewPeriodicList(operator.PeriodicListOptions{})
+	selectWatchFallback := operator.NewInformerSelector(DefaultInformerSupplier)
+	identity := operator.WatchOptions{Live: &operator.WatchLiveOptions{Detail: operator.WatchDetailIdentity}}
+	tests := []struct {
+		name      string
+		selector  operator.InformerSelector
+		supplier  operator.InformerSupplier
+		needs     operator.WatchOptions
+		mechanism string
+		fallback  *bool
+		wantError string
+	}{
+		{
+			name:      "default watch",
+			mechanism: "watch",
+		},
+		{
+			name:      "periodic LIST",
+			selector:  operator.NewInformerSelector(DefaultInformerSupplier, periodic),
+			needs:     operator.WatchOptions{Resync: &operator.WatchResyncOptions{}},
+			mechanism: "periodic_list",
+			fallback:  new(false),
+		},
+		{
+			name:      "bus notifications",
+			selector:  operator.NewInformerSelector(DefaultInformerSupplier, notifications),
+			needs:     identity,
+			mechanism: "bus_notifications",
+			fallback:  new(false),
+		},
+		{
+			name:     "bus with LIST recovery",
+			selector: operator.NewInformerSelector(DefaultInformerSupplier, notifications, recovery),
+			needs: operator.WatchOptions{
+				Live:   &operator.WatchLiveOptions{Detail: operator.WatchDetailIdentity},
+				Resync: &operator.WatchResyncOptions{Detail: operator.WatchDetailIdentity},
+			},
+			mechanism: "bus_recovery",
+			fallback:  new(false),
+		},
+		{
+			name: "disabled bus uses the watch fallback",
+			selector: operator.NewInformerSelector(DefaultInformerSupplier,
+				operator.NewBusNotifications(nil, resourcebus.Group{})),
+			needs:     identity,
+			mechanism: "watch",
+			fallback:  new(true),
+		},
+		{
+			name:      "need for a full object uses the watch fallback",
+			selector:  operator.NewInformerSelector(OptimizedInformerSupplier, notifications),
+			mechanism: "watch",
+			fallback:  new(true),
+		},
+		{
+			name: "supplier delegates with fresh options",
+			selector: func(kind resource.Kind, clients resource.ClientGenerator, _ operator.InformerOptions) (operator.InformerChoice, error) {
+				return selectWatchFallback(kind, clients, operator.InformerOptions{})
+			},
+			mechanism: "watch",
+			fallback:  new(true),
+		},
+		{
+			name: "supplier discards the fallback and builds its own watch",
+			selector: func(kind resource.Kind, clients resource.ClientGenerator, opts operator.InformerOptions) (operator.InformerChoice, error) {
+				if _, err := selectWatchFallback(kind, clients, opts); err != nil {
+					return operator.InformerChoice{}, err
+				}
+				informer, err := DefaultInformerSupplier(kind, clients, opts)
+				return operator.InformerChoice{Informer: informer, Fallback: new(false)}, err
+			},
+			mechanism: "watch",
+			fallback:  new(false),
+		},
+		{
+			name: "legacy supplier leaves fallback status unknown",
+			supplier: operator.NewSelectingInformerSupplier(DefaultInformerSupplier,
+				operator.NewBusNotifications(nil, resourcebus.Group{})),
+			needs:     identity,
+			mechanism: "watch",
+		},
+		{
+			name:      "rejected fallback is not reported",
+			selector:  operator.NewInformerSelector(DefaultInformerSupplier),
+			needs:     operator.WatchOptions{Resync: &operator.WatchResyncOptions{}},
+			wantError: "so that a mechanism has a cadence to resync at",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var selections []operator.InformerSelection
+			kind := testKind()
+			_, err := NewApp(AppConfig{
+				InformerConfig: AppInformerConfig{
+					InformerSelector: tt.selector,
+					InformerSupplier: tt.supplier,
+					OnInformerSelected: func(selection operator.InformerSelection) {
+						selections = append(selections, selection)
+					},
+				},
+				ManagedKinds: []AppManagedKind{{
+					Kind:       kind,
+					Reconciler: &Reconciler{},
+					ReconcileOptions: BasicReconcileOptions{
+						UsePlain:   true,
+						WatchNeeds: tt.needs,
+					},
+				}},
+			})
+			if tt.wantError != "" {
+				require.ErrorContains(t, err, tt.wantError)
+				require.Empty(t, selections)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, []operator.InformerSelection{{
+				Kind: kind.GroupVersionKind(), Mechanism: tt.mechanism, Fallback: tt.fallback,
+			}}, selections)
+		})
+	}
+}
+
+func TestAppDoesNotReportFailedInformerRegistration(t *testing.T) {
+	registrationErr := errors.New("register informer handler")
+	informer := &mockInformer{
+		AddEventHandlerFunc: func(operator.ResourceWatcher) error { return registrationErr },
+	}
+	var selections []operator.InformerSelection
+	_, err := NewApp(AppConfig{
+		InformerConfig: AppInformerConfig{
+			InformerSupplier: func(resource.Kind, resource.ClientGenerator, operator.InformerOptions) (operator.Informer, error) {
+				return informer, nil
+			},
+			OnInformerSelected: func(selection operator.InformerSelection) {
+				selections = append(selections, selection)
+			},
+		},
+		ManagedKinds: []AppManagedKind{{
+			Kind:             testKind(),
+			Reconciler:       &Reconciler{},
+			ReconcileOptions: BasicReconcileOptions{UsePlain: true},
+		}},
+	})
+	require.ErrorIs(t, err, registrationErr)
+	assert.Empty(t, selections)
+}
+
+func TestAppPassesResyncIgnoreToSupplierWhenHandlersShareAKind(t *testing.T) {
+	kind := testKind()
+	resync := &operator.WatchResyncOptions{Ignore: func(resource.Object) bool { return true }}
+	plain := AppUnmanagedKind{
+		Kind:       kind,
+		Reconciler: &Reconciler{},
+		ReconcileOptions: UnmanagedKindReconcileOptions{
+			Namespace:  "plain",
+			WatchNeeds: operator.WatchOptions{Resync: resync},
+		},
+	}
+	opinionated := AppUnmanagedKind{
+		Kind:       kind,
+		Reconciler: &Reconciler{},
+		ReconcileOptions: UnmanagedKindReconcileOptions{
+			Namespace:      "opinionated",
+			UseOpinionated: true,
+			WatchNeeds:     operator.WatchOptions{Resync: &operator.WatchResyncOptions{}},
+		},
+	}
+	for _, tt := range []struct {
+		name          string
+		kinds         []AppUnmanagedKind
+		disableIgnore bool
+	}{
+		{name: "only plain", kinds: []AppUnmanagedKind{plain}},
+		{name: "plain registered first", kinds: []AppUnmanagedKind{plain, opinionated}, disableIgnore: true},
+		{name: "opinionated registered first", kinds: []AppUnmanagedKind{opinionated, plain}, disableIgnore: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var supplierSawIgnore bool
+			_, err := NewApp(AppConfig{
+				UnmanagedKinds: tt.kinds,
+				InformerConfig: AppInformerConfig{
+					InformerSupplier: func(_ resource.Kind, _ resource.ClientGenerator, opts operator.InformerOptions) (operator.Informer, error) {
+						if opts.ListWatchOptions.Namespace == "plain" {
+							supplierSawIgnore = opts.WatchNeeds.Resync.Ignore != nil
+							assert.Equal(t, tt.disableIgnore, opts.DisableResyncIgnore)
+						}
+						return &statedInformer{provides: operator.WatchOptions{Resync: &operator.WatchResyncOptions{}}}, nil
+					},
+				},
+			})
+			require.NoError(t, err)
+			assert.True(t, supplierSawIgnore, "the supplier receives the declared predicate")
+			assert.NotNil(t, resync.Ignore, "preserve the caller's declaration")
+		})
+	}
+}
 
 func TestApp_WatchOptions(t *testing.T) {
 	// Each mechanism is labelled so a kind served by the API watch is told apart from one served by an offer which
@@ -583,12 +789,16 @@ func TestApp_WatchOptions(t *testing.T) {
 	})
 
 	t.Run("entries sharing a watch are refused unsharded deliveries to a handler requiring sharding", func(t *testing.T) {
+		var selections []operator.InformerSelection
 		sharded := operator.WatchOptions{Live: &operator.WatchLiveOptions{Distribution: operator.WatchDistributionSharded}}
 		shardedBus := func(resource.Kind, resource.ClientGenerator, operator.InformerOptions) (operator.Informer, error) {
 			return &optionedInformer{options: sharded}, nil
 		}
 		_, err := NewApp(AppConfig{
 			InformerConfig: AppInformerConfig{
+				OnInformerSelected: func(selection operator.InformerSelection) {
+					selections = append(selections, selection)
+				},
 				InformerSupplier: operator.NewSelectingInformerSupplier(DefaultInformerSupplier,
 					operator.NewInformerMechanism(sharded, shardedBus),
 				),
@@ -601,6 +811,9 @@ func TestApp_WatchOptions(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "is watched by more than one entry")
 		assert.Contains(t, err.Error(), `Live deliveries which are not "sharded"`)
+		assert.Equal(t, []operator.InformerSelection{{
+			Kind: testKind().GroupVersionKind(), Mechanism: "custom",
+		}}, selections)
 	})
 
 	t.Run("an opinionated watcher declaring a resync is refused", func(t *testing.T) {

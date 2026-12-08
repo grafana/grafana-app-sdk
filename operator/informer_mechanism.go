@@ -17,6 +17,16 @@ type InformerSupplier func(
 	kind resource.Kind, clients resource.ClientGenerator, options InformerOptions,
 ) (Informer, error)
 
+// InformerSelector selects and creates an informer and returns the selection with it.
+type InformerSelector func(resource.Kind, resource.ClientGenerator, InformerOptions) (InformerChoice, error)
+
+// InformerChoice carries the selected informer and whether it came from a selector's fallback.
+type InformerChoice struct {
+	Informer Informer
+	// Fallback is nil when the supplier did not provide fallback status.
+	Fallback *bool
+}
+
 // InformerMechanism is a way of watching a kind which says what it gives that kind's handlers, so several can be
 // selected between. Implement it on a supplier which knows its own configuration — an event bus knows its payload
 // and delivery group — so what it advertises cannot drift from what it builds. It answers per kind, since what it
@@ -72,10 +82,24 @@ func (f fixedMechanism) NewInformer(
 // A kind no mechanism satisfies is built by fallback, which must be able to build an informer for any kind — when
 // it is nil such a kind is an error rather than a panic. The informer a mechanism builds is passed through
 // InformerWithWatchOptions, so its advertisement survives an informer which does not describe itself.
+// The supplier API only returns the informer. For a definitive fallback status in selection reports,
+// configure NewInformerSelector as the selector.
 //
 // Experimental: this API may change in a minor release.
 func NewSelectingInformerSupplier(fallback InformerSupplier, mechanisms ...InformerMechanism) InformerSupplier {
+	selector := NewInformerSelector(fallback, mechanisms...)
 	return func(kind resource.Kind, clients resource.ClientGenerator, options InformerOptions) (Informer, error) {
+		choice, err := selector(kind, clients, options)
+		return choice.Informer, err
+	}
+}
+
+// NewInformerSelector uses the same selection rules as NewSelectingInformerSupplier and returns the fallback
+// flag alongside the informer. Supply it to InformerRequest.Selector to include the flag in selection reports.
+//
+// Experimental: this API may change in a minor release.
+func NewInformerSelector(fallback InformerSupplier, mechanisms ...InformerMechanism) InformerSelector {
+	return func(kind resource.Kind, clients resource.ClientGenerator, options InformerOptions) (InformerChoice, error) {
 		for _, mechanism := range mechanisms {
 			if mechanism == nil {
 				continue
@@ -90,15 +114,20 @@ func NewSelectingInformerSupplier(fallback InformerSupplier, mechanisms ...Infor
 			}
 			inf, err := mechanism.NewInformer(kind, clients, options)
 			if err != nil {
-				return nil, err
+				return InformerChoice{}, err
 			}
-			return InformerWithWatchOptions(inf, provides), nil
+			return InformerChoice{Informer: InformerWithWatchOptions(inf, provides), Fallback: new(false)}, nil
 		}
 		if fallback == nil {
-			return nil, fmt.Errorf("no watch mechanism provides what kind '%s' needs (%s), and no fallback supplier"+
+			return InformerChoice{}, fmt.Errorf("no watch mechanism provides what kind '%s' needs (%s), and no fallback supplier"+
 				" was given to build it with", kind.GroupVersionKind().String(), options.WatchNeeds)
 		}
-		return fallback(kind, clients, options)
+		inf, err := fallback(kind, clients, options)
+		choice := InformerChoice{Informer: inf}
+		if err == nil && inf != nil {
+			choice.Fallback = new(true)
+		}
+		return choice, err
 	}
 }
 
@@ -125,9 +154,7 @@ func InformerWithWatchOptions(inf Informer, provides WatchOptions) Informer {
 	return advertisedInformer{Informer: inf, provides: provides}
 }
 
-// advertisedInformer carries what its mechanism said it provides. It forwards the optional interfaces
-// InformerController reads, so wrapping costs the informer neither its metrics nor its health checks; it
-// deliberately does not implement health.Check itself, which would add one the informer does not have.
+// advertisedInformer carries what its mechanism said it provides and forwards the health checks and metrics.
 type advertisedInformer struct {
 	Informer
 	provides WatchOptions
