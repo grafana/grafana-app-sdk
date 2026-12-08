@@ -51,6 +51,13 @@ func ContextWithDelivery(ctx context.Context, delivery Delivery) context.Context
 	return context.WithValue(ctx, deliveryContextKey{}, eventDelivery{source: delivery})
 }
 
+// ContextWithPeriodicList marks deliveries from a periodic LIST. Set fullObject
+// only when the delivery contains full objects and may use handler-scoped Ignore
+// predicates; leave it false for keys-only or recovery deliveries.
+func ContextWithPeriodicList(ctx context.Context, fullObject bool) context.Context {
+	return contextWithPeriodicList(ctx, fullObject)
+}
+
 func contextWithPeriodicList(ctx context.Context, allowsIgnore bool) context.Context {
 	return context.WithValue(ctx, deliveryContextKey{}, eventDelivery{source: DeliveryRelist, allowsIgnore: allowsIgnore})
 }
