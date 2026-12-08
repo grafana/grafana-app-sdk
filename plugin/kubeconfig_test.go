@@ -242,18 +242,22 @@ func TestBuildKubeConfigWithOptions_TokenExchange(t *testing.T) {
 // kubeConfigCaller is a caller's AuthInfo, as the plugin SDK gives a handler.
 type kubeConfigCaller struct {
 	types.AuthInfo
-	accessToken, namespace string
+	accessToken, idToken, namespace string
 }
 
 func (c kubeConfigCaller) GetAccessToken() string { return c.accessToken }
-func (c kubeConfigCaller) GetIDToken() string     { return "" }
+func (c kubeConfigCaller) GetIDToken() string     { return c.idToken }
 func (c kubeConfigCaller) GetNamespace() string   { return c.namespace }
 
 func TestBuildKubeConfigWithOptions_ExchangesOnBehalfOfCaller(t *testing.T) {
 	scopedWildcard, err := auth.WithRequestNamespace(types.WithAuthInfo(context.Background(), kubeConfigCaller{accessToken: "caller-access-token", namespace: "*"}), "stacks-2")
 	require.NoError(t, err)
+	scopedBackground, err := auth.WithRequestNamespace(context.Background(), "stacks-2")
+	require.NoError(t, err)
 	// What the plugin SDK makes of a plugin protocol v2 call that has no token.
 	unauthenticated, err := auth.NewRequestAuthenticator(auth.Settings{}).AuthenticateHeader(context.Background(), "stacks-1", "")
+	require.NoError(t, err)
+	unverified, err := auth.NewRequestAuthenticator(auth.Settings{}).AuthenticateHeader(context.Background(), "stacks-1", "unverified-access-token")
 	require.NoError(t, err)
 
 	tests := []struct {
@@ -262,6 +266,7 @@ func TestBuildKubeConfigWithOptions_ExchangesOnBehalfOfCaller(t *testing.T) {
 		wantSubjectToken string
 		wantNamespace    string
 		wantErr          string
+		denyExchange     bool
 	}{
 		{
 			name:             "with caller",
@@ -270,14 +275,54 @@ func TestBuildKubeConfigWithOptions_ExchangesOnBehalfOfCaller(t *testing.T) {
 			wantNamespace:    "stacks-1",
 		},
 		{
+			name:             "caller access token takes precedence over ID tokens",
+			ctx:              k8s.ContextWithIDToken(types.WithAuthInfo(context.Background(), kubeConfigCaller{accessToken: "caller-access-token", idToken: "auth-info-id-token", namespace: "stacks-1"}), "legacy-id-token"),
+			wantSubjectToken: "caller-access-token",
+			wantNamespace:    "stacks-1",
+		},
+		{
+			name:             "caller AuthInfo can supply an ID token",
+			ctx:              types.WithAuthInfo(context.Background(), kubeConfigCaller{idToken: "caller-id-token", namespace: "stacks-1"}),
+			wantSubjectToken: "caller-id-token",
+			wantNamespace:    "stacks-1",
+		},
+		{
 			name:          "without caller, as the plugin's own work, acts as the plugin",
 			ctx:           context.Background(),
 			wantNamespace: "*",
 		},
 		{
+			name:          "background work preserves an explicit namespace",
+			ctx:           scopedBackground,
+			wantNamespace: "stacks-2",
+		},
+		{
 			name:          "a plugin request without caller acts as the plugin",
 			ctx:           unauthenticated,
 			wantNamespace: "stacks-1",
+		},
+		{
+			name:    "a caller without a usable token never falls back to the plugin",
+			ctx:     types.WithAuthInfo(context.Background(), kubeConfigCaller{namespace: "stacks-1"}),
+			wantErr: auth.ErrNoCaller.Error(),
+		},
+		{
+			name:    "an unverified caller token never falls back to the plugin",
+			ctx:     unverified,
+			wantErr: auth.ErrNoCaller.Error(),
+		},
+		{
+			name:    "request namespace must be covered by the caller",
+			ctx:     types.WithAuthInfo(scopedBackground, kubeConfigCaller{accessToken: "caller-access-token", namespace: "stacks-1"}),
+			wantErr: auth.ErrNamespace.Error(),
+		},
+		{
+			name:             "a denied caller exchange never retries as the plugin",
+			ctx:              types.WithAuthInfo(context.Background(), kubeConfigCaller{accessToken: "caller-access-token", namespace: "stacks-1"}),
+			wantSubjectToken: "caller-access-token",
+			wantNamespace:    "stacks-1",
+			wantErr:          "caller exchange denied",
+			denyExchange:     true,
 		},
 		{
 			name:    "a legacy ID token is refused, not dropped",
@@ -310,6 +355,11 @@ func TestBuildKubeConfigWithOptions_ExchangesOnBehalfOfCaller(t *testing.T) {
 				}
 				assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 				gotSubjectToken, gotNamespace = body.SubjectToken, body.Namespace
+				if tt.denyExchange {
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = io.WriteString(w, `{"error":"caller exchange denied"}`)
+					return
+				}
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = io.WriteString(w, `{"data":{"token":"test-access-token"}}`)
 			}))
@@ -331,9 +381,16 @@ func TestBuildKubeConfigWithOptions_ExchangesOnBehalfOfCaller(t *testing.T) {
 			request, err := http.NewRequestWithContext(tt.ctx, http.MethodGet, backend.URL+"/apis/example.test/v1/examples", nil)
 			require.NoError(t, err)
 			response, err := client.Do(request)
+			assert.True(t, request.Context() == tt.ctx, "the original request context is unchanged")
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, tt.wantErr)
-				assert.Zero(t, exchanges.Load(), "no token is asked for")
+				if tt.denyExchange {
+					assert.Equal(t, int32(1), exchanges.Load(), "no retry with the plugin's identity")
+					assert.Equal(t, tt.wantSubjectToken, gotSubjectToken)
+					assert.Equal(t, tt.wantNamespace, gotNamespace)
+				} else {
+					assert.Zero(t, exchanges.Load(), "no token is asked for")
+				}
 				assert.Zero(t, resourceCalls.Load(), "and nothing is sent")
 				return
 			}

@@ -41,6 +41,8 @@ type KubeConfigOptions struct {
 // identity for work without a caller. Pass the handler's context to preserve
 // its identity and namespace; the SDK manages authentication internally.
 // Verified v3 handlers receive the concrete request namespace when available.
+// Calls with neither a caller nor a request namespace request all namespaces allowed
+// by the plugin's CAP credentials. An explicit request namespace takes precedence.
 // Authentication failures never fall back to the plugin's identity.
 // k8s.ContextWithIDToken is unsupported and is rejected when no caller exists.
 //
@@ -83,7 +85,7 @@ func BuildKubeConfigWithOptions(manifestData app.ManifestData, options KubeConfi
 				CAFile:   getEnv(auth.EnvVarAPIAccessCAFile),
 			},
 			WrapTransport: func(rt http.RoundTripper) http.RoundTripper {
-				return legacyIDTokenGuard{next: wrap(rt)}
+				return kubeConfigTransport{next: wrap(rt)}
 			},
 		}, nil
 	}
@@ -142,14 +144,13 @@ func TokenExchangeAudiences(manifestData app.ManifestData, additionalAudiences .
 // token but no caller, which would otherwise act as the plugin.
 var errLegacyIDToken = errors.New("k8s.ContextWithIDToken is not supported by BuildKubeConfig: pass on the plugin request's context, which carries its caller")
 
-// legacyIDTokenGuard fails requests made with k8s.ContextWithIDToken. The plugin
-// SDK's transport acts for the caller in AuthInfo, and without one, as the
-// plugin: it would silently drop such a token.
-type legacyIDTokenGuard struct {
+// kubeConfigTransport preserves background access to all namespaces and rejects
+// legacy ID tokens that the plugin SDK would otherwise silently drop.
+type kubeConfigTransport struct {
 	next http.RoundTripper
 }
 
-func (g legacyIDTokenGuard) RoundTrip(req *http.Request) (*http.Response, error) {
+func (g kubeConfigTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if _, ok := k8s.IDTokenFromContext(req.Context()); ok {
 		if info, ok := types.AuthInfoFrom(req.Context()); !ok || info == nil {
 			if req.Body != nil {
@@ -158,5 +159,7 @@ func (g legacyIDTokenGuard) RoundTrip(req *http.Request) (*http.Response, error)
 			return nil, errLegacyIDToken
 		}
 	}
-	return g.next.RoundTrip(req)
+	// Keep the historical scope of background calls. The plugin SDK still gives
+	// concrete namespaces precedence and checks the identity of any caller.
+	return g.next.RoundTrip(req.Clone(auth.WithAllNamespaces(req.Context())))
 }
