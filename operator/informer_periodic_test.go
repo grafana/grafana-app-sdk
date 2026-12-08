@@ -157,12 +157,14 @@ func TestPeriodicListHonorsResyncIgnore(t *testing.T) {
 	} {
 		t.Run(mechanism.name, func(t *testing.T) {
 			for _, handler := range []struct {
-				name        string
-				opinionated bool
-				want        []string
+				name          string
+				opinionated   bool
+				disableIgnore bool
+				want          []string
 			}{
 				{name: "plain", want: []string{"deleting", "pending"}},
 				{name: "opinionated", opinionated: true, want: []string{"observed", "deleting", "pending"}},
+				{name: "filter disabled", disableIgnore: true, want: []string{"observed", "deleting", "pending"}},
 			} {
 				t.Run(handler.name, func(t *testing.T) {
 					informer, err := BuildInformer(InformerRequest{
@@ -170,9 +172,12 @@ func TestPeriodicListHonorsResyncIgnore(t *testing.T) {
 						Clients:     keyListerClientGenerator{Client: client},
 						Selector:    NewInformerSelector(nil, mechanism.build),
 						Opinionated: handler.opinionated,
-						Options: InformerOptions{WatchNeeds: WatchOptions{Resync: &WatchResyncOptions{
-							Ignore: AlreadyObserved(func(resource.Object) (int64, bool) { return 2, true }),
-						}}},
+						Options: InformerOptions{
+							DisableResyncIgnore: handler.disableIgnore,
+							WatchNeeds: WatchOptions{Resync: &WatchResyncOptions{
+								Ignore: AlreadyObserved(func(resource.Object) (int64, bool) { return 2, true }),
+							}},
+						},
 					})
 					require.NoError(t, err)
 					periodic, ok := informer.(*PeriodicInformer)

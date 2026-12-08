@@ -167,7 +167,7 @@ func TestAppDoesNotReportFailedInformerRegistration(t *testing.T) {
 	assert.Empty(t, selections)
 }
 
-func TestAppDisablesResyncIgnoreWhenHandlersShareAKind(t *testing.T) {
+func TestAppPassesResyncIgnoreToSupplierWhenHandlersShareAKind(t *testing.T) {
 	kind := testKind()
 	resync := &operator.WatchResyncOptions{Ignore: func(resource.Object) bool { return true }}
 	plain := AppUnmanagedKind{
@@ -188,29 +188,30 @@ func TestAppDisablesResyncIgnoreWhenHandlersShareAKind(t *testing.T) {
 		},
 	}
 	for _, tt := range []struct {
-		name    string
-		kinds   []AppUnmanagedKind
-		ignored bool
+		name          string
+		kinds         []AppUnmanagedKind
+		disableIgnore bool
 	}{
-		{name: "only plain", kinds: []AppUnmanagedKind{plain}, ignored: true},
-		{name: "plain registered first", kinds: []AppUnmanagedKind{plain, opinionated}},
-		{name: "opinionated registered first", kinds: []AppUnmanagedKind{opinionated, plain}},
+		{name: "only plain", kinds: []AppUnmanagedKind{plain}},
+		{name: "plain registered first", kinds: []AppUnmanagedKind{plain, opinionated}, disableIgnore: true},
+		{name: "opinionated registered first", kinds: []AppUnmanagedKind{opinionated, plain}, disableIgnore: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			var ignoresPlainKind bool
+			var supplierSawIgnore bool
 			_, err := NewApp(AppConfig{
 				UnmanagedKinds: tt.kinds,
 				InformerConfig: AppInformerConfig{
 					InformerSupplier: func(_ resource.Kind, _ resource.ClientGenerator, opts operator.InformerOptions) (operator.Informer, error) {
 						if opts.ListWatchOptions.Namespace == "plain" {
-							ignoresPlainKind = opts.WatchNeeds.Resync.Ignore != nil
+							supplierSawIgnore = opts.WatchNeeds.Resync.Ignore != nil
+							assert.Equal(t, tt.disableIgnore, opts.DisableResyncIgnore)
 						}
 						return &statedInformer{provides: operator.WatchOptions{Resync: &operator.WatchResyncOptions{}}}, nil
 					},
 				},
 			})
 			require.NoError(t, err)
-			assert.Equal(t, tt.ignored, ignoresPlainKind)
+			assert.True(t, supplierSawIgnore, "the supplier receives the declared predicate")
 			assert.NotNil(t, resync.Ignore, "preserve the caller's declaration")
 		})
 	}

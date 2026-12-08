@@ -115,6 +115,11 @@ type InformerOptions struct {
 	// Experimental: this API may change in a minor release.
 	WatchNeeds WatchOptions
 
+	// DisableResyncIgnore asks periodic informers to deliver every listed object,
+	// even when WatchNeeds.Resync declares an Ignore predicate. Suppliers still
+	// receive that predicate for mechanism selection.
+	DisableResyncIgnore bool
+
 	handlerMode informerHandlerMode
 }
 

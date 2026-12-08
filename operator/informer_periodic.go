@@ -61,7 +61,7 @@ func newPeriodicList(defaults PeriodicListOptions, deliveryFor func(*clientListe
 		if err != nil {
 			return nil, err
 		}
-		if resync := opts.WatchNeeds.Resync; resync != nil && opts.handlerMode == plainInformerHandler {
+		if resync := opts.WatchNeeds.Resync; resync != nil && opts.handlerMode == plainInformerHandler && !opts.DisableResyncIgnore {
 			informer.ignore = resync.Ignore
 		}
 		return informer, nil

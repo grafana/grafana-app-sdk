@@ -666,12 +666,8 @@ func (a *App) addInformerFor(kind AppUnmanagedKind) error {
 	}
 	opts.WatchNeeds = kind.ReconcileOptions.WatchNeeds
 	gvk := kind.Kind.GroupVersionKind()
-	if resync := opts.WatchNeeds.Resync; resync != nil && resync.Ignore != nil && a.hasOpinionatedHandlerFor(gvk) {
-		// All informers for this GVK can deliver to the handler that installs finalizers.
-		adjusted := *resync
-		adjusted.Ignore = nil
-		opts.WatchNeeds.Resync = &adjusted
-	}
+	// All informers for this GVK can deliver to the handler that installs finalizers.
+	opts.DisableResyncIgnore = opts.DisableResyncIgnore || a.hasOpinionatedHandlerFor(gvk)
 	opts.ListWatchOptions = operator.ListWatchOptions{
 		Namespace:      kind.ReconcileOptions.Namespace,
 		LabelFilters:   kind.ReconcileOptions.LabelFilters,
