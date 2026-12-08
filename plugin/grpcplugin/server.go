@@ -22,6 +22,12 @@ type ServeOpts struct {
 	ConversionServer pluginv3.ConversionServiceServer
 	RouteServer      pluginv3.RouteServiceServer
 
+	// DiscoveryServer, if set, serves grafana.plugin.v3.DiscoveryService,
+	// which lists the app manifests of the API groups the plugin serves, for
+	// callers that dial its backend directly. It is registered on its own,
+	// without the other v3 services.
+	DiscoveryServer pluginv3.DiscoveryServiceServer
+
 	// Authenticator is the authenticator the plugin SDK verifies each request's
 	// access token with (backend.ServeOpts.Authentication, which plugin.Run
 	// sets): its server rejects a request without a single access token, or
@@ -60,6 +66,17 @@ const (
 // removed without notice.
 func (opts ServeOpts) PluginSet() plugin.PluginSet {
 	pSet := make(plugin.PluginSet)
+	// A nil Authenticator rejects requests unless authentication is explicitly skipped.
+	auth := serverAuth{
+		verifies: opts.Authenticator != nil,
+		pluginID: opts.PluginID,
+		insecure: opts.Authenticator == nil && opts.InsecureSkipAuthentication,
+	}
+	if opts.DiscoveryServer != nil {
+		// ListManifests lists public manifests and needs no token; the plugin
+		// SDK's interceptor lets it through.
+		pSet[pluginKeyDiscovery] = &discoveryGRPCPlugin{server: opts.DiscoveryServer}
+	}
 	if opts.AdmissionServer == nil && opts.ConversionServer == nil && opts.RouteServer == nil {
 		return pSet
 	}
@@ -78,12 +95,6 @@ func (opts ServeOpts) PluginSet() plugin.PluginSet {
 		routeServer = fallback
 	}
 
-	// A nil Authenticator rejects requests unless authentication is explicitly skipped.
-	auth := serverAuth{
-		verifies: opts.Authenticator != nil,
-		pluginID: opts.PluginID,
-		insecure: opts.Authenticator == nil && opts.InsecureSkipAuthentication,
-	}
 	admissionServer = &authenticatedAdmissionServer{admissionServer, auth}
 	conversionServer = &authenticatedConversionServer{conversionServer, auth}
 	routeServer = &authenticatedRouteServer{routeServer, auth}

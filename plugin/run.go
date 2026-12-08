@@ -20,6 +20,7 @@ import (
 	"github.com/grafana/grafana-plugin-sdk-go/build/buildinfo"
 
 	"github.com/grafana/grafana-app-sdk/app"
+	"github.com/grafana/grafana-app-sdk/health"
 	"github.com/grafana/grafana-app-sdk/logging"
 	"github.com/grafana/grafana-app-sdk/plugin/appadapter"
 )
@@ -59,6 +60,20 @@ import (
 // other runnables have no API server to talk to:
 //
 //	err = plugin.Run(myapp.Provider(), plugin.WithKubeConfig(kubeConfig))
+//
+// Run gives the plugin SDK a readiness check, which it reports over
+// grpc.health.v1 in every mode, whether Grafana starts the plugin or it runs as
+// its own service (and on /readyz in server mode). The plugin is ready once the
+// App's health checks pass, and those of its runner. If the manifest has
+// ExtraPermissions, it must also have a Cloud Access Policy token
+// (GF_API_ACCESS_CAP_TOKEN and GF_API_ACCESS_TOKEN_EXCHANGE_URL), even with
+// WithKubeConfig, whose policy allows the token exchange audiences and grants
+// every action of the access kinds. If there are delegated access kinds, the
+// policy must also delegate them and the access kinds, and delegate
+// plugins.app:access if any is in an app plugin's group: Grafana requires it of
+// the user before serving such a group. An App that reaches the
+// API server some other way can replace the check with
+// backendapp.ManageOpts.ReadinessCheck.
 //
 // An App that implements app.NamedRunnerProvider (simple.App does, see
 // simple.App.AddNamedRunnable) can run just some of its named runnables, for
@@ -142,6 +157,11 @@ func Run(provider app.Provider, opts ...RunOption) error {
 		return err
 	}
 
+	var readinessChecks []health.Check
+	if check := newAPIAccessCheck(*manifestData); check != nil {
+		readinessChecks = append(readinessChecks, check)
+	}
+
 	if cfg.kubeConfig == nil {
 		kubeConfig, err := BuildKubeConfig(*manifestData)
 		if err != nil {
@@ -171,7 +191,7 @@ func Run(provider app.Provider, opts ...RunOption) error {
 		cfg.appFunc = newStubAppInstance
 	}
 
-	if err := cfg.serve(a); err != nil {
+	if err := cfg.serve(a, manifestData); err != nil {
 		return err
 	}
 
@@ -180,8 +200,15 @@ func Run(provider app.Provider, opts ...RunOption) error {
 		return err
 	}
 
-	stopRunner := startRunner(runner, &cfg)
+	stopRunner, started := startRunner(runner, &cfg)
 	defer stopRunner()
+	if cfg.manageOpts.ReadinessCheck == nil {
+		var startedRunner app.Runnable
+		if started {
+			startedRunner = runner
+		}
+		cfg.manageOpts.ReadinessCheck = readinessCheck(a, startedRunner, readinessChecks...)
+	}
 
 	return manage(cfg.pluginID, cfg.appFunc, cfg.manageOpts)
 }
@@ -258,13 +285,13 @@ func parseTargets(v string) []string {
 // startRunner starts any background operations that the App requires in the background, if it can
 // reach the API server. Without a kube config, they would only fail repeatedly.
 // The returned func stops the runner and waits for it to exit.
-func startRunner(runner app.Runnable, cfg *runConfig) (stop func()) {
+func startRunner(runner app.Runnable, cfg *runConfig) (stop func(), started bool) {
 	if runner == nil {
-		return func() {}
+		return func() {}, false
 	}
 	if cfg.kubeConfig == nil {
 		logging.DefaultLogger.Info("not starting the app runner: no kube config for api access", "pluginId", cfg.pluginID)
-		return func() {}
+		return func() {}, false
 	}
 	var wait sync.WaitGroup
 	ctx, cancel := context.WithCancel(context.Background())
@@ -277,6 +304,24 @@ func startRunner(runner app.Runnable, cfg *runConfig) (stop func()) {
 	return func() {
 		cancel()
 		wait.Wait()
+	}, true
+}
+
+// readinessCheck reports the plugin ready, over grpc.health.v1 in every mode,
+// once checks pass, then the App's health checks, and those of the runner that
+// was started, if any, such as informers that have synced.
+func readinessCheck(a app.App, startedRunner app.Runnable, checks ...health.Check) func(context.Context) error {
+	checks = append(slices.Clip(checks), a.HealthChecks()...)
+	if checker, ok := startedRunner.(health.Checker); ok {
+		checks = append(checks, checker.HealthChecks()...)
+	}
+	return func(ctx context.Context) error {
+		for _, check := range checks {
+			if err := check.HealthCheck(ctx); err != nil {
+				return fmt.Errorf("%s: %w", check.HealthCheckName(), err)
+			}
+		}
+		return nil
 	}
 }
 
@@ -398,14 +443,20 @@ func newStubAppInstance(_ context.Context, _ backend.AppInstanceSettings) (insta
 }
 
 // serve sets the manage options that serve a: ExtraPlugins for the plugin v3
-// interfaces, the resolved authentication, with which the plugin SDK
-// authenticates plugin v2 and v3 requests alike, and a middleware that gives
-// resource handlers the app instance settings as RouteRequestInfo.
-func (cfg *runConfig) serve(a app.App) error {
+// interfaces, including the DiscoveryService listing the app's manifest, the
+// resolved authentication, with which the plugin SDK authenticates plugin v2
+// and v3 requests alike, and a middleware that gives resource handlers the app
+// instance settings as RouteRequestInfo.
+func (cfg *runConfig) serve(a app.App, manifestData *app.ManifestData) error {
 	if len(cfg.manageOpts.ExtraPlugins) > 0 {
 		return errors.New("ExtraPlugins cannot be overridden")
 	}
+	discovery, err := appadapter.NewDiscoveryAdapter(cfg.pluginID, *manifestData)
+	if err != nil {
+		return err
+	}
 	serveOpts := appadapter.ServeOpts(a)
+	serveOpts.DiscoveryServer = discovery
 	serveOpts.Authenticator = cfg.authentication.Authenticator
 	serveOpts.PluginID = cfg.pluginID
 	serveOpts.InsecureSkipAuthentication = cfg.authentication.InsecureSkipAuthentication
