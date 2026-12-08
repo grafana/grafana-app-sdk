@@ -136,6 +136,104 @@ func TestPeriodicInformer_ProvidesAResyncAndNothingLive(t *testing.T) {
 	}.SatisfiedBy(provided), "a kind which also acts on changes needs a mechanism with a live channel")
 }
 
+func TestPeriodicListHonorsResyncIgnore(t *testing.T) {
+	observed, deleting, pending := listerObj("observed"), listerObj("deleting"), listerObj("pending")
+	observed.SetGeneration(2)
+	deleting.SetGeneration(2)
+	now := metav1.Now()
+	deleting.SetDeletionTimestamp(&now)
+	pending.SetGeneration(3)
+
+	client := keyListerFallbackClient{list: func(_ context.Context, _ string, _ resource.ListOptions, into resource.ListObject) error {
+		into.SetItems([]resource.Object{observed, deleting, pending})
+		return nil
+	}}
+	for _, mechanism := range []struct {
+		name  string
+		build InformerMechanism
+	}{
+		{name: "complete LIST", build: NewPeriodicList(PeriodicListOptions{})},
+		{name: "streaming LIST", build: NewStreamingPeriodicList(PeriodicListOptions{})},
+	} {
+		t.Run(mechanism.name, func(t *testing.T) {
+			for _, handler := range []struct {
+				name          string
+				opinionated   bool
+				disableIgnore bool
+				want          []string
+			}{
+				{name: "plain", want: []string{"deleting", "pending"}},
+				{name: "opinionated", opinionated: true, want: []string{"observed", "deleting", "pending"}},
+				{name: "filter disabled", disableIgnore: true, want: []string{"observed", "deleting", "pending"}},
+			} {
+				t.Run(handler.name, func(t *testing.T) {
+					informer, err := BuildInformer(InformerRequest{
+						Kind:        listerTestKind,
+						Clients:     keyListerClientGenerator{Client: client},
+						Selector:    NewInformerSelector(nil, mechanism.build),
+						Opinionated: handler.opinionated,
+						Options: InformerOptions{
+							DisableResyncIgnore: handler.disableIgnore,
+							WatchNeeds: WatchOptions{Resync: &WatchResyncOptions{
+								Ignore: AlreadyObserved(func(resource.Object) (int64, bool) { return 2, true }),
+							}},
+						},
+					})
+					require.NoError(t, err)
+					periodic, ok := informer.(*PeriodicInformer)
+					require.True(t, ok, "expected a periodic informer, got %T", informer)
+					watcher := &addRecordingWatcher{}
+					require.NoError(t, informer.AddEventHandler(watcher))
+					require.NoError(t, periodic.sweep(t.Context()))
+					require.Equal(t, handler.want, watcher.addedNames())
+				})
+			}
+		})
+	}
+}
+
+func TestPeriodicListDirectConstructionLeavesIgnoreDisabled(t *testing.T) {
+	client := keyListerFallbackClient{list: func(_ context.Context, _ string, _ resource.ListOptions, into resource.ListObject) error {
+		into.SetItems([]resource.Object{listerObj("needs-finalizer")})
+		return nil
+	}}
+	informer, err := NewPeriodicList(PeriodicListOptions{}).NewInformer(listerTestKind,
+		keyListerClientGenerator{Client: client}, InformerOptions{WatchNeeds: WatchOptions{Resync: &WatchResyncOptions{
+			Ignore: func(resource.Object) bool { return true },
+		}}})
+	require.NoError(t, err)
+	watcher := &addRecordingWatcher{}
+	require.NoError(t, informer.AddEventHandler(watcher))
+	require.NoError(t, informer.(*PeriodicInformer).sweep(t.Context()))
+	require.Equal(t, []string{"needs-finalizer"}, watcher.addedNames())
+}
+
+func TestStreamingPeriodicListReportsNilItemsAndContinues(t *testing.T) {
+	var typedNil *resource.UntypedObject
+	client := keyListerFallbackClient{list: func(_ context.Context, _ string, _ resource.ListOptions, into resource.ListObject) error {
+		into.SetItems([]resource.Object{nil, typedNil, listerObj("valid")})
+		return nil
+	}}
+	var reported []error
+	informer, err := BuildInformer(InformerRequest{
+		Kind:     listerTestKind,
+		Clients:  keyListerClientGenerator{Client: client},
+		Selector: NewInformerSelector(nil, NewStreamingPeriodicList(PeriodicListOptions{})),
+		Options: InformerOptions{
+			WatchNeeds: WatchOptions{Resync: &WatchResyncOptions{Ignore: func(resource.Object) bool { return false }}},
+			ErrorHandler: func(_ context.Context, err error) {
+				reported = append(reported, err)
+			},
+		},
+	})
+	require.NoError(t, err)
+	watcher := &addRecordingWatcher{}
+	require.NoError(t, informer.AddEventHandler(watcher))
+	require.NotPanics(t, func() { assert.NoError(t, informer.(*PeriodicInformer).sweep(t.Context())) })
+	require.Equal(t, []error{ErrNilObject, ErrNilObject}, reported)
+	require.Equal(t, []string{"valid"}, watcher.addedNames())
+}
+
 // Every pass delivers every listed object as an add, unchanged objects included: re-delivery is what re-triggers
 // cadence-driven work.
 func TestPeriodicInformer_ResyncsOnCadence(t *testing.T) {
@@ -464,7 +562,6 @@ func TestStreamingPeriodicListRetriesFromFirstPage(t *testing.T) {
 			}
 			assert.Equal(t, "page-2", opts.Continue)
 			if len(tokens) == 2 {
-				assert.Equal(t, []string{"first"}, additions, "dispatch page one before asking for page two")
 				return pageError
 			}
 			into.SetItems([]resource.Object{second})
@@ -488,19 +585,20 @@ func TestStreamingPeriodicListRetriesFromFirstPage(t *testing.T) {
 		periodic, ok := informer.(*PeriodicInformer)
 		require.True(t, ok, "expected a periodic informer, got %T", informer)
 
-		finish := make(chan struct{})
+		releaseFirst, releaseLast := make(chan struct{}), make(chan struct{})
 		require.NoError(t, informer.AddEventHandler(&SimpleWatcher{AddFunc: func(ctx context.Context, obj resource.Object) error {
 			mu.Lock()
 			additions = append(additions, obj.GetName())
 			mu.Unlock()
+			release := releaseLast
 			if obj.GetName() == "first" {
 				assert.Equal(t, created, obj.GetCreationTimestamp())
 				assert.Equal(t, map[string]any{"body": "from LIST"}, obj.GetSpec())
-			} else {
-				select {
-				case <-finish:
-				case <-ctx.Done():
-				}
+				release = releaseFirst
+			}
+			select {
+			case <-release:
+			case <-ctx.Done():
 			}
 			return nil
 		}}))
@@ -512,6 +610,11 @@ func TestStreamingPeriodicListRetriesFromFirstPage(t *testing.T) {
 			assert.NoError(t, <-done)
 		}()
 		synctest.Wait()
+		requested, delivered, _ := readState()
+		require.Equal(t, []string{"first"}, delivered)
+		require.Equal(t, []string{""}, requested, "page two waits for the first handler to return")
+		close(releaseFirst)
+		synctest.Wait()
 		_, firstAttempt, firstError := readState()
 		require.ErrorIs(t, firstError, pageError)
 		require.Equal(t, []string{"first"}, firstAttempt)
@@ -519,11 +622,11 @@ func TestStreamingPeriodicListRetriesFromFirstPage(t *testing.T) {
 
 		time.Sleep(retry + retry/10)
 		synctest.Wait()
-		requested, delivered, _ := readState()
+		requested, delivered, _ = readState()
 		require.Equal(t, []string{"", "page-2", "", "page-2"}, requested)
 		require.Equal(t, []string{"first", "first", "second"}, delivered)
 		require.False(t, periodic.HasSynced(), "the last page is still being dispatched")
-		close(finish)
+		close(releaseLast)
 		synctest.Wait()
 		require.True(t, periodic.HasSynced())
 	})
@@ -650,6 +753,7 @@ func TestPeriodicKeysListSelectionAndDelivery(t *testing.T) {
 				ListWatchOptions: query,
 				WatchNeeds: WatchOptions{Resync: &WatchResyncOptions{
 					Detail: WatchDetailIdentity, Interval: interval, ListPageSize: pageSize,
+					Ignore: func(resource.Object) bool { return true },
 				}},
 				ErrorHandler: func(_ context.Context, err error) {
 					fixture.mu.Lock()

@@ -167,6 +167,56 @@ func TestAppDoesNotReportFailedInformerRegistration(t *testing.T) {
 	assert.Empty(t, selections)
 }
 
+func TestAppPassesResyncIgnoreToSupplierWhenHandlersShareAKind(t *testing.T) {
+	kind := testKind()
+	resync := &operator.WatchResyncOptions{Ignore: func(resource.Object) bool { return true }}
+	plain := AppUnmanagedKind{
+		Kind:       kind,
+		Reconciler: &Reconciler{},
+		ReconcileOptions: UnmanagedKindReconcileOptions{
+			Namespace:  "plain",
+			WatchNeeds: operator.WatchOptions{Resync: resync},
+		},
+	}
+	opinionated := AppUnmanagedKind{
+		Kind:       kind,
+		Reconciler: &Reconciler{},
+		ReconcileOptions: UnmanagedKindReconcileOptions{
+			Namespace:      "opinionated",
+			UseOpinionated: true,
+			WatchNeeds:     operator.WatchOptions{Resync: &operator.WatchResyncOptions{}},
+		},
+	}
+	for _, tt := range []struct {
+		name          string
+		kinds         []AppUnmanagedKind
+		disableIgnore bool
+	}{
+		{name: "only plain", kinds: []AppUnmanagedKind{plain}},
+		{name: "plain registered first", kinds: []AppUnmanagedKind{plain, opinionated}, disableIgnore: true},
+		{name: "opinionated registered first", kinds: []AppUnmanagedKind{opinionated, plain}, disableIgnore: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var supplierSawIgnore bool
+			_, err := NewApp(AppConfig{
+				UnmanagedKinds: tt.kinds,
+				InformerConfig: AppInformerConfig{
+					InformerSupplier: func(_ resource.Kind, _ resource.ClientGenerator, opts operator.InformerOptions) (operator.Informer, error) {
+						if opts.ListWatchOptions.Namespace == "plain" {
+							supplierSawIgnore = opts.WatchNeeds.Resync.Ignore != nil
+							assert.Equal(t, tt.disableIgnore, opts.DisableResyncIgnore)
+						}
+						return &statedInformer{provides: operator.WatchOptions{Resync: &operator.WatchResyncOptions{}}}, nil
+					},
+				},
+			})
+			require.NoError(t, err)
+			assert.True(t, supplierSawIgnore, "the supplier receives the declared predicate")
+			assert.NotNil(t, resync.Ignore, "preserve the caller's declaration")
+		})
+	}
+}
+
 func TestApp_WatchOptions(t *testing.T) {
 	// Each mechanism is labelled so a kind served by the API watch is told apart from one served by an offer which
 	// provides the same options.

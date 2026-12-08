@@ -665,12 +665,15 @@ func (a *App) addInformerFor(kind AppUnmanagedKind) error {
 		supplier = DefaultInformerSupplier
 	}
 	opts.WatchNeeds = kind.ReconcileOptions.WatchNeeds
+	gvk := kind.Kind.GroupVersionKind()
+	// All informers for this GVK can deliver to the handler that installs finalizers.
+	opts.DisableResyncIgnore = opts.DisableResyncIgnore || a.hasOpinionatedHandlerFor(gvk)
 	opts.ListWatchOptions = operator.ListWatchOptions{
 		Namespace:      kind.ReconcileOptions.Namespace,
 		LabelFilters:   kind.ReconcileOptions.LabelFilters,
 		FieldSelectors: kind.ReconcileOptions.FieldSelectors,
 	}
-	return a.watches.register(kind.Kind.GroupVersionKind().String(), operator.InformerRequest{
+	return a.watches.register(gvk.String(), operator.InformerRequest{
 		Kind:               kind.Kind,
 		Clients:            a.clientGenerator,
 		Supplier:           supplier,
@@ -680,6 +683,16 @@ func (a *App) addInformerFor(kind AppUnmanagedKind) error {
 		Opinionated:        kind.ReconcileOptions.UseOpinionated,
 		DiscardsResyncs:    kind.ReconcileOptions.UseOpinionated && kind.Watcher != nil,
 	}, a.informerController.AddInformer)
+}
+
+func (a *App) hasOpinionatedHandlerFor(gvk schema.GroupVersionKind) bool {
+	return slices.ContainsFunc(a.cfg.ManagedKinds, func(kind AppManagedKind) bool {
+		return !kind.ReconcileOptions.UsePlain && (kind.Reconciler != nil || kind.Watcher != nil) &&
+			kind.Kind.Schema != nil && kind.Kind.GroupVersionKind() == gvk
+	}) || slices.ContainsFunc(a.cfg.UnmanagedKinds, func(kind AppUnmanagedKind) bool {
+		return kind.ReconcileOptions.UseOpinionated && (kind.Reconciler != nil || kind.Watcher != nil) &&
+			kind.Kind.Schema != nil && kind.Kind.GroupVersionKind() == gvk
+	})
 }
 
 func (a *App) watchKind(kind AppUnmanagedKind) error {
