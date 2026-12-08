@@ -192,6 +192,69 @@ func TestPeriodicListHonorsResyncIgnore(t *testing.T) {
 	}
 }
 
+func TestPeriodicListFiltersOnlyASinglePlainControllerHandler(t *testing.T) {
+	for _, opinionated := range []bool{false, true} {
+		name := "second plain handler"
+		if opinionated {
+			name = "opinionated reconciler"
+		}
+		t.Run(name, func(t *testing.T) {
+			const key = "widgets"
+			obj := listerObj("already-observed")
+			client := keyListerFallbackClient{list: func(_ context.Context, _ string, _ resource.ListOptions, into resource.ListObject) error {
+				into.SetItems([]resource.Object{obj})
+				return nil
+			}}
+			informer, err := BuildInformer(InformerRequest{
+				Kind:     listerTestKind,
+				Clients:  keyListerClientGenerator{Client: client},
+				Selector: NewInformerSelector(nil, NewPeriodicList(PeriodicListOptions{})),
+				Options: InformerOptions{WatchNeeds: WatchOptions{Resync: &WatchResyncOptions{
+					Ignore: func(resource.Object) bool { return true },
+				}}},
+			})
+			require.NoError(t, err)
+			controller := NewInformerController(InformerControllerConfig{})
+			require.NoError(t, controller.AddInformer(informer, key))
+			first := &addRecordingWatcher{}
+			require.NoError(t, controller.AddWatcher(first, key))
+			sweep := informer.(*PeriodicInformer).sweep
+			require.NoError(t, sweep(t.Context()))
+			require.Empty(t, first.addedNames(), "a single plain handler can use Ignore")
+
+			var reconciled []string
+			plain := &SimpleReconciler{ReconcileFunc: func(_ context.Context, req ReconcileRequest) (ReconcileResult, error) {
+				reconciled = append(reconciled, req.Object.GetName())
+				return ReconcileResult{}, nil
+			}}
+			var recipient Reconciler = plain
+			patches := 0
+			if opinionated {
+				reconciler, err := NewOpinionatedReconciler(&mockPatchClient{
+					PatchIntoFunc: func(_ context.Context, _ resource.Identifier, _ resource.PatchRequest, _ resource.PatchOptions, _ resource.Object) error {
+						patches++
+						return nil
+					},
+				}, "example.grafana.app/widget")
+				require.NoError(t, err)
+				reconciler.Wrap(plain)
+				recipient = reconciler
+			}
+			require.NoError(t, controller.AddReconciler(recipient, key))
+			require.NoError(t, sweep(t.Context()))
+			require.Equal(t, []string{"already-observed"}, first.addedNames())
+			require.Equal(t, []string{"already-observed"}, reconciled)
+
+			if opinionated {
+				require.Equal(t, 1, patches, "the late reconciler can install its finalizer")
+				controller.RemoveWatcher(first, key)
+				require.NoError(t, sweep(t.Context()))
+				require.Len(t, reconciled, 2, "a sole opinionated handler still gets the object")
+			}
+		})
+	}
+}
+
 func TestPeriodicListDirectConstructionLeavesIgnoreDisabled(t *testing.T) {
 	client := keyListerFallbackClient{list: func(_ context.Context, _ string, _ resource.ListOptions, into resource.ListObject) error {
 		into.SetItems([]resource.Object{listerObj("needs-finalizer")})

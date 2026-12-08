@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -112,6 +113,7 @@ type InformerController struct {
 	// which will cause the add retry to be dequeued if RetryDequeuePolicy is absent.
 	RetryDequeuePolicy  RetryDequeuePolicy
 	informers           *ListMap[string, Informer]
+	handlerMu           sync.RWMutex
 	watchers            *ListMap[string, ResourceWatcher]
 	reconcilers         *ListMap[string, Reconciler]
 	toRetry             *ListMap[string, retryInfo]
@@ -272,10 +274,14 @@ func (c *InformerController) AddInformer(informer Informer, resourceKind string)
 		return errors.New("resourceKind cannot be empty")
 	}
 
-	err := informer.AddEventHandler(&SimpleWatcher{
-		AddFunc:    c.informerAddFunc(resourceKind),
-		UpdateFunc: c.informerUpdateFunc(resourceKind),
-		DeleteFunc: c.informerDeleteFunc(resourceKind),
+	err := informer.AddEventHandler(&controllerInformerWatcher{
+		SimpleWatcher: SimpleWatcher{
+			AddFunc:    c.informerAddFunc(resourceKind),
+			UpdateFunc: c.informerUpdateFunc(resourceKind),
+			DeleteFunc: c.informerDeleteFunc(resourceKind),
+		},
+		controller:   c,
+		resourceKind: resourceKind,
 	})
 	if err != nil {
 		return err
@@ -284,6 +290,12 @@ func (c *InformerController) AddInformer(informer Informer, resourceKind string)
 	c.runner.AddRunnable(informer)
 	c.informers.AddItem(resourceKind, informer)
 	return nil
+}
+
+type controllerInformerWatcher struct {
+	SimpleWatcher
+	controller   *InformerController
+	resourceKind string
 }
 
 // RemoveInformer removes the provided informer, stopping it if it is currently running.
@@ -305,12 +317,16 @@ func (c *InformerController) AddWatcher(watcher ResourceWatcher, resourceKind st
 	if resourceKind == "" {
 		return errors.New("resourceKind cannot be empty")
 	}
+	c.handlerMu.Lock()
+	defer c.handlerMu.Unlock()
 	c.watchers.AddItem(resourceKind, watcher)
 	return nil
 }
 
 // RemoveWatcher removes the given ResourceWatcher from the list for the resourceKind, provided it exists in the list.
 func (c *InformerController) RemoveWatcher(watcher ResourceWatcher, resourceKind string) {
+	c.handlerMu.Lock()
+	defer c.handlerMu.Unlock()
 	c.watchers.RemoveItem(resourceKind, func(w ResourceWatcher) bool {
 		return watcher == w
 	})
@@ -318,6 +334,8 @@ func (c *InformerController) RemoveWatcher(watcher ResourceWatcher, resourceKind
 
 // RemoveAllWatchersForResource removes all watchers for a specific resourceKind
 func (c *InformerController) RemoveAllWatchersForResource(resourceKind string) {
+	c.handlerMu.Lock()
+	defer c.handlerMu.Unlock()
 	c.watchers.RemoveKey(resourceKind)
 }
 
@@ -332,12 +350,16 @@ func (c *InformerController) AddReconciler(reconciler Reconciler, resourceKind s
 	if resourceKind == "" {
 		return errors.New("resourceKind cannot be empty")
 	}
+	c.handlerMu.Lock()
+	defer c.handlerMu.Unlock()
 	c.reconcilers.AddItem(resourceKind, reconciler)
 	return nil
 }
 
 // RemoveReconciler removes the given Reconciler from the list for the resourceKind, provided it exists in the list.
 func (c *InformerController) RemoveReconciler(reconciler Reconciler, resourceKind string) {
+	c.handlerMu.Lock()
+	defer c.handlerMu.Unlock()
 	c.reconcilers.RemoveItem(resourceKind, func(r Reconciler) bool {
 		return reconciler == r
 	})
@@ -345,7 +367,24 @@ func (c *InformerController) RemoveReconciler(reconciler Reconciler, resourceKin
 
 // RemoveAllReconcilersForResource removes all Reconcilers for a specific resourceKind
 func (c *InformerController) RemoveAllReconcilersForResource(resourceKind string) {
+	c.handlerMu.Lock()
+	defer c.handlerMu.Unlock()
 	c.reconcilers.RemoveKey(resourceKind)
+}
+
+func (c *InformerController) hasSinglePlainHandler(resourceKind string) bool {
+	c.handlerMu.RLock()
+	defer c.handlerMu.RUnlock()
+	if c.watchers.KeySize(resourceKind)+c.reconcilers.KeySize(resourceKind) != 1 {
+		return false
+	}
+	if watcher, ok := c.watchers.ItemAt(resourceKind, 0); ok {
+		_, opinionated := watcher.(*OpinionatedWatcher)
+		return !opinionated
+	}
+	reconciler, _ := c.reconcilers.ItemAt(resourceKind, 0)
+	_, opinionated := reconciler.(*OpinionatedReconciler)
+	return !opinionated
 }
 
 // Run runs the controller, which starts all informers, until stopCh is closed

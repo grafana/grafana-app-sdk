@@ -28,7 +28,7 @@ type PeriodicListOptions struct {
 }
 
 // NewPeriodicList offers scheduled delivery of full objects from a paginated LIST.
-// When built for plain handlers through BuildInformer, it applies
+// When built through BuildInformer for a single plain handler, it applies
 // WatchResyncOptions.Ignore to the current object. Objects being deleted still
 // reach the handler.
 func NewPeriodicList(defaults PeriodicListOptions) InformerMechanism {
@@ -255,7 +255,7 @@ func (p *PeriodicInformer) dispatch(ctx context.Context, objects []resource.Obje
 			p.opts.ErrorHandler(ctx, ErrNilObject)
 			continue
 		}
-		if p.ignore.Ignores(obj) {
+		if p.shouldIgnore(obj) {
 			continue
 		}
 		for _, handler := range p.handlers {
@@ -275,6 +275,28 @@ func (p *PeriodicInformer) dispatch(ctx context.Context, objects []resource.Obje
 		}
 	}
 	return ctx.Err()
+}
+
+func (p *PeriodicInformer) shouldIgnore(obj resource.Object) bool {
+	if p.ignore == nil || len(p.handlers) != 1 {
+		return false
+	}
+	handler := p.handlers[0]
+	for {
+		switch current := handler.(type) {
+		case *concurrentWatcher:
+			handler = current.watcher
+		case *controllerInformerWatcher:
+			// The predicate is caller code. Check again before skipping in case a
+			// recipient registered while it was running.
+			return current.controller.hasSinglePlainHandler(current.resourceKind) &&
+				p.ignore.Ignores(obj) && current.controller.hasSinglePlainHandler(current.resourceKind)
+		case *OpinionatedWatcher:
+			return false
+		default:
+			return p.ignore.Ignores(obj)
+		}
+	}
 }
 
 func waitInformerInterval(ctx context.Context, delay time.Duration) bool {
