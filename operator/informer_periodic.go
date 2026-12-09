@@ -259,6 +259,10 @@ func (p *PeriodicInformer) dispatch(ctx context.Context, objects []resource.Obje
 			if p.detail == WatchDetailFullObject && registration.resync.Ignore.Ignores(obj) {
 				continue
 			}
+			if err := ctx.Err(); err != nil {
+				// The sweep was canceled while the predicate ran.
+				return err
+			}
 			delivered := obj
 			if len(p.handlers) > 1 {
 				delivered = obj.Copy()

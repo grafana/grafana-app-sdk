@@ -1205,31 +1205,94 @@ func TestPeriodicListSkipNeverCancelsRetries(t *testing.T) {
 }
 
 // The callback deadline starts after the controller evaluates Ignore, so a slow predicate does not use up the time an
-// accepted item's handler has.
+// accepted item's handler has. That holds however the informer wraps the controller's callback.
 func TestPeriodicEventTimeoutStartsAfterIgnore(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		const key = "widgets"
-		const timeout = time.Second
+	for _, tc := range []struct {
+		name string
+		wrap func(*PeriodicInformer) Informer
+	}{
+		{name: "direct", wrap: func(p *PeriodicInformer) Informer { return p }},
+		{name: "wrapped callback", wrap: func(p *PeriodicInformer) Informer { return &wrappingPeriodicInformer{p} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const key = "widgets"
+				const timeout = time.Second
+				informer, err := newPeriodicInformer(listerTestKind, func(_ context.Context, deliver func([]resource.Object) error) error {
+					return deliver([]resource.Object{listerObj("item")})
+				}, PeriodicInformerOptions{EventTimeout: timeout}, WatchDetailFullObject)
+				require.NoError(t, err)
+				controller := NewInformerController(InformerControllerConfig{})
+				require.NoError(t, controller.AddInformer(tc.wrap(informer), key))
+				var remaining time.Duration
+				var handlerErr error
+				require.NoError(t, controller.AddWatcherWithResyncOptions(&SimpleWatcher{AddFunc: func(ctx context.Context, _ resource.Object) error {
+					handlerErr = ctx.Err()
+					if deadline, ok := ctx.Deadline(); ok {
+						remaining = time.Until(deadline)
+					}
+					return nil
+				}}, key, &WatchResyncOptions{Ignore: func(resource.Object) bool {
+					time.Sleep(timeout / 2)
+					return false
+				}}))
+				require.NoError(t, informer.sweep(t.Context()))
+				require.NoError(t, handlerErr)
+				assert.Equal(t, timeout, remaining, "the handler gets the whole timeout")
+			})
+		})
+	}
+}
+
+// Shutdown can cancel a sweep while a predicate runs. An item the predicate then accepts is not dispatched, and its
+// pending retries are left alone.
+func TestPeriodicSweepCanceledDuringIgnoreSkipsDispatch(t *testing.T) {
+	newInformer := func(t *testing.T) *PeriodicInformer {
 		informer, err := newPeriodicInformer(listerTestKind, func(_ context.Context, deliver func([]resource.Object) error) error {
 			return deliver([]resource.Object{listerObj("item")})
-		}, PeriodicInformerOptions{EventTimeout: timeout}, WatchDetailFullObject)
+		}, PeriodicInformerOptions{ErrorHandler: func(context.Context, error) {}}, WatchDetailFullObject)
 		require.NoError(t, err)
+		return informer
+	}
+	t.Run("controller", func(t *testing.T) {
+		const key = "widgets"
+		informer := newInformer(t)
 		controller := NewInformerController(InformerControllerConfig{})
+		controller.ErrorHandler = nil
+		controller.RetryPolicy = DefaultRetryPolicy
 		require.NoError(t, controller.AddInformer(informer, key))
-		var remaining time.Duration
-		var handlerErr error
-		require.NoError(t, controller.AddWatcherWithResyncOptions(&SimpleWatcher{AddFunc: func(ctx context.Context, _ resource.Object) error {
-			handlerErr = ctx.Err()
-			if deadline, ok := ctx.Deadline(); ok {
-				remaining = time.Until(deadline)
-			}
-			return nil
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		canceling, calls := false, 0
+		require.NoError(t, controller.AddWatcherWithResyncOptions(&SimpleWatcher{AddFunc: func(context.Context, resource.Object) error {
+			calls++
+			return errors.New("retry")
 		}}, key, &WatchResyncOptions{Ignore: func(resource.Object) bool {
-			time.Sleep(2 * timeout)
+			if canceling {
+				cancel()
+			}
 			return false
 		}}))
-		require.NoError(t, informer.sweep(t.Context()))
-		require.NoError(t, handlerErr, "the predicate used up the handler's deadline")
-		assert.Equal(t, timeout, remaining)
+		retryKey := controller.keyForWatcherEvent(key, 0, listerObj("item"))
+		require.NoError(t, informer.sweep(ctx))
+		require.Equal(t, 1, calls)
+		require.Equal(t, 1, controller.toRetry.KeySize(retryKey))
+
+		canceling = true
+		_ = informer.sweep(ctx)
+		assert.Equal(t, 1, calls, "the canceled sweep dispatched the item")
+		assert.Equal(t, 1, controller.toRetry.KeySize(retryKey), "the canceled sweep dequeued the retry")
+	})
+	t.Run("direct registration", func(t *testing.T) {
+		informer := newInformer(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		watcher := &addRecordingWatcher{}
+		require.NoError(t, informer.AddEventHandlerWithResyncOptions(watcher, &WatchResyncOptions{Ignore: func(resource.Object) bool {
+			cancel()
+			return false
+		}}))
+		_ = informer.sweep(ctx)
+		assert.Empty(t, watcher.addedNames(), "the canceled sweep dispatched the item")
 	})
 }

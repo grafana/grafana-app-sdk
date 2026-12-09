@@ -59,6 +59,8 @@ type WatchResyncOptions struct {
 	// A skipped delivery never cancels the handler's pending retries, including a
 	// RequeueAfter follow-up; the next delivery that reaches the handler applies
 	// the RetryDequeuePolicy as usual.
+	// Ignore may be called concurrently, for example behind a ConcurrentInformer,
+	// so it must be safe for concurrent use. It should be quick and must not block.
 	Ignore WatchIgnoreFunc
 	// IgnoreUnchanged makes each resync pass deliver only what changed since the last delivery, leaving out objects
 	// it reports unchanged. Leave it nil if handlers use the resync to repair drift. It is a request: only a
