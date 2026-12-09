@@ -162,6 +162,17 @@ func (b *BusInformerWithRecovery) readSnapshot(ctx context.Context) (map[resourc
 }
 
 func (b *BusInformerWithRecovery) applySnapshot(ctx context.Context, trigger busRelistTrigger, next map[resource.Identifier]resource.Object, version int64) {
+	// Inspect the LIST before removing stale rows. A row suppressed by a tombstone
+	// is evidence that the LIST has not caught up with that deletion yet.
+	for id, deleted := range b.deleted {
+		if deleted > version {
+			continue
+		}
+		if obj := next[id]; obj != nil && numericVersion(obj.GetResourceVersion()) <= deleted {
+			continue
+		}
+		delete(b.deleted, id)
+	}
 	changes := make([]busDelivery, 0, len(next))
 	for id, obj := range next {
 		old := b.items[id]
@@ -193,11 +204,6 @@ func (b *BusInformerWithRecovery) applySnapshot(ctx context.Context, trigger bus
 			continue
 		}
 		changes = append(changes, busDelivery{old: old})
-	}
-	for id, deleted := range b.deleted {
-		if deleted <= version {
-			delete(b.deleted, id)
-		}
 	}
 	b.snapshotMu.Lock()
 	b.items, b.listVersion = next, version

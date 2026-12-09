@@ -1313,11 +1313,17 @@ func TestBusRecoveryDeliversDeleteCommittedAfterTheList(t *testing.T) {
 	} {
 		t.Run(mode.name, func(t *testing.T) {
 			informer := mode.build(t)
-			var deleted []string
-			require.NoError(t, informer.AddEventHandler(&SimpleWatcher{DeleteFunc: func(_ context.Context, obj resource.Object) error {
-				deleted = append(deleted, obj.GetName())
-				return nil
-			}}))
+			var added, deleted []string
+			require.NoError(t, informer.AddEventHandler(&SimpleWatcher{
+				AddFunc: func(_ context.Context, obj resource.Object) error {
+					added = append(added, obj.GetName())
+					return nil
+				},
+				DeleteFunc: func(_ context.Context, obj resource.Object) error {
+					deleted = append(deleted, obj.GetName())
+					return nil
+				},
+			}))
 			require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
 			id := listed.GetStaticMetadata().Identifier()
 			event := resourcebus.Event{Verb: resourcebus.VerbDeleted, Namespace: id.Namespace, Name: id.Name, ResourceVersion: "90"}
@@ -1327,6 +1333,12 @@ func TestBusRecoveryDeliversDeleteCommittedAfterTheList(t *testing.T) {
 
 			informer.applyLive(t.Context(), event)
 			require.Equal(t, []string{"a"}, deleted, "a repeated delete for the same key is deduplicated")
+
+			for range 2 {
+				require.NoError(t, informer.relist(t.Context(), busRelistCatchUp))
+				require.NotContains(t, informer.Snapshot(), id, "a stale LIST must not restore the deleted object")
+			}
+			require.ElementsMatch(t, []string{"a", "b"}, added, "a stale LIST must not deliver another Add for a")
 		})
 	}
 }
