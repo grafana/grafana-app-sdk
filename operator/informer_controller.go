@@ -480,7 +480,7 @@ func (c *InformerController) informerAddFunc(resourceKind string) func(context.C
 			reconcilers = c.reconcilers.snapshot(resourceKind)
 			ignoreWatchers = ignoredPeriodicHandlers(watchers, obj)
 			ignoreReconcilers = ignoredPeriodicHandlers(reconcilers, obj)
-			c.dequeueIgnoredAdds(resourceKind, obj, ignoreWatchers, ignoreReconcilers)
+			c.dequeueIgnored(resourceKind, obj, ignoreWatchers, ignoreReconcilers, ResourceActionCreate, ResourceActionCreate)
 		}
 		// Handle all watchers for the add for this resource kind
 		for idx, registration := range watchers {
@@ -529,7 +529,9 @@ func (c *InformerController) informerAddFunc(resourceKind string) func(context.C
 	}
 }
 
-func (c *InformerController) dequeueIgnoredAdds(resourceKind string, obj resource.Object, watchers, reconcilers []bool) {
+func (c *InformerController) dequeueIgnored(
+	resourceKind string, obj resource.Object, watchers, reconcilers []bool, watcherAction, reconcilerAction ResourceAction,
+) {
 	// An ignored delivery cannot replace pending work. An explicit policy may
 	// still drop stale retries based on the object as listed.
 	if c.RetryDequeuePolicy == nil {
@@ -537,20 +539,20 @@ func (c *InformerController) dequeueIgnoredAdds(resourceKind string, obj resourc
 	}
 	for idx, ignored := range watchers {
 		if ignored {
-			c.dequeueIgnoredAddIfStale(c.keyForWatcherEvent(resourceKind, idx, obj), obj)
+			c.dequeueIgnoredIfStale(c.keyForWatcherEvent(resourceKind, idx, obj), obj, watcherAction)
 		}
 	}
 	for idx, ignored := range reconcilers {
 		if ignored {
-			c.dequeueIgnoredAddIfStale(c.keyForReconcilerEvent(resourceKind, idx, obj), obj)
+			c.dequeueIgnoredIfStale(c.keyForReconcilerEvent(resourceKind, idx, obj), obj, reconcilerAction)
 		}
 	}
 }
 
-func (c *InformerController) dequeueIgnoredAddIfStale(retryKey string, obj resource.Object) {
+func (c *InformerController) dequeueIgnoredIfStale(retryKey string, obj resource.Object, action ResourceAction) {
 	// Check for legacy retries before taking a per-key lock.
 	if c.retryProcessor != nil || c.toRetry.KeySize(retryKey) > 0 {
-		c.dequeueIfRequired(retryKey, obj, ResourceActionCreate)
+		c.dequeueIfRequired(retryKey, obj, action)
 	}
 }
 
@@ -580,8 +582,24 @@ func (c *InformerController) informerUpdateFunc(resourceKind string) func(contex
 
 		ctx, span := GetTracer().Start(ctx, "controller-event-update")
 		defer span.End()
+		// Convert to a resync action for reconcilers if the old and new RV are the same
+		reconcileAction := ResourceActionUpdate
+		if oldObj != nil && oldObj.GetResourceVersion() == newObj.GetResourceVersion() {
+			reconcileAction = ResourceActionResync
+		}
+		watchers, reconcilers := c.watchers.snapshot(resourceKind), c.reconcilers.snapshot(resourceKind)
+		var ignoreWatchers, ignoreReconcilers []bool
+		if eventDeliveryFromContext(ctx).allowsIgnore {
+			// Evaluate the predicates on the new object before a handler can modify it.
+			ignoreWatchers = ignoredPeriodicHandlers(watchers, newObj)
+			ignoreReconcilers = ignoredPeriodicHandlers(reconcilers, newObj)
+			c.dequeueIgnored(resourceKind, newObj, ignoreWatchers, ignoreReconcilers, ResourceActionUpdate, reconcileAction)
+		}
 		// Handle all watchers for the update for this resource kind
-		c.watchers.Range(resourceKind, func(idx int, registration registeredHandler[ResourceWatcher]) {
+		for idx, registration := range watchers {
+			if ignoreWatchers != nil && ignoreWatchers[idx] {
+				continue
+			}
 			watcher := registration.handler
 			// Generate the unique key for this object
 			retryKey := c.keyForWatcherEvent(resourceKind, idx, newObj)
@@ -604,29 +622,25 @@ func (c *InformerController) informerUpdateFunc(resourceKind string) func(contex
 					}), ResourceActionUpdate, newObj)
 				}
 			})
-		})
+		}
 		// Handle all reconcilers for the update for this resource kind
-		c.reconcilers.Range(resourceKind, func(index int, registration registeredHandler[Reconciler]) {
-			reconciler := registration.handler
+		for index, registration := range reconcilers {
+			if ignoreReconcilers != nil && ignoreReconcilers[index] {
+				continue
+			}
 			// Generate the unique key for this object
 			retryKey := c.keyForReconcilerEvent(resourceKind, index, newObj)
 
-			// Convert to a resync action if the old and new RV are the same
-			action := ResourceActionUpdate
-			if oldObj != nil && oldObj.GetResourceVersion() == newObj.GetResourceVersion() {
-				action = ResourceActionResync
-			}
-
 			// Dequeue retries according to the RetryDequeuePolicy
-			c.dequeueIfRequired(retryKey, newObj, action)
+			c.dequeueIfRequired(retryKey, newObj, reconcileAction)
 
 			// Do the reconciler's update, check for error or a response with a specified RetryAfter
 			req := ReconcileRequest{
-				Action: ReconcileActionFromResourceAction(action),
+				Action: ReconcileActionFromResourceAction(reconcileAction),
 				Object: newObj,
 			}
-			c.doReconcile(ctx, reconciler, req, retryKey)
-		})
+			c.doReconcile(ctx, registration.handler, req, retryKey)
+		}
 		return nil
 	}
 }

@@ -53,7 +53,9 @@ func ContextWithDelivery(ctx context.Context, delivery Delivery) context.Context
 
 // ContextWithPeriodicList marks deliveries from a periodic LIST. Set fullObject
 // only when the delivery contains full objects and may use handler-scoped Ignore
-// predicates; leave it false for keys-only or recovery deliveries.
+// predicates; leave it false for keys-only or recovery deliveries. A handler's
+// Ignore applies to the object of a marked add and the new object of a marked
+// update.
 func ContextWithPeriodicList(ctx context.Context, fullObject bool) context.Context {
 	return contextWithPeriodicList(ctx, fullObject)
 }

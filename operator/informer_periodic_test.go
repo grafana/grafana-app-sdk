@@ -405,17 +405,24 @@ func TestStreamingPeriodicListReportsNilItemsAndContinues(t *testing.T) {
 		Clients:  keyListerClientGenerator{Client: client},
 		Selector: NewInformerSelector(nil, NewStreamingPeriodicList(PeriodicListOptions{})),
 		Options: InformerOptions{
-			WatchNeeds: WatchOptions{Resync: &WatchResyncOptions{Ignore: func(resource.Object) bool { return false }}},
+			WatchNeeds: WatchOptions{Resync: &WatchResyncOptions{}},
 			ErrorHandler: func(_ context.Context, err error) {
 				reported = append(reported, err)
 			},
 		},
 	})
 	require.NoError(t, err)
+	periodic, ok := informer.(*PeriodicInformer)
+	require.True(t, ok, "expected a periodic informer, got %T", informer)
+	var judged []string
 	watcher := &addRecordingWatcher{}
-	require.NoError(t, informer.AddEventHandler(watcher))
-	require.NotPanics(t, func() { assert.NoError(t, informer.(*PeriodicInformer).sweep(t.Context())) })
+	require.NoError(t, periodic.AddEventHandlerWithResyncOptions(watcher, &WatchResyncOptions{Ignore: func(obj resource.Object) bool {
+		judged = append(judged, obj.GetName())
+		return false
+	}}))
+	require.NotPanics(t, func() { assert.NoError(t, periodic.sweep(t.Context())) })
 	require.Equal(t, []error{ErrNilObject, ErrNilObject}, reported)
+	require.Equal(t, []string{"valid"}, judged, "the predicate never sees a nil item")
 	require.Equal(t, []string{"valid"}, watcher.addedNames())
 }
 
@@ -1065,4 +1072,56 @@ func (f *periodicKeysFixture) listKeys(_ context.Context) (string, iter.Seq2[Res
 			yield(ResourceKey{}, err)
 		}
 	}
+}
+
+// A custom informer can mark an update as a full-object periodic LIST delivery. Each handler's Ignore then applies to
+// the new object, as it does to an add.
+func TestPeriodicListIgnoreAppliesToMarkedUpdates(t *testing.T) {
+	const key = "widgets"
+	var deliver ResourceWatcher
+	controller := NewInformerController(InformerControllerConfig{})
+	require.NoError(t, controller.AddInformer(&mockInformer{AddEventHandlerFunc: func(handler ResourceWatcher) {
+		deliver = handler
+	}}, key))
+	skip := &WatchResyncOptions{Ignore: func(resource.Object) bool { return true }}
+
+	var calls []string
+	record := func(name string) {
+		calls = append(calls, name)
+	}
+	require.NoError(t, controller.AddWatcherWithResyncOptions(&SimpleWatcher{UpdateFunc: func(context.Context, resource.Object, resource.Object) error {
+		record("ignoring watcher")
+		return nil
+	}}, key, skip))
+	require.NoError(t, controller.AddWatcher(&SimpleWatcher{UpdateFunc: func(context.Context, resource.Object, resource.Object) error {
+		record("watcher")
+		return nil
+	}}, key))
+	require.NoError(t, controller.AddReconcilerWithResyncOptions(&SimpleReconciler{ReconcileFunc: func(context.Context, ReconcileRequest) (ReconcileResult, error) {
+		record("ignoring reconciler")
+		return ReconcileResult{}, nil
+	}}, key, skip))
+	require.NoError(t, controller.AddReconciler(&SimpleReconciler{ReconcileFunc: func(context.Context, ReconcileRequest) (ReconcileResult, error) {
+		record("reconciler")
+		return ReconcileResult{}, nil
+	}}, key))
+	require.NotNil(t, deliver)
+
+	old, current := listerObj("widget"), listerObj("widget")
+	current.SetResourceVersion("2")
+	require.NoError(t, deliver.Update(ContextWithPeriodicList(t.Context(), true), old, current))
+	assert.Equal(t, []string{"watcher", "reconciler"}, calls)
+
+	calls = nil
+	require.NoError(t, deliver.Update(t.Context(), old, current))
+	assert.Equal(t, []string{"ignoring watcher", "watcher", "ignoring reconciler", "reconciler"}, calls,
+		"an unmarked update reaches every handler")
+
+	calls = nil
+	deleting := current.Copy()
+	now := metav1.Now()
+	deleting.SetDeletionTimestamp(&now)
+	require.NoError(t, deliver.Update(ContextWithPeriodicList(t.Context(), true), current, deleting))
+	assert.Equal(t, []string{"ignoring watcher", "watcher", "ignoring reconciler", "reconciler"}, calls,
+		"an object being deleted reaches every handler")
 }
