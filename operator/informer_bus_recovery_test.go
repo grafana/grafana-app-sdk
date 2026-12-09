@@ -1252,6 +1252,63 @@ func TestBusRecoveryVerifiesOmissionOfHydratedObject(t *testing.T) {
 	require.Len(t, reported, 1, "confirmed absence is not an error")
 }
 
+func TestBusRecoveryBoundsVerificationOfOmittedObjects(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		sub := &reconnectTestBus{}
+		late := map[string]resource.Object{"a": listerObj("a"), "b": listerObj("b")}
+		for _, obj := range late {
+			obj.SetResourceVersion("90")
+		}
+		var listed []resource.Object
+		var slow bool
+		checks := make(chan resource.Identifier, len(late))
+		const timeout = time.Second
+		informer := newHydrationTestInformer(t, sub, InformerOptions{
+			EventTimeout: timeout,
+			ErrorHandler: func(context.Context, error) {},
+		}, hydrationTestClient{
+			list: func(context.Context) ([]resource.Object, string, error) { return listed, "100", nil },
+			get: func(ctx context.Context, id resource.Identifier) (resource.Object, error) {
+				if !slow {
+					return late[id.Name], nil
+				}
+				checks <- id
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+		})
+		deliveries := newReconnectDeliveries(t, informer)
+		require.NoError(t, informer.relist(ctx, busRelistScheduled))
+		for _, name := range []string{"a", "b"} {
+			informer.applyLive(ctx, resourcebus.Event{Verb: resourcebus.VerbAdded, Namespace: listerTestNamespace, Name: name, ResourceVersion: "90"})
+			deliveries.expect(t, reconnectDelivery{source: DeliveryLive, name: name, version: "90"})
+		}
+
+		other := listerObj("other")
+		other.SetResourceVersion("100")
+		listed, slow = []resource.Object{other}, true
+		done := make(chan error, 1)
+		go func() { done <- informer.relist(ContextWithDelivery(ctx, DeliveryRelist), busRelistCatchUp) }()
+		defer func() { cancel(); synctest.Wait() }()
+		deliveries.expect(t, reconnectDelivery{source: DeliveryRelist, name: "other", version: "100"})
+		require.Len(t, checks, 1)
+		require.Empty(t, done, "the GET is still in flight")
+
+		time.Sleep(timeout)
+		synctest.Wait()
+		require.Len(t, done, 1, "the whole verification pass has one timeout")
+		require.NoError(t, <-done)
+		require.Len(t, checks, 1, "the remaining key is deferred")
+		require.Len(t, informer.overflows, 1, "a retry is requested")
+		require.ElementsMatch(t, []resource.Identifier{
+			late["a"].GetStaticMetadata().Identifier(), late["b"].GetStaticMetadata().Identifier(), other.GetStaticMetadata().Identifier(),
+		}, informer.Snapshot())
+		require.Empty(t, deliveries, "unverified keys produce no callbacks")
+	})
+}
+
 // An identity cannot show whether an absent key's upsert at or below the LIST's version committed after the LIST or
 // was deleted before it. The informer synthesizes nothing and lets a fresh LIST decide.
 func TestBusRecoveryRelistsForUnverifiedIdentityBelowTheList(t *testing.T) {

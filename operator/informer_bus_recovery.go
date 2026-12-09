@@ -382,17 +382,25 @@ func (b *BusInformerWithRecovery) requestRateLimitedRelist() {
 
 const defaultHydrationTimeout = 30 * time.Second
 
+func (b *BusInformerWithRecovery) hydrationTimeout() time.Duration {
+	if b.timeout > 0 {
+		return b.timeout
+	}
+	return defaultHydrationTimeout
+}
+
 func (b *BusInformerWithRecovery) objectAtLeastVersion(ctx context.Context, id resource.Identifier, version string) (resource.Object, error) {
 	if b.getObject == nil {
 		return b.kind.NewIdentityObject(id, version), nil
 	}
-	timeout := b.timeout
-	if timeout <= 0 {
-		timeout = defaultHydrationTimeout
+	deadline := time.Now().Add(b.hydrationTimeout())
+	// Reuse a caller's deadline when it already bounds the GET.
+	if existing, ok := ctx.Deadline(); !ok || deadline.Before(existing) {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
 	}
-	readCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	obj, err := b.getObject(readCtx, id)
+	obj, err := b.getObject(ctx, id)
 	if err != nil {
 		return nil, err
 	}

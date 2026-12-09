@@ -192,6 +192,7 @@ func (b *BusInformerWithRecovery) applySnapshot(ctx context.Context, trigger bus
 		}
 		changes = append(changes, busDelivery{old: old, current: obj})
 	}
+	var omitted []resource.Identifier
 	for id, old := range b.items {
 		if next[id] != nil {
 			continue
@@ -201,14 +202,9 @@ func (b *BusInformerWithRecovery) applySnapshot(ctx context.Context, trigger bus
 			continue
 		}
 		if _, unlisted := b.unlistedHydrated[id]; unlisted {
-			if current, confirmed := b.verifyOmittedObject(ctx, id, old); current != nil {
-				next[id] = current
-				if confirmed && (trigger == busRelistScheduled || current.GetResourceVersion() != old.GetResourceVersion()) {
-					changes = append(changes, busDelivery{old: old, current: current})
-				}
-				continue
-			}
-			delete(b.unlistedHydrated, id)
+			next[id] = old
+			omitted = append(omitted, id)
+			continue
 		}
 		changes = append(changes, busDelivery{old: old})
 	}
@@ -218,19 +214,45 @@ func (b *BusInformerWithRecovery) applySnapshot(ctx context.Context, trigger bus
 	for _, change := range changes {
 		b.deliverChange(ctx, change.old, change.current)
 	}
+	b.verifyOmittedObjects(ctx, trigger, omitted)
 }
 
-// verifyOmittedObject returns the last known object with confirmed=false when the GET fails.
-func (b *BusInformerWithRecovery) verifyOmittedObject(ctx context.Context, id resource.Identifier, old resource.Object) (obj resource.Object, confirmed bool) {
-	current, err := b.objectAtLeastVersion(ctx, id, old.GetResourceVersion())
-	if err == nil || apierrors.IsNotFound(err) {
-		return current, true
+func (b *BusInformerWithRecovery) verifyOmittedObjects(ctx context.Context, trigger busRelistTrigger, omitted []resource.Identifier) {
+	if len(omitted) == 0 {
+		return
 	}
-	if ctx.Err() == nil {
-		b.reportError(ctx, fmt.Errorf("verify object %s/%s omitted from bus recovery LIST: %w", id.Namespace, id.Name, err))
-		b.requestRateLimitedRelist()
+	// Every GET shares the same deadline. The installed snapshot retains any
+	// object a GET fails to verify or the timeout prevents us from checking.
+	verifyCtx, cancel := context.WithTimeout(ctx, b.hydrationTimeout())
+	defer cancel()
+	for _, id := range omitted {
+		if verifyCtx.Err() != nil {
+			if ctx.Err() == nil {
+				b.requestRateLimitedRelist()
+			}
+			return
+		}
+		old := b.items[id]
+		current, err := b.objectAtLeastVersion(verifyCtx, id, old.GetResourceVersion())
+		if err != nil && !apierrors.IsNotFound(err) {
+			if ctx.Err() == nil {
+				b.reportError(ctx, fmt.Errorf("verify object %s/%s omitted from bus recovery LIST: %w", id.Namespace, id.Name, err))
+				b.requestRateLimitedRelist()
+			}
+			continue
+		}
+		b.snapshotMu.Lock()
+		if current == nil {
+			delete(b.items, id)
+			delete(b.unlistedHydrated, id)
+		} else {
+			b.items[id] = current
+		}
+		b.snapshotMu.Unlock()
+		if current == nil || trigger == busRelistScheduled || current.GetResourceVersion() != old.GetResourceVersion() {
+			b.deliverChange(ctx, old, current)
+		}
 	}
-	return old, false
 }
 
 func numericVersion(version string) int64 {
