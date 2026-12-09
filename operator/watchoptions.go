@@ -56,6 +56,9 @@ type WatchResyncOptions struct {
 	// handlers on full-object periodic LIST deliveries.
 	// Direct callers register it with PeriodicInformer.AddEventHandlerWithResyncOptions,
 	// InformerController.AddWatcherWithResyncOptions, or InformerController.AddReconcilerWithResyncOptions.
+	// A skipped delivery never cancels the handler's pending retries, including a
+	// RequeueAfter follow-up; the next delivery that reaches the handler applies
+	// the RetryDequeuePolicy as usual.
 	Ignore WatchIgnoreFunc
 	// IgnoreUnchanged makes each resync pass deliver only what changed since the last delivery, leaving out objects
 	// it reports unchanged. Leave it nil if handlers use the resync to repair drift. It is a request: only a

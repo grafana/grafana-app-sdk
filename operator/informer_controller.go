@@ -480,7 +480,6 @@ func (c *InformerController) informerAddFunc(resourceKind string) func(context.C
 			ignoreWatchers = ignoredPeriodicHandlers(watchers, obj)
 			reconcilers, readReconcilersEarly = c.reconcilersToJudgeEarly(resourceKind)
 			ignoreReconcilers = ignoredPeriodicHandlers(reconcilers, obj)
-			c.dequeueIgnored(resourceKind, obj, ignoreWatchers, ignoreReconcilers, ResourceActionCreate, ResourceActionCreate)
 		}
 		// Handle all watchers for the add for this resource kind
 		for idx, registration := range watchers {
@@ -529,26 +528,6 @@ func (c *InformerController) informerAddFunc(resourceKind string) func(context.C
 	}
 }
 
-func (c *InformerController) dequeueIgnored(
-	resourceKind string, obj resource.Object, watchers, reconcilers []bool, watcherAction, reconcilerAction ResourceAction,
-) {
-	// An ignored delivery cannot replace pending work. An explicit policy may
-	// still drop stale retries based on the object as listed.
-	if c.RetryDequeuePolicy == nil {
-		return
-	}
-	for idx, ignored := range watchers {
-		if ignored {
-			c.dequeueIgnoredIfStale(c.keyForWatcherEvent(resourceKind, idx, obj), obj, watcherAction)
-		}
-	}
-	for idx, ignored := range reconcilers {
-		if ignored {
-			c.dequeueIgnoredIfStale(c.keyForReconcilerEvent(resourceKind, idx, obj), obj, reconcilerAction)
-		}
-	}
-}
-
 // reconcilersToJudgeEarly returns the reconcilers to judge before the watchers run, when one of them has a predicate
 // that needs the unmodified object. Otherwise the list is read after the watchers, so one a watcher removes does not
 // run.
@@ -574,37 +553,6 @@ func reconcileUpdateAction(oldObj, newObj resource.Object) ResourceAction {
 		return ResourceActionResync
 	}
 	return ResourceActionUpdate
-}
-
-func (c *InformerController) dequeueIgnoredIfStale(retryKey string, obj resource.Object, action ResourceAction) {
-	// Check for legacy retries before taking a per-key lock.
-	if c.retryProcessor == nil && c.toRetry.KeySize(retryKey) == 0 {
-		return
-	}
-	// A skipped delivery replaces no work, and another informer covering the object can deliver an older copy after
-	// a newer one. Only a retry for the same object, by UID, at the same or an older generation is offered to the
-	// policy. Retries are keyed by namespace and name, so a replacement object shares its predecessor's key.
-	stale := func(retryAction ResourceAction, retryObject resource.Object, retryErr error) bool {
-		if retryObject == nil || retryObject.GetUID() == "" || retryObject.GetUID() != obj.GetUID() ||
-			retryObject.GetGeneration() == 0 || obj.GetGeneration() < retryObject.GetGeneration() {
-			return false
-		}
-		// Status and metadata writes keep the generation, and opaque resource versions cannot be ordered, so at the
-		// same generation only a retry for this very version is offered.
-		if obj.GetGeneration() == retryObject.GetGeneration() && obj.GetResourceVersion() != retryObject.GetResourceVersion() {
-			return false
-		}
-		return c.RetryDequeuePolicy(action, obj, retryAction, retryObject, retryErr)
-	}
-	if c.retryProcessor != nil {
-		c.retryProcessor.Dequeue(retryKey, func(req RetryRequest) bool {
-			return stale(req.Action, req.Object, req.LastError)
-		})
-		return
-	}
-	c.toRetry.RemoveItems(retryKey, func(info retryInfo) bool {
-		return stale(info.action, info.object, info.err)
-	}, -1)
 }
 
 func ignoredPeriodicHandlers[T any](registrations []registeredHandler[T], obj resource.Object) []bool {
@@ -643,9 +591,6 @@ func (c *InformerController) informerUpdateFunc(resourceKind string) func(contex
 			ignoreWatchers = ignoredPeriodicHandlers(watchers, newObj)
 			reconcilers, readReconcilersEarly = c.reconcilersToJudgeEarly(resourceKind)
 			ignoreReconcilers = ignoredPeriodicHandlers(reconcilers, newObj)
-			// Classified now, on the object the predicates judged.
-			ignoredAction := reconcileUpdateAction(oldObj, newObj)
-			c.dequeueIgnored(resourceKind, newObj, ignoreWatchers, ignoreReconcilers, ResourceActionUpdate, ignoredAction)
 		}
 		// Handle all watchers for the update for this resource kind
 		for idx, registration := range watchers {

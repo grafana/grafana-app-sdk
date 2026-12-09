@@ -297,146 +297,6 @@ func TestPeriodicListEvaluatesAllPredicatesBeforeCallingHandlers(t *testing.T) {
 	assert.Equal(t, 1, calls, "the predicate uses the LIST object before the watcher changes it")
 }
 
-func TestPeriodicListPreservesRetriesUnlessExplicitlyStale(t *testing.T) {
-	const key = "widgets"
-	older := listerObj("item")
-	older.SetUID("item-uid")
-	older.SetGeneration(1)
-	current := older.Copy()
-	current.SetGeneration(2)
-	listed := current
-	client := keyListerFallbackClient{list: func(_ context.Context, _ string, _ resource.ListOptions, list resource.ListObject) error {
-		list.SetItems([]resource.Object{listed})
-		return nil
-	}}
-	lister, err := NewClientLister(client, listerTestKind, ClientListerOptions{})
-	require.NoError(t, err)
-	informer, err := NewPeriodicInformer(listerTestKind, lister, PeriodicInformerOptions{})
-	require.NoError(t, err)
-	controller := NewInformerController(InformerControllerConfig{})
-	controller.ErrorHandler = nil
-	require.NoError(t, controller.AddInformer(informer, key))
-	retry := errors.New("retry")
-	skip := AlreadyObserved(func(resource.Object) (int64, bool) { return 2, true })
-	watcherCalls, reconcilerCalls := 0, 0
-	require.NoError(t, controller.AddWatcherWithResyncOptions(&SimpleWatcher{AddFunc: func(context.Context, resource.Object) error {
-		watcherCalls++
-		return retry
-	}}, key, &WatchResyncOptions{Ignore: skip}))
-	require.NoError(t, controller.AddReconcilerWithResyncOptions(&SimpleReconciler{ReconcileFunc: func(context.Context, ReconcileRequest) (ReconcileResult, error) {
-		reconcilerCalls++
-		delay := time.Hour
-		return ReconcileResult{RequeueAfter: &delay}, nil
-	}}, key, &WatchResyncOptions{Ignore: skip}))
-	watcherKey := controller.keyForWatcherEvent(key, 0, current)
-	reconcilerKey := controller.keyForReconcilerEvent(key, 0, current)
-
-	controller.RetryDequeuePolicy = OpinionatedRetryDequeuePolicy
-	require.NoError(t, informer.sweep(t.Context()))
-	assert.Zero(t, controller.toRetry.muxes.Size(), "an ignored object with no pending work needs no retry lock")
-
-	listed = older
-	require.NoError(t, informer.sweep(t.Context()))
-	require.Equal(t, 1, controller.toRetry.KeySize(watcherKey))
-	require.Equal(t, 1, controller.toRetry.KeySize(reconcilerKey))
-
-	listed = current
-	controller.RetryDequeuePolicy = nil
-	require.NoError(t, informer.sweep(t.Context()))
-	assert.Equal(t, 1, controller.toRetry.KeySize(watcherKey))
-	assert.Equal(t, 1, controller.toRetry.KeySize(reconcilerKey))
-
-	controller.RetryDequeuePolicy = OpinionatedRetryDequeuePolicy
-	require.NoError(t, informer.sweep(t.Context()))
-	assert.Zero(t, controller.toRetry.KeySize(watcherKey))
-	assert.Zero(t, controller.toRetry.KeySize(reconcilerKey))
-	assert.Equal(t, 1, watcherCalls)
-	assert.Equal(t, 1, reconcilerCalls)
-}
-
-// Two periodic informers can cover the same object, and their sweeps can dispatch out of order. A skipped delivery
-// replaces no work, so a delayed item for an older generation must not cancel a retry queued for a newer one.
-func TestPeriodicListSkippedOlderItemKeepsNewerRetry(t *testing.T) {
-	const key = "widgets"
-	older := listerObj("item")
-	older.SetUID("item-uid")
-	older.SetGeneration(1)
-	newer := older.Copy()
-	newer.SetGeneration(2)
-	sweeper := func(obj resource.Object) *PeriodicInformer {
-		informer, err := newPeriodicInformer(listerTestKind, func(_ context.Context, deliver func([]resource.Object) error) error {
-			return deliver([]resource.Object{obj})
-		}, PeriodicInformerOptions{}, WatchDetailFullObject)
-		require.NoError(t, err)
-		return informer
-	}
-	current, delayed := sweeper(newer), sweeper(older)
-	controller := NewInformerController(InformerControllerConfig{})
-	controller.ErrorHandler = nil
-	controller.RetryDequeuePolicy = OpinionatedRetryDequeuePolicy
-	require.NoError(t, controller.AddInformer(current, key))
-	require.NoError(t, controller.AddInformer(delayed, key))
-	// Generation 1 was already handled; generation 2 is new work.
-	skip := &WatchResyncOptions{Ignore: AlreadyObserved(func(resource.Object) (int64, bool) { return 1, true })}
-	require.NoError(t, controller.AddWatcherWithResyncOptions(&SimpleWatcher{AddFunc: func(context.Context, resource.Object) error {
-		return errors.New("retry watcher")
-	}}, key, skip))
-	require.NoError(t, controller.AddReconcilerWithResyncOptions(&SimpleReconciler{ReconcileFunc: func(context.Context, ReconcileRequest) (ReconcileResult, error) {
-		return ReconcileResult{}, errors.New("retry reconciler")
-	}}, key, skip))
-	watcherKey := controller.keyForWatcherEvent(key, 0, newer)
-	reconcilerKey := controller.keyForReconcilerEvent(key, 0, newer)
-
-	require.NoError(t, current.sweep(t.Context()))
-	require.Equal(t, 1, controller.toRetry.KeySize(watcherKey))
-	require.Equal(t, 1, controller.toRetry.KeySize(reconcilerKey))
-
-	require.NoError(t, delayed.sweep(t.Context()))
-	assert.Equal(t, 1, controller.toRetry.KeySize(watcherKey), "the generation 2 watcher retry survives")
-	assert.Equal(t, 1, controller.toRetry.KeySize(reconcilerKey), "the generation 2 reconciler retry survives")
-}
-
-func TestPeriodicListChecksSkippedRetriesBeforeHandlersMutateObject(t *testing.T) {
-	const key = "widgets"
-	queued := listerObj("item")
-	queued.SetUID("item-uid")
-	queued.SetGeneration(1)
-	var listed resource.Object = queued
-	informer, err := newPeriodicInformer(listerTestKind, func(_ context.Context, deliver func([]resource.Object) error) error {
-		return deliver([]resource.Object{listed})
-	}, PeriodicInformerOptions{}, WatchDetailFullObject)
-	require.NoError(t, err)
-	controller := NewInformerController(InformerControllerConfig{})
-	controller.ErrorHandler = nil
-	controller.RetryDequeuePolicy = OpinionatedRetryDequeuePolicy
-	require.NoError(t, controller.AddInformer(informer, key))
-	skip := func(obj resource.Object) bool { return obj.GetAnnotations()["observed"] == "true" }
-	require.NoError(t, controller.AddWatcher(&SimpleWatcher{AddFunc: func(_ context.Context, obj resource.Object) error {
-		if skip(obj) {
-			obj.SetGeneration(2)
-		}
-		return nil
-	}}, key))
-	require.NoError(t, controller.AddWatcherWithResyncOptions(&SimpleWatcher{AddFunc: func(context.Context, resource.Object) error {
-		return errors.New("retry watcher")
-	}}, key, &WatchResyncOptions{Ignore: skip}))
-	require.NoError(t, controller.AddReconcilerWithResyncOptions(&SimpleReconciler{ReconcileFunc: func(context.Context, ReconcileRequest) (ReconcileResult, error) {
-		return ReconcileResult{}, errors.New("retry reconciler")
-	}}, key, &WatchResyncOptions{Ignore: skip}))
-	watcherKey := controller.keyForWatcherEvent(key, 1, queued)
-	reconcilerKey := controller.keyForReconcilerEvent(key, 0, queued)
-	require.NoError(t, informer.sweep(t.Context()))
-	require.Equal(t, 1, controller.toRetry.KeySize(watcherKey))
-	require.Equal(t, 1, controller.toRetry.KeySize(reconcilerKey))
-
-	listed = queued.Copy()
-	listed.SetAnnotations(map[string]string{"observed": "true"})
-	require.NoError(t, informer.sweep(t.Context()))
-	require.EqualValues(t, 2, listed.GetGeneration())
-	assert.Equal(t, 1, controller.toRetry.KeySize(watcherKey))
-	assert.Equal(t, 1, controller.toRetry.KeySize(reconcilerKey))
-}
-
 func TestStreamingPeriodicListReportsNilItemsAndContinues(t *testing.T) {
 	var typedNil *resource.UntypedObject
 	client := keyListerFallbackClient{list: func(_ context.Context, _ string, _ resource.ListOptions, into resource.ListObject) error {
@@ -1197,48 +1057,6 @@ func TestOrdinaryUpdateReadsReconcilersAfterWatchers(t *testing.T) {
 	assert.Zero(t, reconciled)
 }
 
-// Retries are keyed by namespace and name, so a replacement object shares its predecessor's key. A delayed, skipped
-// item for the old UID says nothing about the replacement's generations and must not cancel its retry.
-func TestPeriodicListSkippedItemKeepsReplacementRetry(t *testing.T) {
-	const key = "widgets"
-	previous := listerObj("item")
-	previous.SetUID("old")
-	previous.SetGeneration(5)
-	replacement := listerObj("item")
-	replacement.SetUID("new")
-	replacement.SetGeneration(1)
-	sweeper := func(obj resource.Object) *PeriodicInformer {
-		informer, err := newPeriodicInformer(listerTestKind, func(_ context.Context, deliver func([]resource.Object) error) error {
-			return deliver([]resource.Object{obj})
-		}, PeriodicInformerOptions{}, WatchDetailFullObject)
-		require.NoError(t, err)
-		return informer
-	}
-	current, delayed := sweeper(replacement), sweeper(previous)
-	controller := NewInformerController(InformerControllerConfig{})
-	controller.ErrorHandler = nil
-	controller.RetryDequeuePolicy = OpinionatedRetryDequeuePolicy
-	require.NoError(t, controller.AddInformer(current, key))
-	require.NoError(t, controller.AddInformer(delayed, key))
-	skip := &WatchResyncOptions{Ignore: func(obj resource.Object) bool { return obj.GetUID() == "old" }}
-	require.NoError(t, controller.AddWatcherWithResyncOptions(&SimpleWatcher{AddFunc: func(context.Context, resource.Object) error {
-		return errors.New("retry watcher")
-	}}, key, skip))
-	require.NoError(t, controller.AddReconcilerWithResyncOptions(&SimpleReconciler{ReconcileFunc: func(context.Context, ReconcileRequest) (ReconcileResult, error) {
-		return ReconcileResult{}, errors.New("retry reconciler")
-	}}, key, skip))
-	watcherKey := controller.keyForWatcherEvent(key, 0, replacement)
-	reconcilerKey := controller.keyForReconcilerEvent(key, 0, replacement)
-
-	require.NoError(t, current.sweep(t.Context()))
-	require.Equal(t, 1, controller.toRetry.KeySize(watcherKey))
-	require.Equal(t, 1, controller.toRetry.KeySize(reconcilerKey))
-
-	require.NoError(t, delayed.sweep(t.Context()))
-	assert.Equal(t, 1, controller.toRetry.KeySize(watcherKey), "the replacement's watcher retry survives")
-	assert.Equal(t, 1, controller.toRetry.KeySize(reconcilerKey), "the replacement's reconciler retry survives")
-}
-
 // A delivered reconcile classifies an update after the watchers run, as before per-handler filtering: a watcher that
 // writes the new object changes its version, and the reconciler then sees an update rather than a resync.
 func TestOrdinaryUpdateClassifiesReconcileAfterWatchers(t *testing.T) {
@@ -1264,44 +1082,6 @@ func TestOrdinaryUpdateClassifiesReconcileAfterWatchers(t *testing.T) {
 	current.SetResourceVersion("1")
 	require.NoError(t, deliver.Update(t.Context(), old, current))
 	assert.Equal(t, []ReconcileAction{ReconcileActionUpdated}, actions)
-}
-
-// Status and metadata writes change what Ignore sees without changing the generation. A delayed, skipped copy at the
-// same generation but another resource version gives no order against a queued retry, so the retry is kept.
-func TestPeriodicListSkippedSameGenerationKeepsRetryFromOtherVersion(t *testing.T) {
-	const key = "widgets"
-	older := listerObj("item")
-	older.SetUID("item-uid")
-	older.SetGeneration(2)
-	older.SetResourceVersion("10")
-	older.SetAnnotations(map[string]string{"done": "true"})
-	newer := older.Copy()
-	newer.SetResourceVersion("20")
-	newer.SetAnnotations(nil)
-	sweeper := func(obj resource.Object) *PeriodicInformer {
-		informer, err := newPeriodicInformer(listerTestKind, func(_ context.Context, deliver func([]resource.Object) error) error {
-			return deliver([]resource.Object{obj})
-		}, PeriodicInformerOptions{}, WatchDetailFullObject)
-		require.NoError(t, err)
-		return informer
-	}
-	current, delayed := sweeper(newer), sweeper(older)
-	controller := NewInformerController(InformerControllerConfig{})
-	controller.ErrorHandler = nil
-	// A custom policy that drops any retry it is asked about.
-	controller.RetryDequeuePolicy = func(ResourceAction, resource.Object, ResourceAction, resource.Object, error) bool { return true }
-	require.NoError(t, controller.AddInformer(current, key))
-	require.NoError(t, controller.AddInformer(delayed, key))
-	skip := &WatchResyncOptions{Ignore: func(obj resource.Object) bool { return obj.GetAnnotations()["done"] == "true" }}
-	require.NoError(t, controller.AddWatcherWithResyncOptions(&SimpleWatcher{AddFunc: func(context.Context, resource.Object) error {
-		return errors.New("retry watcher")
-	}}, key, skip))
-	watcherKey := controller.keyForWatcherEvent(key, 0, newer)
-
-	require.NoError(t, current.sweep(t.Context()))
-	require.Equal(t, 1, controller.toRetry.KeySize(watcherKey))
-	require.NoError(t, delayed.sweep(t.Context()))
-	assert.Equal(t, 1, controller.toRetry.KeySize(watcherKey), "a skipped copy at another resource version cannot replace the retry")
 }
 
 // A built-in sweep reads the reconcilers after the watchers run unless a reconciler predicate needs the unmodified
@@ -1368,4 +1148,58 @@ func TestPeriodicDeliveryDefersFilteredReconcilerRegisteredByWatcher(t *testing.
 	require.NoError(t, informer.sweep(t.Context()))
 	assert.Equal(t, []string{"second"}, judged)
 	assert.Equal(t, []string{"second"}, reconciled, "the first item reached the reconciler before its predicate ran")
+}
+
+// A skipped delivery supplies no replacement work, so it never cancels a pending retry, whatever the dequeue policy.
+// The next delivery that reaches the handler applies the policy as usual. This matches an informer that leaves the
+// object out entirely.
+func TestPeriodicListSkipNeverCancelsRetries(t *testing.T) {
+	for _, marked := range []string{"add", "update"} {
+		t.Run(marked, func(t *testing.T) {
+			const key = "widgets"
+			first := listerObj("item")
+			first.SetUID("item-uid")
+			first.SetGeneration(1)
+			first.SetResourceVersion("1")
+			observed := first.Copy()
+			observed.SetGeneration(2)
+			observed.SetResourceVersion("2")
+			var deliver ResourceWatcher
+			controller := NewInformerController(DefaultInformerControllerConfig())
+			controller.ErrorHandler = nil
+			require.NoError(t, controller.AddInformer(&mockInformer{AddEventHandlerFunc: func(handler ResourceWatcher) {
+				deliver = handler
+			}}, key))
+			skip := &WatchResyncOptions{Ignore: AlreadyObserved(func(resource.Object) (int64, bool) { return 2, true })}
+			require.NoError(t, controller.AddWatcherWithResyncOptions(&SimpleWatcher{
+				AddFunc:    func(context.Context, resource.Object) error { return errors.New("retry watcher") },
+				UpdateFunc: func(context.Context, resource.Object, resource.Object) error { return errors.New("retry watcher") },
+			}, key, skip))
+			// A reconciler scheduling a follow-up, as one polling external state does.
+			require.NoError(t, controller.AddReconcilerWithResyncOptions(&SimpleReconciler{ReconcileFunc: func(context.Context, ReconcileRequest) (ReconcileResult, error) {
+				delay := time.Hour
+				return ReconcileResult{RequeueAfter: &delay}, nil
+			}}, key, skip))
+			require.NotNil(t, deliver)
+			watcherKey := controller.keyForWatcherEvent(key, 0, first)
+			reconcilerKey := controller.keyForReconcilerEvent(key, 0, first)
+
+			periodic := ContextWithPeriodicList(t.Context(), true)
+			if marked == "add" {
+				require.NoError(t, deliver.Add(periodic, first))
+			} else {
+				require.NoError(t, deliver.Update(periodic, first, first))
+			}
+			require.Equal(t, 1, controller.toRetry.KeySize(watcherKey))
+			require.Equal(t, 1, controller.toRetry.KeySize(reconcilerKey), "the follow-up is scheduled")
+
+			if marked == "add" {
+				require.NoError(t, deliver.Add(periodic, observed))
+			} else {
+				require.NoError(t, deliver.Update(periodic, first, observed))
+			}
+			assert.Equal(t, 1, controller.toRetry.KeySize(watcherKey), "the skip keeps the watcher retry")
+			assert.Equal(t, 1, controller.toRetry.KeySize(reconcilerKey), "the skip keeps the follow-up")
+		})
+	}
 }
