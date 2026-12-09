@@ -471,14 +471,13 @@ func (c *InformerController) informerAddFunc(resourceKind string) func(context.C
 		ctx, span := GetTracer().Start(ctx, "controller-event-add")
 		defer span.End()
 		watchers := c.watchers.snapshot(resourceKind)
-		periodic := eventDeliveryFromContext(ctx).allowsIgnore
 		var reconcilers []registeredHandler[Reconciler]
 		var ignoreWatchers, ignoreReconcilers []bool
-		if periodic {
-			// Read the recipients and evaluate the predicates before a handler
-			// can modify the object.
-			reconcilers = c.reconcilers.snapshot(resourceKind)
+		readReconcilersEarly := false
+		if eventDeliveryFromContext(ctx).allowsIgnore {
+			// Evaluate the predicates before a handler can modify the object.
 			ignoreWatchers = ignoredPeriodicHandlers(watchers, obj)
+			reconcilers, readReconcilersEarly = c.reconcilersToJudgeEarly(resourceKind)
 			ignoreReconcilers = ignoredPeriodicHandlers(reconcilers, obj)
 			c.dequeueIgnored(resourceKind, obj, ignoreWatchers, ignoreReconcilers, ResourceActionCreate, ResourceActionCreate)
 		}
@@ -508,7 +507,7 @@ func (c *InformerController) informerAddFunc(resourceKind string) func(context.C
 			})
 		}
 		// Handle all reconcilers for the add for this resource kind
-		if !periodic {
+		if !readReconcilersEarly {
 			reconcilers = c.reconcilers.snapshot(resourceKind)
 		}
 		for idx, registration := range reconcilers {
@@ -549,6 +548,19 @@ func (c *InformerController) dequeueIgnored(
 	}
 }
 
+// reconcilersToJudgeEarly returns the reconcilers to judge before the watchers run, when one of them has a predicate
+// that needs the unmodified object. Otherwise the list is read after the watchers, so one a watcher removes does not
+// run.
+func (c *InformerController) reconcilersToJudgeEarly(resourceKind string) ([]registeredHandler[Reconciler], bool) {
+	reconcilers := c.reconcilers.snapshot(resourceKind)
+	for _, registration := range reconcilers {
+		if registration.resync.Ignore != nil {
+			return reconcilers, true
+		}
+	}
+	return nil, false
+}
+
 // reconcileUpdateAction converts an update to a resync if the old and new RV are the same.
 func reconcileUpdateAction(oldObj, newObj resource.Object) ResourceAction {
 	if oldObj != nil && oldObj.GetResourceVersion() == newObj.GetResourceVersion() {
@@ -568,6 +580,11 @@ func (c *InformerController) dequeueIgnoredIfStale(retryKey string, obj resource
 	stale := func(retryAction ResourceAction, retryObject resource.Object, retryErr error) bool {
 		if retryObject == nil || retryObject.GetUID() == "" || retryObject.GetUID() != obj.GetUID() ||
 			retryObject.GetGeneration() == 0 || obj.GetGeneration() < retryObject.GetGeneration() {
+			return false
+		}
+		// Status and metadata writes keep the generation, and opaque resource versions cannot be ordered, so at the
+		// same generation only a retry for this very version is offered.
+		if obj.GetGeneration() == retryObject.GetGeneration() && obj.GetResourceVersion() != retryObject.GetResourceVersion() {
 			return false
 		}
 		return c.RetryDequeuePolicy(action, obj, retryAction, retryObject, retryErr)
@@ -610,13 +627,13 @@ func (c *InformerController) informerUpdateFunc(resourceKind string) func(contex
 		ctx, span := GetTracer().Start(ctx, "controller-event-update")
 		defer span.End()
 		watchers := c.watchers.snapshot(resourceKind)
-		periodic := eventDeliveryFromContext(ctx).allowsIgnore
 		var reconcilers []registeredHandler[Reconciler]
 		var ignoreWatchers, ignoreReconcilers []bool
-		if periodic {
-			// Read the recipients and evaluate the predicates on the new object before a handler can modify it.
-			reconcilers = c.reconcilers.snapshot(resourceKind)
+		readReconcilersEarly := false
+		if eventDeliveryFromContext(ctx).allowsIgnore {
+			// Evaluate the predicates on the new object before a handler can modify it.
 			ignoreWatchers = ignoredPeriodicHandlers(watchers, newObj)
+			reconcilers, readReconcilersEarly = c.reconcilersToJudgeEarly(resourceKind)
 			ignoreReconcilers = ignoredPeriodicHandlers(reconcilers, newObj)
 			// Classified now, on the object the predicates judged.
 			ignoredAction := reconcileUpdateAction(oldObj, newObj)
@@ -651,7 +668,7 @@ func (c *InformerController) informerUpdateFunc(resourceKind string) func(contex
 			})
 		}
 		// Handle all reconcilers for the update for this resource kind
-		if !periodic {
+		if !readReconcilersEarly {
 			reconcilers = c.reconcilers.snapshot(resourceKind)
 		}
 		for index, registration := range reconcilers {

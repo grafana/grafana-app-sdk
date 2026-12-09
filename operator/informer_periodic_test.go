@@ -1265,3 +1265,75 @@ func TestOrdinaryUpdateClassifiesReconcileAfterWatchers(t *testing.T) {
 	require.NoError(t, deliver.Update(t.Context(), old, current))
 	assert.Equal(t, []ReconcileAction{ReconcileActionUpdated}, actions)
 }
+
+// Status and metadata writes change what Ignore sees without changing the generation. A delayed, skipped copy at the
+// same generation but another resource version gives no order against a queued retry, so the retry is kept.
+func TestPeriodicListSkippedSameGenerationKeepsRetryFromOtherVersion(t *testing.T) {
+	const key = "widgets"
+	older := listerObj("item")
+	older.SetUID("item-uid")
+	older.SetGeneration(2)
+	older.SetResourceVersion("10")
+	older.SetAnnotations(map[string]string{"done": "true"})
+	newer := older.Copy()
+	newer.SetResourceVersion("20")
+	newer.SetAnnotations(nil)
+	sweeper := func(obj resource.Object) *PeriodicInformer {
+		informer, err := newPeriodicInformer(listerTestKind, func(_ context.Context, deliver func([]resource.Object) error) error {
+			return deliver([]resource.Object{obj})
+		}, PeriodicInformerOptions{}, WatchDetailFullObject)
+		require.NoError(t, err)
+		return informer
+	}
+	current, delayed := sweeper(newer), sweeper(older)
+	controller := NewInformerController(InformerControllerConfig{})
+	controller.ErrorHandler = nil
+	// A custom policy that drops any retry it is asked about.
+	controller.RetryDequeuePolicy = func(ResourceAction, resource.Object, ResourceAction, resource.Object, error) bool { return true }
+	require.NoError(t, controller.AddInformer(current, key))
+	require.NoError(t, controller.AddInformer(delayed, key))
+	skip := &WatchResyncOptions{Ignore: func(obj resource.Object) bool { return obj.GetAnnotations()["done"] == "true" }}
+	require.NoError(t, controller.AddWatcherWithResyncOptions(&SimpleWatcher{AddFunc: func(context.Context, resource.Object) error {
+		return errors.New("retry watcher")
+	}}, key, skip))
+	watcherKey := controller.keyForWatcherEvent(key, 0, newer)
+
+	require.NoError(t, current.sweep(t.Context()))
+	require.Equal(t, 1, controller.toRetry.KeySize(watcherKey))
+	require.NoError(t, delayed.sweep(t.Context()))
+	assert.Equal(t, 1, controller.toRetry.KeySize(watcherKey), "a skipped copy at another resource version cannot replace the retry")
+}
+
+// A built-in sweep reads the reconcilers after the watchers run unless a reconciler predicate needs the unmodified
+// object, so a reconciler a watcher removes does not process the item.
+func TestPeriodicSweepReadsReconcilersAfterWatchersWithoutReconcilerPredicates(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		watcherResync *WatchResyncOptions
+	}{
+		{name: "no predicates"},
+		{name: "watcher predicate only", watcherResync: &WatchResyncOptions{Ignore: func(resource.Object) bool { return false }}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const key = "widgets"
+			informer, err := newPeriodicInformer(listerTestKind, func(_ context.Context, deliver func([]resource.Object) error) error {
+				return deliver([]resource.Object{listerObj("item")})
+			}, PeriodicInformerOptions{}, WatchDetailFullObject)
+			require.NoError(t, err)
+			controller := NewInformerController(InformerControllerConfig{})
+			require.NoError(t, controller.AddInformer(informer, key))
+			reconciled := 0
+			removed := &SimpleReconciler{ReconcileFunc: func(context.Context, ReconcileRequest) (ReconcileResult, error) {
+				reconciled++
+				return ReconcileResult{}, nil
+			}}
+			require.NoError(t, controller.AddWatcherWithResyncOptions(&SimpleWatcher{AddFunc: func(context.Context, resource.Object) error {
+				controller.RemoveReconciler(removed, key)
+				return nil
+			}}, key, tc.watcherResync))
+			require.NoError(t, controller.AddReconciler(removed, key))
+			require.NoError(t, informer.sweep(t.Context()))
+			assert.Zero(t, reconciled)
+		})
+	}
+}
