@@ -26,6 +26,11 @@ import (
 // forwarded either: the caller's identity reaches the plugin only as the
 // access token the client adds to each request.
 //
+// The plugin's response headers are handled as Grafana handles plugin resource
+// responses: Set-Cookie, hop-by-hop headers and the headers named in Connection
+// are dropped, Content-Security-Policy is "sandbox", and a response without a
+// Content-Type, other than a 204, is application/json.
+//
 // Experimental: Plugin protocol v3 is a work in progress and may change or be
 // removed without notice.
 func HandlerFunc(client clientv3.RouteClient) http.HandlerFunc {
@@ -259,9 +264,53 @@ func writeResponseHeader(w http.ResponseWriter, resp *pluginv3.CallRouteResponse
 		return errors.New("invalid HTTP status code")
 	}
 
-	addHeaders(w.Header(), resp.GetHeaders())
+	headers := http.Header{}
+	addHeaders(headers, resp.GetHeaders())
+	removeResponseHeaders(headers)
+	dst := w.Header()
+	for key, values := range headers {
+		dst[key] = append(dst[key], values...)
+	}
+	// As Grafana sets for plugin resource responses.
+	dst.Set("Content-Security-Policy", "sandbox")
+	if code != http.StatusNoContent && dst.Get("Content-Type") == "" {
+		dst.Set("Content-Type", "application/json")
+	}
 	w.WriteHeader(code)
 	return nil
+}
+
+// hopHeaders are the hop-by-hop headers, which describe one connection and are
+// not forwarded. The list is the one Grafana uses for plugin resource
+// responses, from net/http/httputil.ReverseProxy.
+var hopHeaders = []string{
+	"Connection",
+	"Proxy-Connection",
+	"Keep-Alive",
+	"Proxy-Authenticate",
+	"Proxy-Authorization",
+	"Te",
+	"Trailer",
+	"Transfer-Encoding",
+	"Upgrade",
+	"User-Agent",
+}
+
+// removeResponseHeaders removes the plugin response headers that Grafana does
+// not forward for plugin resources: the headers named in Connection, the
+// hop-by-hop headers and Set-Cookie. The keys of h must be canonical.
+func removeResponseHeaders(h http.Header) {
+	for _, field := range h["Connection"] {
+		for name := range strings.SplitSeq(field, ",") {
+			if name = textproto.TrimString(name); name != "" {
+				delete(h, textproto.CanonicalMIMEHeaderKey(name))
+			}
+		}
+	}
+	for _, name := range hopHeaders {
+		delete(h, name)
+	}
+	delete(h, "Set-Cookie")
 }
 
 // addHeaders appends each header's values in one operation, preserving any
