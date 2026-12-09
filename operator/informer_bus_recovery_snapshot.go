@@ -23,7 +23,13 @@ func (b *BusInformerWithRecovery) Snapshot() []resource.Identifier {
 	return keys
 }
 
+// applyLive applies the notification just taken from the queue.
 func (b *BusInformerWithRecovery) applyLive(ctx context.Context, event resourcebus.Event) {
+	// Whether the last successful LIST began after this notification was queued.
+	settled := b.settledByList > 0
+	if settled {
+		b.settledByList--
+	}
 	if !b.acceptEvent(event) {
 		return
 	}
@@ -49,14 +55,23 @@ func (b *BusInformerWithRecovery) applyLive(ctx context.Context, event resourceb
 
 	switch event.Verb {
 	case resourcebus.VerbAdded, resourcebus.VerbModified:
+		if unverified && settled {
+			// The notification was sent before a LIST that omits the key, so the object is gone.
+			return
+		}
 		if unverified && b.getObject == nil {
 			// An identity cannot tell the two apart. A fresh LIST does, and delivers the object if it exists.
 			b.requestRateLimitedRelist()
 			return
 		}
 		obj, err := b.liveObject(ctx, event, id)
-		if unverified && apierrors.IsNotFound(err) {
-			// The GET confirms the object is gone, so the notification is stale.
+		if apierrors.IsNotFound(err) && (unverified || old != nil) {
+			// The object was deleted before the GET: a delete race, not a failure. A stale notification for an
+			// omitted key needs nothing more. A held object still needs removing, which a LIST does if its
+			// delete notification never arrives.
+			if old != nil {
+				b.requestRateLimitedRelist()
+			}
 			return
 		}
 		if err != nil {
@@ -94,10 +109,13 @@ func (b *BusInformerWithRecovery) applyLive(ctx context.Context, event resourceb
 }
 
 func (b *BusInformerWithRecovery) relist(ctx context.Context, trigger busRelistTrigger) error {
+	// Only the run loop drains the queue, so everything queued now was sent before the LIST begins.
+	queued := len(b.events)
 	next, version, err := b.readSnapshot(ctx)
 	if err != nil {
 		return err
 	}
+	b.settledByList = queued
 	b.applySnapshot(ctx, trigger, next, version)
 	return ctx.Err()
 }

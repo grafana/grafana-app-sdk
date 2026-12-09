@@ -1296,3 +1296,127 @@ func TestBusRecoveryDeliversDeleteCommittedAfterTheList(t *testing.T) {
 		})
 	}
 }
+
+// A change to an object the LIST included is compared with that object's version, not the LIST's: a@80 listed at 100
+// and modified at 90 is an update, with no recovery needed.
+func TestBusRecoveryUpdatesListedObjectBelowTheListVersion(t *testing.T) {
+	sub := busSubscribeFunc(func(context.Context, schema.GroupVersionResource, string, func(context.Context, resourcebus.Event), ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
+		return &testBusSubscription{}, nil
+	})
+	listed := listerObj("a")
+	listed.SetResourceVersion("80")
+	modified := listed.Copy()
+	modified.SetResourceVersion("90")
+	list := func(context.Context) ([]resource.Object, string, error) {
+		return []resource.Object{listed}, "100", nil
+	}
+	for _, mode := range []struct {
+		name  string
+		build func(t *testing.T) *BusInformerWithRecovery
+	}{
+		{name: "identity", build: func(t *testing.T) *BusInformerWithRecovery {
+			informer, err := NewBusInformerWithRecovery(listerTestKind, sub, listerFunc(list), BusInformerOptions{}, BusRecoveryOptions{})
+			require.NoError(t, err)
+			return informer
+		}},
+		{name: "full object", build: func(t *testing.T) *BusInformerWithRecovery {
+			return newHydrationTestInformer(t, sub, InformerOptions{}, hydrationTestClient{
+				list: list,
+				get:  func(context.Context, resource.Identifier) (resource.Object, error) { return modified, nil },
+			})
+		}},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			informer := mode.build(t)
+			var updates []string
+			require.NoError(t, informer.AddEventHandler(&SimpleWatcher{UpdateFunc: func(_ context.Context, old, current resource.Object) error {
+				updates = append(updates, old.GetResourceVersion()+"->"+current.GetResourceVersion())
+				return nil
+			}}))
+			require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
+			id := listed.GetStaticMetadata().Identifier()
+			informer.applyLive(t.Context(), resourcebus.Event{Verb: resourcebus.VerbModified, Namespace: id.Namespace, Name: id.Name, ResourceVersion: "90"})
+			require.Equal(t, []string{"80->90"}, updates)
+			require.Equal(t, "90", informer.items[id].GetResourceVersion())
+			require.Empty(t, informer.overflows, "no recovery is needed")
+		})
+	}
+}
+
+// A listed object can be modified and then deleted before the informer reads the modification. The GET's NotFound is
+// that race, not a failure: nothing is reported, and recovery is still requested to remove the held object.
+func TestHydrationNotFoundForHeldObjectRequestsQuietRecovery(t *testing.T) {
+	sub := busSubscribeFunc(func(context.Context, schema.GroupVersionResource, string, func(context.Context, resourcebus.Event), ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
+		return &testBusSubscription{}, nil
+	})
+	listed := listerObj("a")
+	listed.SetResourceVersion("80")
+	var reported []error
+	informer := newHydrationTestInformer(t, sub, InformerOptions{ErrorHandler: func(_ context.Context, err error) {
+		reported = append(reported, err)
+	}}, hydrationTestClient{
+		list: func(context.Context) ([]resource.Object, string, error) { return []resource.Object{listed}, "100", nil },
+		get: func(context.Context, resource.Identifier) (resource.Object, error) {
+			return nil, apierrors.NewNotFound(schema.GroupResource{Group: listerTestKind.Group(), Resource: listerTestKind.Plural()}, "a")
+		},
+	})
+	require.NoError(t, informer.AddEventHandler(&SimpleWatcher{UpdateFunc: func(context.Context, resource.Object, resource.Object) error {
+		t.Error("nothing should be delivered for an object the GET did not return")
+		return nil
+	}}))
+	require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
+	id := listed.GetStaticMetadata().Identifier()
+	informer.applyLive(t.Context(), resourcebus.Event{Verb: resourcebus.VerbModified, Namespace: id.Namespace, Name: id.Name, ResourceVersion: "90"})
+	require.Empty(t, reported)
+	require.Len(t, informer.overflows, 1)
+}
+
+// Notifications already queued when a LIST starts were sent before it, so a successful LIST that omits their keys
+// settles them. Only notifications that arrive during or after the LIST request another one.
+func TestBusRecoveryListSettlesNotificationsQueuedBeforeIt(t *testing.T) {
+	sub := busSubscribeFunc(func(context.Context, schema.GroupVersionResource, string, func(context.Context, resourcebus.Event), ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
+		return &testBusSubscription{}, nil
+	})
+	informer, err := NewBusInformerWithRecovery(listerTestKind, sub, listerFunc(func(context.Context) ([]resource.Object, string, error) {
+		return nil, "100", nil
+	}), BusInformerOptions{}, BusRecoveryOptions{})
+	require.NoError(t, err)
+	require.NoError(t, informer.AddEventHandler(&SimpleWatcher{AddFunc: func(context.Context, resource.Object) error {
+		t.Error("nothing should be delivered for objects the LIST omits")
+		return nil
+	}}))
+	require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
+	added := func(name, version string) resourcebus.Event {
+		return resourcebus.Event{Verb: resourcebus.VerbAdded, Namespace: listerTestNamespace, Name: name, ResourceVersion: version}
+	}
+	serveNext := func() {
+		t.Helper()
+		select {
+		case event := <-informer.events:
+			informer.applyLive(t.Context(), event)
+		default:
+			t.Fatal("no queued notification")
+		}
+	}
+	drainOverflows := func() int {
+		n := len(informer.overflows)
+		for range n {
+			<-informer.overflows
+		}
+		return n
+	}
+
+	// A backlog of adds for objects deleted before the LIST.
+	informer.events <- added("a", "80")
+	informer.events <- added("c", "85")
+	serveNext()
+	require.Equal(t, 1, drainOverflows(), "the first unverified add requests a LIST")
+
+	require.NoError(t, informer.relist(t.Context(), busRelistOverflow))
+	serveNext()
+	require.Zero(t, drainOverflows(), "c was queued before the LIST began, which settles it")
+
+	informer.events <- added("d", "86")
+	serveNext()
+	require.Equal(t, 1, drainOverflows(), "d arrived after the LIST, so it needs another")
+}

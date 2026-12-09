@@ -145,6 +145,9 @@ type BusInformerWithRecovery struct {
 	items       map[resource.Identifier]resource.Object
 	deleted     map[resource.Identifier]int64
 	listVersion int64
+	// settledByList counts the queued notifications the last successful LIST settles: they were already queued when
+	// it began, so they were sent before it.
+	settledByList int
 }
 
 // WatchOptions describes the live and scheduled deliveries provided by the informer.
