@@ -1205,7 +1205,7 @@ func TestPeriodicListSkipNeverCancelsRetries(t *testing.T) {
 }
 
 // Ignore runs inside the delivery's EventTimeout. An item whose deadline runs out while the predicates run is not
-// dispatched with an expired context: the skip is reported, and the next sweep delivers the item again.
+// dispatched with an expired context: the sweep fails as incomplete, and the next sweep delivers the item again.
 func TestPeriodicSweepRedeliversItemWhoseDeadlineRanOutDuringIgnore(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -1238,15 +1238,14 @@ func TestPeriodicSweepRedeliversItemWhoseDeadlineRanOutDuringIgnore(t *testing.T
 					return false
 				}}))
 
-				require.NoError(t, informer.sweep(t.Context()))
+				err = informer.sweep(t.Context())
+				require.ErrorIs(t, err, context.DeadlineExceeded)
 				require.Zero(t, delivered, "an item with an expired deadline was dispatched")
-				require.Len(t, reported, 1)
-				require.ErrorIs(t, reported[0], context.DeadlineExceeded)
 
 				slow = false
 				require.NoError(t, informer.sweep(t.Context()))
 				assert.Equal(t, 1, delivered, "the next sweep delivers the item")
-				assert.Len(t, reported, 1)
+				assert.Empty(t, reported, "the sweep reports the missed item, not each handler")
 			})
 		})
 	}
@@ -1312,11 +1311,13 @@ func TestPeriodicDeliveryKeepsWrapperContextAndDeadline(t *testing.T) {
 					}
 					return nil
 				}}, key, resync))
-				require.NoError(t, informer.sweep(t.Context()))
+				err = informer.sweep(t.Context())
 				if tc.cancel {
+					require.ErrorIs(t, err, context.Canceled, "a canceled item leaves the sweep incomplete")
 					assert.Zero(t, delivered, "a canceled item was dispatched")
 					return
 				}
+				require.NoError(t, err)
 				require.Equal(t, 1, delivered)
 				assert.Equal(t, "wrapped", value, "the wrapper's value reaches the handler")
 				assert.Equal(t, timeout-spent, remaining, "the deadline is not reset")
@@ -1377,5 +1378,87 @@ func TestPeriodicSweepCanceledDuringIgnoreSkipsDispatch(t *testing.T) {
 		}}))
 		_ = informer.sweep(ctx)
 		assert.Empty(t, watcher.addedNames(), "the canceled sweep dispatched the item")
+	})
+}
+
+// An item whose deadline runs out during the controller's predicates leaves the sweep incomplete. The sweep keeps
+// delivering later items, then fails, so the informer retries it on the short interval and reports synced only once
+// every item reached its handlers.
+func TestPeriodicInitialSweepRetriesItemsNotDispatched(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const key = "widgets"
+		const timeout = time.Second
+		informer, err := newPeriodicInformer(listerTestKind, func(_ context.Context, deliver func([]resource.Object) error) error {
+			return deliver([]resource.Object{listerObj("slow"), listerObj("next")})
+		}, PeriodicInformerOptions{EventTimeout: timeout, ResyncInterval: time.Hour, ErrorHandler: func(context.Context, error) {}}, WatchDetailFullObject)
+		require.NoError(t, err)
+		controller := NewInformerController(InformerControllerConfig{})
+		require.NoError(t, controller.AddInformer(informer, key))
+		var mu sync.Mutex
+		var delivered []string
+		slowOnce := true
+		require.NoError(t, controller.AddWatcherWithResyncOptions(&SimpleWatcher{AddFunc: func(_ context.Context, obj resource.Object) error {
+			mu.Lock()
+			defer mu.Unlock()
+			delivered = append(delivered, obj.GetName())
+			return nil
+		}}, key, &WatchResyncOptions{Ignore: func(obj resource.Object) bool {
+			if obj.GetName() == "slow" && slowOnce {
+				slowOnce = false
+				time.Sleep(2 * timeout)
+			}
+			return false
+		}}))
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = informer.Run(ctx)
+		}()
+		// Let the first sweep finish past the slow predicate. It then waits on the retry interval.
+		time.Sleep(3 * timeout)
+		synctest.Wait()
+		require.False(t, informer.HasSynced(), "a sweep that missed an item reported synced")
+		mu.Lock()
+		require.Equal(t, []string{"next"}, delivered, "later items are still delivered")
+		mu.Unlock()
+
+		require.NoError(t, informer.WaitForSync(ctx))
+		mu.Lock()
+		assert.Equal(t, []string{"next", "slow", "next"}, delivered, "the retried sweep delivers the missed item")
+		mu.Unlock()
+		cancel()
+		<-done
+	})
+}
+
+// A watcher registered on the informer directly gets the same contract as one behind the controller: Ignore runs inside
+// the event timeout, and an item whose deadline runs out is not dispatched and leaves the sweep incomplete.
+func TestPeriodicDirectRegistrationIgnoreRunsInsideEventTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const timeout = time.Second
+		var reported []error
+		informer, err := newPeriodicInformer(listerTestKind, func(_ context.Context, deliver func([]resource.Object) error) error {
+			return deliver([]resource.Object{listerObj("item")})
+		}, PeriodicInformerOptions{EventTimeout: timeout, ErrorHandler: func(_ context.Context, err error) {
+			reported = append(reported, err)
+		}}, WatchDetailFullObject)
+		require.NoError(t, err)
+		slow := true
+		watcher := &addRecordingWatcher{}
+		require.NoError(t, informer.AddEventHandlerWithResyncOptions(watcher, &WatchResyncOptions{Ignore: func(resource.Object) bool {
+			if slow {
+				time.Sleep(2 * timeout)
+			}
+			return false
+		}}))
+		err = informer.sweep(t.Context())
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Empty(t, watcher.addedNames(), "an item with an expired deadline was dispatched")
+
+		slow = false
+		require.NoError(t, informer.sweep(t.Context()))
+		assert.Equal(t, []string{"item"}, watcher.addedNames())
+		assert.Empty(t, reported, "the sweep reports the missed item, not each handler")
 	})
 }

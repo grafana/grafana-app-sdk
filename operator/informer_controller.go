@@ -485,7 +485,7 @@ func (c *InformerController) informerAddFunc(resourceKind string) func(context.C
 			// The sweep was canceled, or the event's deadline ran out, while the predicates ran. Dispatching now
 			// would hand the handlers an expired context. The error tells the informer the item was not
 			// delivered, and the next sweep delivers it again.
-			return fmt.Errorf("periodic LIST item %s/%s not dispatched: %w", obj.GetNamespace(), obj.GetName(), ctx.Err())
+			return notDispatched(obj, ctx.Err())
 		}
 		// Handle all watchers for the add for this resource kind
 		for idx, registration := range watchers {
@@ -602,7 +602,7 @@ func (c *InformerController) informerUpdateFunc(resourceKind string) func(contex
 			// The sweep was canceled, or the event's deadline ran out, while the predicates ran. Dispatching now
 			// would hand the handlers an expired context. The error tells the informer the item was not
 			// delivered, and the next sweep delivers it again.
-			return fmt.Errorf("periodic LIST item %s/%s not dispatched: %w", newObj.GetNamespace(), newObj.GetName(), ctx.Err())
+			return notDispatched(newObj, ctx.Err())
 		}
 		// Handle all watchers for the update for this resource kind
 		for idx, registration := range watchers {

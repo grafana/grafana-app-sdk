@@ -62,8 +62,9 @@ type WatchResyncOptions struct {
 	// Ignore may be called concurrently, for example behind a ConcurrentInformer,
 	// so it must be safe for concurrent use. It should be quick and must not block:
 	// it runs inside the delivery's EventTimeout. An item whose deadline runs out
-	// while predicates run is reported, not dispatched, and delivered again on the
-	// next sweep.
+	// while predicates run is not dispatched and leaves its sweep incomplete. The
+	// informer reports the sweep and retries it on the short interval, and reports
+	// synced only once a sweep delivers every item.
 	Ignore WatchIgnoreFunc
 	// IgnoreUnchanged makes each resync pass deliver only what changed since the last delivery, leaving out objects
 	// it reports unchanged. Leave it nil if handlers use the resync to repair drift. It is a request: only a

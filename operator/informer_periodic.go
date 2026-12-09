@@ -233,16 +233,49 @@ func (p *PeriodicInformer) sweep(ctx context.Context) error {
 	if !p.HasSynced() {
 		deliveryCtx = contextWithInitialList(deliveryCtx)
 	}
+	var missed sweepMisses
 	err := p.list(ctx, func(objects []resource.Object) error {
-		return p.dispatch(deliveryCtx, objects)
+		return p.dispatch(deliveryCtx, objects, &missed)
 	})
+	if err == nil {
+		err = missed.err()
+	}
 	if err != nil {
 		return fmt.Errorf("periodic LIST: %w", err)
 	}
 	return nil
 }
 
-func (p *PeriodicInformer) dispatch(ctx context.Context, objects []resource.Object) error {
+// errNotDispatched marks a periodic LIST item that never reached a handler because its event deadline ran out, or the
+// sweep was canceled, while Ignore predicates ran.
+var errNotDispatched = errors.New("not dispatched")
+
+func notDispatched(obj resource.Object, cause error) error {
+	return fmt.Errorf("periodic LIST item %s/%s %w: %w", obj.GetNamespace(), obj.GetName(), errNotDispatched, cause)
+}
+
+// sweepMisses counts the deliveries a sweep could not dispatch. A sweep with any is incomplete: it fails once every
+// item was tried, so the informer retries it on the short interval rather than reporting synced.
+type sweepMisses struct {
+	count int
+	first error
+}
+
+func (m *sweepMisses) record(err error) {
+	if m.count == 0 {
+		m.first = err
+	}
+	m.count++
+}
+
+func (m *sweepMisses) err() error {
+	if m.count == 0 {
+		return nil
+	}
+	return fmt.Errorf("%d deliveries not dispatched, first: %w", m.count, m.first)
+}
+
+func (p *PeriodicInformer) dispatch(ctx context.Context, objects []resource.Object, missed *sweepMisses) error {
 	for _, obj := range objects {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -256,22 +289,26 @@ func (p *PeriodicInformer) dispatch(ctx context.Context, objects []resource.Obje
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if p.detail == WatchDetailFullObject && registration.resync.Ignore.Ignores(obj) {
-				continue
-			}
-			if err := ctx.Err(); err != nil {
-				// The sweep was canceled while the predicate ran.
-				return err
-			}
-			delivered := obj
-			if len(p.handlers) > 1 {
-				delivered = obj.Copy()
-			}
+			// Ignore runs inside the event timeout, as it does behind an InformerController.
 			err := withInformerEventTimeout(ctx, p.opts.EventTimeout, registration.handler, func(eventCtx context.Context) error {
+				if p.detail == WatchDetailFullObject && registration.resync.Ignore.Ignores(obj) {
+					return nil
+				}
+				if err := eventCtx.Err(); err != nil {
+					return notDispatched(obj, err)
+				}
+				delivered := obj
+				if len(p.handlers) > 1 {
+					delivered = obj.Copy()
+				}
 				return registration.handler.Add(eventCtx, delivered)
 			})
-			// A sweep canceled by shutdown has nothing to report.
-			if err != nil && ctx.Err() == nil {
+			switch {
+			case err == nil || ctx.Err() != nil:
+				// A sweep canceled by shutdown has nothing to report.
+			case errors.Is(err, errNotDispatched):
+				missed.record(err)
+			default:
 				p.opts.ErrorHandler(ctx, err)
 			}
 		}
