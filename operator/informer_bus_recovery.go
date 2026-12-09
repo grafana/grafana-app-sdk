@@ -145,9 +145,9 @@ type BusInformerWithRecovery struct {
 	items       map[resource.Identifier]resource.Object
 	deleted     map[resource.Identifier]int64
 	listVersion int64
-	// A live GET confirmed these below-watermark keys before a LIST saw them.
-	// Verify an omission before removing one from the snapshot.
-	unlistedHydrated map[resource.Identifier]struct{}
+	// A live GET confirmed these keys before a LIST saw them. Verify an
+	// omission before removing one. True means a scheduled callback is pending.
+	unlistedHydrated map[resource.Identifier]bool
 }
 
 // WatchOptions describes the live and scheduled deliveries provided by the informer.

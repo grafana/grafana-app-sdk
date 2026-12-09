@@ -1289,8 +1289,9 @@ func TestBusRecoveryBoundsVerificationOfOmittedObjects(t *testing.T) {
 		other := listerObj("other")
 		other.SetResourceVersion("100")
 		listed, slow = []resource.Object{other}, true
+		relistCtx := ContextWithDelivery(ctx, DeliveryRelist)
 		done := make(chan error, 1)
-		go func() { done <- informer.relist(ContextWithDelivery(ctx, DeliveryRelist), busRelistCatchUp) }()
+		go func() { done <- informer.relist(relistCtx, busRelistScheduled) }()
 		defer func() { cancel(); synctest.Wait() }()
 		deliveries.expect(t, reconnectDelivery{source: DeliveryRelist, name: "other", version: "100"})
 		require.Len(t, checks, 1)
@@ -1306,6 +1307,19 @@ func TestBusRecoveryBoundsVerificationOfOmittedObjects(t *testing.T) {
 			late["a"].GetStaticMetadata().Identifier(), late["b"].GetStaticMetadata().Identifier(), other.GetStaticMetadata().Identifier(),
 		}, informer.Snapshot())
 		require.Empty(t, deliveries, "unverified keys produce no callbacks")
+
+		// The retry confirms a via LIST and b via GET. Their versions are unchanged,
+		// but the interrupted scheduled sweep still owes each key a callback.
+		listed, slow = []resource.Object{other, late["a"]}, false
+		require.NoError(t, informer.relist(relistCtx, busRelistOverflow))
+		require.Len(t, deliveries, 2)
+		require.ElementsMatch(t, []reconnectDelivery{
+			{source: DeliveryRelist, name: "a", previous: "90", version: "90"},
+			{source: DeliveryRelist, name: "b", previous: "90", version: "90"},
+		}, []reconnectDelivery{<-deliveries, <-deliveries})
+
+		require.NoError(t, informer.relist(relistCtx, busRelistCatchUp))
+		require.Empty(t, deliveries, "the scheduled callbacks have already been delivered")
 	})
 }
 

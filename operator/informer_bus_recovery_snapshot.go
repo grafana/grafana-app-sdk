@@ -74,11 +74,11 @@ func (b *BusInformerWithRecovery) applyLive(ctx context.Context, event resourceb
 		b.snapshotMu.Lock()
 		b.items[id] = obj
 		b.snapshotMu.Unlock()
-		if unverified {
-			if b.unlistedHydrated == nil {
-				b.unlistedHydrated = make(map[resource.Identifier]struct{})
-			}
-			b.unlistedHydrated[id] = struct{}{}
+		if unverified && b.unlistedHydrated == nil {
+			b.unlistedHydrated = make(map[resource.Identifier]bool)
+		}
+		if unverified || b.unlistedHydrated[id] {
+			b.unlistedHydrated[id] = false
 		}
 		delete(b.deleted, id)
 		if event.Verb == resourcebus.VerbAdded && !busObjectReplaced(old, obj) {
@@ -187,8 +187,9 @@ func (b *BusInformerWithRecovery) applySnapshot(ctx context.Context, trigger bus
 				next[id] = old
 				continue
 			}
+			pending := b.unlistedHydrated[id]
 			delete(b.unlistedHydrated, id)
-			if trigger != busRelistScheduled && oldVersion == itemVersion {
+			if trigger != busRelistScheduled && !pending && oldVersion == itemVersion {
 				continue
 			}
 		}
@@ -204,6 +205,9 @@ func (b *BusInformerWithRecovery) applySnapshot(ctx context.Context, trigger bus
 			continue
 		}
 		if _, unlisted := b.unlistedHydrated[id]; unlisted {
+			if trigger == busRelistScheduled {
+				b.unlistedHydrated[id] = true
+			}
 			next[id] = old
 			omitted = append(omitted, id)
 			continue
@@ -216,10 +220,10 @@ func (b *BusInformerWithRecovery) applySnapshot(ctx context.Context, trigger bus
 	for _, change := range changes {
 		b.deliverChange(ctx, change.old, change.current)
 	}
-	b.verifyOmittedObjects(ctx, trigger, omitted)
+	b.verifyOmittedObjects(ctx, omitted)
 }
 
-func (b *BusInformerWithRecovery) verifyOmittedObjects(ctx context.Context, trigger busRelistTrigger, omitted []resource.Identifier) {
+func (b *BusInformerWithRecovery) verifyOmittedObjects(ctx context.Context, omitted []resource.Identifier) {
 	if len(omitted) == 0 {
 		return
 	}
@@ -243,15 +247,17 @@ func (b *BusInformerWithRecovery) verifyOmittedObjects(ctx context.Context, trig
 			}
 			continue
 		}
+		pending := b.unlistedHydrated[id]
 		b.snapshotMu.Lock()
 		if current == nil {
 			delete(b.items, id)
 			delete(b.unlistedHydrated, id)
 		} else {
 			b.items[id] = current
+			b.unlistedHydrated[id] = false
 		}
 		b.snapshotMu.Unlock()
-		if current == nil || trigger == busRelistScheduled || current.GetResourceVersion() != old.GetResourceVersion() {
+		if current == nil || pending || current.GetResourceVersion() != old.GetResourceVersion() {
 			b.deliverChange(ctx, old, current)
 		}
 	}
