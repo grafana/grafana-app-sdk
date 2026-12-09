@@ -2,7 +2,9 @@ package plugin
 
 import (
 	"errors"
+	"net/http"
 
+	"github.com/grafana/authlib/types"
 	"github.com/grafana/grafana-plugin-sdk-go/backend/auth"
 	"k8s.io/client-go/rest"
 
@@ -35,12 +37,14 @@ type KubeConfigOptions struct {
 // - GF_API_ACCESS_CAP_TOKEN
 // - GF_API_ACCESS_TOKEN_EXCHANGE_URL
 //
-// With token exchange, a request whose context carries verified AuthInfo or a
-// legacy ID token (see k8s.ContextWithIDToken) is made as that caller, limited to
-// the permissions the access policy delegates. Plugin protocol v3 handlers, such as admission,
-// conversion and custom route handlers, get this by passing on the context
-// they were called with, provided the plugin authenticates requests (see
-// grpcplugin.ServeOpts.Authenticator). Other requests act as the plugin.
+// API calls use the incoming context's caller when present, or the plugin's
+// identity for work without a caller. Pass the handler's context to preserve
+// its identity and namespace; the SDK manages authentication internally.
+// Verified v3 handlers receive the concrete request namespace when available.
+// Calls with neither a caller nor a request namespace request all namespaces allowed
+// by the plugin's CAP credentials. An explicit request namespace takes precedence.
+// Authentication failures never fall back to the plugin's identity.
+// k8s.ContextWithIDToken is unsupported and is rejected when no caller exists.
 //
 // Otherwise falls back to standard auth, using:
 // - GF_API_ACCESS_BEARER_TOKEN (deprecated, logs a warning when set)
@@ -67,18 +71,23 @@ func BuildKubeConfigWithOptions(manifestData app.ManifestData, options KubeConfi
 	tokenExchangeURL := getEnv(auth.EnvVarAPIAccessTokenExchangeURL)
 	capToken := getEnv(auth.EnvVarAPIAccessCAPToken)
 	if tokenExchangeURL != "" || capToken != "" {
-		return k8s.NewTokenExchangeRestConfig(
-			k8s.TokenExchangeCredentials{
-				Token:            capToken,
-				TokenExchangeURL: tokenExchangeURL,
+		wrap, err := auth.NewTransportWrapper(auth.TransportConfig{
+			Audiences: TokenExchangeAudiences(manifestData, options.AdditionalTokenAudiences...),
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &rest.Config{
+			Host:    routerURL,
+			APIPath: "/apis",
+			TLSClientConfig: rest.TLSClientConfig{
+				Insecure: getEnv(auth.EnvVarAPIAccessInsecureTLS) == "true",
+				CAFile:   getEnv(auth.EnvVarAPIAccessCAFile),
 			},
-			k8s.RemoteServiceTarget{
-				Host:        routerURL,
-				Audiences:   TokenExchangeAudiences(manifestData, options.AdditionalTokenAudiences...),
-				InsecureTLS: getEnv(auth.EnvVarAPIAccessInsecureTLS) == "true",
-				CAFile:      getEnv(auth.EnvVarAPIAccessCAFile),
+			WrapTransport: func(rt http.RoundTripper) http.RoundTripper {
+				return kubeConfigTransport{next: wrap(rt)}
 			},
-		)
+		}, nil
 	}
 
 	// Fall back to auth without token exchange: a bearer token.
@@ -129,4 +138,28 @@ func TokenExchangeAudiences(manifestData app.ManifestData, additionalAudiences .
 		audiences = append(audiences, audience)
 	}
 	return audiences
+}
+
+// errLegacyIDToken is returned for a request whose context has a legacy ID
+// token but no caller, which would otherwise act as the plugin.
+var errLegacyIDToken = errors.New("k8s.ContextWithIDToken is not supported by BuildKubeConfig: pass on the plugin request's context, which carries its caller")
+
+// kubeConfigTransport preserves background access to all namespaces and rejects
+// legacy ID tokens that the plugin SDK would otherwise silently drop.
+type kubeConfigTransport struct {
+	next http.RoundTripper
+}
+
+func (g kubeConfigTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if _, ok := k8s.IDTokenFromContext(req.Context()); ok {
+		if info, ok := types.AuthInfoFrom(req.Context()); !ok || info == nil {
+			if req.Body != nil {
+				_ = req.Body.Close()
+			}
+			return nil, errLegacyIDToken
+		}
+	}
+	// Keep the historical scope of background calls. The plugin SDK still gives
+	// concrete namespaces precedence and checks the identity of any caller.
+	return g.next.RoundTrip(req.Clone(auth.WithAllNamespaces(req.Context())))
 }
