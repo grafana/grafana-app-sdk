@@ -25,11 +25,6 @@ func (b *BusInformerWithRecovery) Snapshot() []resource.Identifier {
 
 // applyLive applies the notification just taken from the queue.
 func (b *BusInformerWithRecovery) applyLive(ctx context.Context, event resourcebus.Event) {
-	// Whether the last successful LIST began after this notification was queued.
-	settled := b.settledByList > 0
-	if settled {
-		b.settledByList--
-	}
 	if !b.acceptEvent(event) {
 		return
 	}
@@ -50,19 +45,14 @@ func (b *BusInformerWithRecovery) applyLive(ctx context.Context, event resourceb
 		return
 	}
 
-	// The LIST did not include this key, and the change is not newer than the LIST. It may have committed after the
-	// LIST, or the object may have been deleted before it.
+	// An upsert for an omitted key may be missing from the LIST snapshot or
+	// may have been superseded by a delete. Queue order cannot distinguish them.
 	unverified := old == nil && version <= b.listVersion
 
 	switch event.Verb {
 	case resourcebus.VerbAdded, resourcebus.VerbModified:
-		if unverified && settled && deleted == 0 {
-			// A LIST that genuinely omitted the key settles it. A retained
-			// tombstone means the LIST may have returned an older row instead.
-			return
-		}
 		if unverified && b.getObject == nil {
-			// An identity cannot tell the two apart. A fresh LIST does, and delivers the object if it exists.
+			// Request a follow-up LIST so recovery can deliver the key once storage lists it.
 			b.requestRateLimitedRelist()
 			return
 		}
@@ -124,13 +114,10 @@ func (b *BusInformerWithRecovery) relist(ctx context.Context, trigger busRelistT
 	case <-b.overflows:
 	default:
 	}
-	// Only the run loop drains the queue, so everything queued now was sent before the LIST begins.
-	queued := len(b.events)
 	next, version, err := b.readSnapshot(ctx)
 	if err != nil {
 		return err
 	}
-	b.settledByList = queued
 	b.applySnapshot(ctx, trigger, next, version)
 	return ctx.Err()
 }
@@ -214,9 +201,9 @@ func (b *BusInformerWithRecovery) applySnapshot(ctx context.Context, trigger bus
 			continue
 		}
 		if _, unlisted := b.unlistedHydrated[id]; unlisted {
-			if current := b.verifyOmittedObject(ctx, id, old); current != nil {
+			if current, confirmed := b.verifyOmittedObject(ctx, id, old); current != nil {
 				next[id] = current
-				if current.GetResourceVersion() != old.GetResourceVersion() {
+				if confirmed && (trigger == busRelistScheduled || current.GetResourceVersion() != old.GetResourceVersion()) {
 					changes = append(changes, busDelivery{old: old, current: current})
 				}
 				continue
@@ -233,16 +220,17 @@ func (b *BusInformerWithRecovery) applySnapshot(ctx context.Context, trigger bus
 	}
 }
 
-func (b *BusInformerWithRecovery) verifyOmittedObject(ctx context.Context, id resource.Identifier, old resource.Object) resource.Object {
+// verifyOmittedObject returns the last known object with confirmed=false when the GET fails.
+func (b *BusInformerWithRecovery) verifyOmittedObject(ctx context.Context, id resource.Identifier, old resource.Object) (obj resource.Object, confirmed bool) {
 	current, err := b.objectAtLeastVersion(ctx, id, old.GetResourceVersion())
 	if err == nil || apierrors.IsNotFound(err) {
-		return current
+		return current, true
 	}
 	if ctx.Err() == nil {
 		b.reportError(ctx, fmt.Errorf("verify object %s/%s omitted from bus recovery LIST: %w", id.Namespace, id.Name, err))
 		b.requestRateLimitedRelist()
 	}
-	return old
+	return old, false
 }
 
 func numericVersion(version string) int64 {

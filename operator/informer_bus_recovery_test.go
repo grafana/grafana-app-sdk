@@ -1179,7 +1179,10 @@ func TestBusRecoveryHydratesWriteCommittedAfterTheList(t *testing.T) {
 
 	id := written.GetStaticMetadata().Identifier()
 	event := resourcebus.Event{Verb: resourcebus.VerbAdded, Namespace: id.Namespace, Name: id.Name, ResourceVersion: "90"}
-	informer.applyLive(t.Context(), event)
+	// The write is already queued, but the catch-up LIST still omits it.
+	informer.events <- event
+	require.NoError(t, informer.relist(t.Context(), busRelistCatchUp))
+	informer.applyLive(t.Context(), <-informer.events)
 	require.Equal(t, []string{"b@100", "a@90"}, added, "the LIST did not see this write")
 
 	informer.applyLive(t.Context(), event)
@@ -1212,16 +1215,29 @@ func TestBusRecoveryVerifiesOmissionOfHydratedObject(t *testing.T) {
 		},
 	})
 	var deleted []string
-	require.NoError(t, informer.AddEventHandler(&SimpleWatcher{DeleteFunc: func(_ context.Context, obj resource.Object) error {
-		deleted = append(deleted, obj.GetName())
-		return nil
-	}}))
+	var updated []string
+	require.NoError(t, informer.AddEventHandler(&SimpleWatcher{
+		UpdateFunc: func(_ context.Context, old, current resource.Object) error {
+			updated = append(updated, old.GetResourceVersion()+"->"+current.GetResourceVersion())
+			return nil
+		},
+		DeleteFunc: func(_ context.Context, obj resource.Object) error {
+			deleted = append(deleted, obj.GetName())
+			return nil
+		},
+	}))
 	require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
 	informer.applyLive(t.Context(), resourcebus.Event{Verb: resourcebus.VerbAdded, Namespace: id.Namespace, Name: id.Name, ResourceVersion: "90"})
 	require.Contains(t, informer.Snapshot(), id)
 
-	getErr = errors.New("temporarily unavailable")
 	require.NoError(t, informer.relist(t.Context(), busRelistCatchUp))
+	require.Empty(t, updated, "catch-up skips the unchanged object")
+	require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
+	require.Equal(t, []string{"90->90"}, updated, "a scheduled sweep delivers the verified object for drift repair")
+
+	getErr = errors.New("temporarily unavailable")
+	require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
+	require.Equal(t, []string{"90->90"}, updated, "a failed GET does not deliver the old object")
 	require.Contains(t, informer.Snapshot(), id)
 	require.Empty(t, deleted)
 	require.Len(t, informer.overflows, 1)
@@ -1272,7 +1288,9 @@ func TestBusRecoveryRelistsForUnverifiedIdentityBelowTheList(t *testing.T) {
 			require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
 
 			id := resource.Identifier{Namespace: listerTestNamespace, Name: "a"}
-			informer.applyLive(t.Context(), resourcebus.Event{Verb: resourcebus.VerbAdded, Namespace: id.Namespace, Name: id.Name, ResourceVersion: tc.notified})
+			informer.events <- resourcebus.Event{Verb: resourcebus.VerbAdded, Namespace: id.Namespace, Name: id.Name, ResourceVersion: tc.notified}
+			require.NoError(t, informer.relist(t.Context(), busRelistCatchUp))
+			informer.applyLive(t.Context(), <-informer.events)
 			require.Equal(t, []string{"b@100"}, added, "nothing is synthesized for an unverified key")
 			require.NotContains(t, informer.Snapshot(), id)
 			require.Len(t, informer.overflows, 1, "a fresh LIST is requested")
@@ -1480,56 +1498,6 @@ func TestHydrationNotFoundForHeldObjectRequestsQuietRecovery(t *testing.T) {
 	informer.applyLive(t.Context(), resourcebus.Event{Verb: resourcebus.VerbModified, Namespace: id.Namespace, Name: id.Name, ResourceVersion: "90"})
 	require.Empty(t, reported)
 	require.Len(t, informer.overflows, 1)
-}
-
-// Notifications already queued when a LIST starts were sent before it, so a successful LIST that omits their keys
-// settles them. Only notifications that arrive during or after the LIST request another one.
-func TestBusRecoveryListSettlesNotificationsQueuedBeforeIt(t *testing.T) {
-	sub := busSubscribeFunc(func(context.Context, schema.GroupVersionResource, string, func(context.Context, resourcebus.Event), ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
-		return &testBusSubscription{}, nil
-	})
-	informer, err := NewBusInformerWithRecovery(listerTestKind, sub, listerFunc(func(context.Context) ([]resource.Object, string, error) {
-		return nil, "100", nil
-	}), BusInformerOptions{}, BusRecoveryOptions{})
-	require.NoError(t, err)
-	require.NoError(t, informer.AddEventHandler(&SimpleWatcher{AddFunc: func(context.Context, resource.Object) error {
-		t.Error("nothing should be delivered for objects the LIST omits")
-		return nil
-	}}))
-	require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
-	added := func(name, version string) resourcebus.Event {
-		return resourcebus.Event{Verb: resourcebus.VerbAdded, Namespace: listerTestNamespace, Name: name, ResourceVersion: version}
-	}
-	serveNext := func() {
-		t.Helper()
-		select {
-		case event := <-informer.events:
-			informer.applyLive(t.Context(), event)
-		default:
-			t.Fatal("no queued notification")
-		}
-	}
-	drainOverflows := func() int {
-		n := len(informer.overflows)
-		for range n {
-			<-informer.overflows
-		}
-		return n
-	}
-
-	// A backlog of adds for objects deleted before the LIST.
-	informer.events <- added("a", "80")
-	informer.events <- added("c", "85")
-	serveNext()
-	require.Equal(t, 1, drainOverflows(), "the first unverified add requests a LIST")
-
-	require.NoError(t, informer.relist(t.Context(), busRelistOverflow))
-	serveNext()
-	require.Zero(t, drainOverflows(), "c was queued before the LIST began, which settles it")
-
-	informer.events <- added("d", "86")
-	serveNext()
-	require.Equal(t, 1, drainOverflows(), "d arrived after the LIST, so it needs another")
 }
 
 func TestBusRecoveryRelistsForNotificationQueuedDuringList(t *testing.T) {

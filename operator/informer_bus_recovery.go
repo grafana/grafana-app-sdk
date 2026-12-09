@@ -148,9 +148,6 @@ type BusInformerWithRecovery struct {
 	// A live GET confirmed these below-watermark keys before a LIST saw them.
 	// Verify an omission before removing one from the snapshot.
 	unlistedHydrated map[resource.Identifier]struct{}
-	// settledByList counts the queued notifications the last successful LIST settles: they were already queued when
-	// it began, so they were sent before it.
-	settledByList int
 }
 
 // WatchOptions describes the live and scheduled deliveries provided by the informer.
