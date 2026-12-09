@@ -38,10 +38,8 @@ func (b *BusInformerWithRecovery) applyLive(ctx context.Context, event resourceb
 		return
 	}
 	// Versions only increase per object, so a write can commit after a LIST with a lower version than the LIST's.
-	// Every change is compared with what this key has seen. A delete for a key the informer holds no object for
-	// still needs to postdate the LIST, since there is nothing else to check it against.
-	if version <= deleted || (old != nil && version <= numericVersion(old.GetResourceVersion())) ||
-		(event.Verb == resourcebus.VerbDeleted && old == nil && version <= b.listVersion) {
+	// Compare each change with what this key has seen.
+	if version <= deleted || (old != nil && version <= numericVersion(old.GetResourceVersion())) {
 		return
 	}
 
@@ -89,11 +87,15 @@ func (b *BusInformerWithRecovery) applyLive(ctx context.Context, event resourceb
 		}
 		b.deliverChange(ctx, old, obj)
 	case resourcebus.VerbDeleted:
+		// Record the delete even for an omitted key. A pending LIST can still return an older row.
+		b.deleted[id] = version
+		if unverified {
+			return
+		}
 		b.snapshotMu.Lock()
 		delete(b.items, id)
 		b.snapshotMu.Unlock()
 		delete(b.unlistedHydrated, id)
-		b.deleted[id] = version
 		if old == nil {
 			if b.getObject != nil {
 				// The object is gone and the informer never held a safe payload.

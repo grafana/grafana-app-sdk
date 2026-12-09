@@ -1317,19 +1317,18 @@ func TestBusRecoveryRelistsForUnverifiedIdentityBelowTheList(t *testing.T) {
 	})
 	other := listerObj("b")
 	other.SetResourceVersion("100")
+	written := listerObj("a")
+	written.SetResourceVersion("90")
 	for _, tc := range []struct {
 		name     string
 		notified string
-		// fresh is what the follow-up LIST holds for a.
-		fresh resource.Object
-		want  []string
+		deleted  string
+		followUp resource.Object
+		want     []string
 	}{
 		{name: "created at 80 and deleted at 90 before the LIST", notified: "80", want: []string{"b@100"}},
-		{name: "written at 90 and committed after the LIST", notified: "90", fresh: func() resource.Object {
-			obj := listerObj("a")
-			obj.SetResourceVersion("90")
-			return obj
-		}(), want: []string{"b@100", "a@90"}},
+		{name: "written at 90 and committed after the LIST", notified: "90", followUp: written, want: []string{"b@100", "a@90"}},
+		{name: "deleted while recovery is pending", notified: "90", deleted: "95", followUp: written, want: []string{"b@100"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			items := []resource.Object{other}
@@ -1338,10 +1337,16 @@ func TestBusRecoveryRelistsForUnverifiedIdentityBelowTheList(t *testing.T) {
 			}), BusInformerOptions{}, BusRecoveryOptions{})
 			require.NoError(t, err)
 			var added []string
-			require.NoError(t, informer.AddEventHandler(&SimpleWatcher{AddFunc: func(_ context.Context, obj resource.Object) error {
-				added = append(added, obj.GetName()+"@"+obj.GetResourceVersion())
-				return nil
-			}}))
+			require.NoError(t, informer.AddEventHandler(&SimpleWatcher{
+				AddFunc: func(_ context.Context, obj resource.Object) error {
+					added = append(added, obj.GetName()+"@"+obj.GetResourceVersion())
+					return nil
+				},
+				DeleteFunc: func(_ context.Context, obj resource.Object) error {
+					t.Errorf("unexpected Delete for %s", obj.GetName())
+					return nil
+				},
+			}))
 			require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
 
 			id := resource.Identifier{Namespace: listerTestNamespace, Name: "a"}
@@ -1352,8 +1357,11 @@ func TestBusRecoveryRelistsForUnverifiedIdentityBelowTheList(t *testing.T) {
 			require.NotContains(t, informer.Snapshot(), id)
 			require.Len(t, informer.overflows, 1, "a fresh LIST is requested")
 
-			if tc.fresh != nil {
-				items = []resource.Object{other, tc.fresh}
+			if tc.deleted != "" {
+				informer.applyLive(t.Context(), resourcebus.Event{Verb: resourcebus.VerbDeleted, Namespace: id.Namespace, Name: id.Name, ResourceVersion: tc.deleted})
+			}
+			if tc.followUp != nil {
+				items = []resource.Object{other, tc.followUp}
 			}
 			require.NoError(t, informer.relist(t.Context(), busRelistOverflow))
 			require.Equal(t, tc.want, added)
