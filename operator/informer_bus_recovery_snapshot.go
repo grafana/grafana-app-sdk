@@ -109,6 +109,12 @@ func (b *BusInformerWithRecovery) applyLive(ctx context.Context, event resourceb
 }
 
 func (b *BusInformerWithRecovery) relist(ctx context.Context, trigger busRelistTrigger) error {
+	// This LIST covers any overflow recovery already pending. Leave requests
+	// raised while the LIST is in flight for the run loop to handle afterward.
+	select {
+	case <-b.overflows:
+	default:
+	}
 	// Only the run loop drains the queue, so everything queued now was sent before the LIST begins.
 	queued := len(b.events)
 	next, version, err := b.readSnapshot(ctx)

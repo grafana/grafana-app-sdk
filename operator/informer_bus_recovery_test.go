@@ -512,6 +512,40 @@ func TestBusRecoveryRetainsOverflowDuringCooldown(t *testing.T) {
 	})
 }
 
+func TestBusRecoveryCoalescesRequestsDuringCooldown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		bus := &reconnectTestBus{}
+		var lists atomic.Int64
+		informer, err := NewBusInformerWithRecovery(listerTestKind, bus, listerFunc(func(context.Context) ([]resource.Object, string, error) {
+			lists.Add(1)
+			return nil, "100", nil
+		}), BusInformerOptions{}, BusRecoveryOptions{ResyncInterval: time.Hour})
+		require.NoError(t, err)
+		done := make(chan error, 1)
+		go func() { done <- informer.Run(ctx) }()
+		defer func() { cancel(); assert.NoError(t, <-done) }()
+		require.NoError(t, informer.WaitForSync(ctx))
+
+		publish := func(name string) {
+			bus.publish(ctx, resourcebus.Event{Verb: resourcebus.VerbAdded, Namespace: listerTestNamespace, Name: name, ResourceVersion: "90"})
+			synctest.Wait()
+		}
+		publish("first")
+		require.EqualValues(t, 2, lists.Load(), "the first ambiguous notification starts the cooldown")
+		publish("second")
+		publish("third")
+		require.EqualValues(t, 2, lists.Load(), "both requests wait for the cooldown")
+
+		time.Sleep(overflowRelistInterval)
+		synctest.Wait()
+		require.EqualValues(t, 3, lists.Load(), "one LIST checks both keys")
+		time.Sleep(overflowRelistInterval)
+		synctest.Wait()
+		require.EqualValues(t, 3, lists.Load(), "no new requests arrived during or after that LIST")
+	})
+}
+
 func TestBusRecoveryReconnectsDoNotPostponeScheduledResync(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -1419,4 +1453,47 @@ func TestBusRecoveryListSettlesNotificationsQueuedBeforeIt(t *testing.T) {
 	informer.events <- added("d", "86")
 	serveNext()
 	require.Equal(t, 1, drainOverflows(), "d arrived after the LIST, so it needs another")
+}
+
+func TestBusRecoveryRelistsForNotificationQueuedDuringList(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		bus := &reconnectTestBus{}
+		captured := make(chan struct{})
+		finish := make(chan struct{})
+		late := listerObj("late")
+		late.SetResourceVersion("90")
+		var lists atomic.Int64
+		informer, err := NewBusInformerWithRecovery(listerTestKind, bus, listerFunc(func(ctx context.Context) ([]resource.Object, string, error) {
+			switch lists.Add(1) {
+			case 1:
+				return nil, "100", nil
+			case 2:
+				// This snapshot omits the key. Hold the response open while the write commits.
+				close(captured)
+				select {
+				case <-finish:
+				case <-ctx.Done():
+					return nil, "", ctx.Err()
+				}
+				return nil, "100", nil
+			default:
+				return []resource.Object{late}, "100", nil
+			}
+		}), BusInformerOptions{}, BusRecoveryOptions{ResyncInterval: time.Hour})
+		require.NoError(t, err)
+		deliveries := newReconnectDeliveries(t, informer)
+		done := make(chan error, 1)
+		go func() { done <- informer.Run(ctx) }()
+		defer func() { cancel(); assert.NoError(t, <-done) }()
+		require.NoError(t, informer.WaitForSync(ctx))
+
+		bus.config.OnReconnect()
+		<-captured
+		bus.publish(ctx, resourcebus.Event{Verb: resourcebus.VerbAdded, Namespace: late.GetNamespace(), Name: late.GetName(), ResourceVersion: "90"})
+		close(finish)
+
+		deliveries.expect(t, reconnectDelivery{source: DeliveryRelist, name: "late", version: "90"})
+		require.EqualValues(t, 3, lists.Load(), "the notification needs a follow-up LIST")
+	})
 }
