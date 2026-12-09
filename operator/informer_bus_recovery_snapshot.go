@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strconv"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+
 	"github.com/grafana/grafana-app-sdk/resource"
 	"github.com/grafana/grafana-app-sdk/resourcebus"
 )
@@ -41,9 +43,22 @@ func (b *BusInformerWithRecovery) applyLive(ctx context.Context, event resourceb
 		return
 	}
 
+	// The LIST did not include this key, and the change is not newer than the LIST. It may have committed after the
+	// LIST, or the object may have been deleted before it.
+	unverified := old == nil && version <= b.listVersion
+
 	switch event.Verb {
 	case resourcebus.VerbAdded, resourcebus.VerbModified:
+		if unverified && b.getObject == nil {
+			// An identity cannot tell the two apart. A fresh LIST does, and delivers the object if it exists.
+			b.requestRateLimitedRelist()
+			return
+		}
 		obj, err := b.liveObject(ctx, event, id)
+		if unverified && apierrors.IsNotFound(err) {
+			// The GET confirms the object is gone, so the notification is stale.
+			return
+		}
 		if err != nil {
 			if ctx.Err() == nil {
 				b.reportError(ctx, fmt.Errorf("read bus event %s/%s: %w", id.Namespace, id.Name, err))

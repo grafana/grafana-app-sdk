@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/grafana/grafana-app-sdk/resource"
@@ -1109,8 +1110,8 @@ func TestBusRecoverySnapshotReportsInstalledIdentities(t *testing.T) {
 
 // Versions only increase per object, so a write can get a version below a LIST's and still commit after it. Its
 // notification is then the only record of the change: it is compared with what the informer has seen for that key,
-// not with the LIST's version.
-func TestBusRecoveryDeliversWriteCommittedAfterTheList(t *testing.T) {
+// not with the LIST's version. Full-object recovery confirms the write with its GET.
+func TestBusRecoveryHydratesWriteCommittedAfterTheList(t *testing.T) {
 	sub := busSubscribeFunc(func(context.Context, schema.GroupVersionResource, string, func(context.Context, resourcebus.Event), ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
 		return &testBusSubscription{}, nil
 	})
@@ -1119,44 +1120,121 @@ func TestBusRecoveryDeliversWriteCommittedAfterTheList(t *testing.T) {
 	// Connection B's write is the one the LIST reflects.
 	other := listerObj("b")
 	other.SetResourceVersion("100")
-	list := func(context.Context) ([]resource.Object, string, error) {
-		return []resource.Object{other}, "100", nil
-	}
-	for _, mode := range []struct {
-		name  string
-		build func(t *testing.T) *BusInformerWithRecovery
+	informer := newHydrationTestInformer(t, sub, InformerOptions{}, hydrationTestClient{
+		list: func(context.Context) ([]resource.Object, string, error) {
+			return []resource.Object{other}, "100", nil
+		},
+		get: func(_ context.Context, id resource.Identifier) (resource.Object, error) {
+			assert.Equal(t, written.GetStaticMetadata().Identifier(), id)
+			return written, nil
+		},
+	})
+	var added []string
+	require.NoError(t, informer.AddEventHandler(&SimpleWatcher{AddFunc: func(_ context.Context, obj resource.Object) error {
+		added = append(added, obj.GetName()+"@"+obj.GetResourceVersion())
+		return nil
+	}}))
+	require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
+	require.Equal(t, []string{"b@100"}, added)
+
+	event := resourcebus.Event{Verb: resourcebus.VerbAdded, Namespace: written.GetNamespace(), Name: written.GetName(), ResourceVersion: "90"}
+	informer.applyLive(t.Context(), event)
+	require.Equal(t, []string{"b@100", "a@90"}, added, "the LIST did not see this write")
+
+	informer.applyLive(t.Context(), event)
+	require.Equal(t, []string{"b@100", "a@90"}, added, "a repeated notification for the same key is deduplicated")
+}
+
+// An identity cannot show whether an absent key's upsert at or below the LIST's version committed after the LIST or
+// was deleted before it. The informer synthesizes nothing and lets a fresh LIST decide.
+func TestBusRecoveryRelistsForUnverifiedIdentityBelowTheList(t *testing.T) {
+	sub := busSubscribeFunc(func(context.Context, schema.GroupVersionResource, string, func(context.Context, resourcebus.Event), ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
+		return &testBusSubscription{}, nil
+	})
+	other := listerObj("b")
+	other.SetResourceVersion("100")
+	for _, tc := range []struct {
+		name     string
+		notified string
+		// fresh is what the follow-up LIST holds for a.
+		fresh resource.Object
+		want  []string
 	}{
-		{name: "identity", build: func(t *testing.T) *BusInformerWithRecovery {
-			informer, err := NewBusInformerWithRecovery(listerTestKind, sub, listerFunc(list), BusInformerOptions{}, BusRecoveryOptions{})
-			require.NoError(t, err)
-			return informer
-		}},
-		{name: "full object", build: func(t *testing.T) *BusInformerWithRecovery {
-			return newHydrationTestInformer(t, sub, InformerOptions{}, hydrationTestClient{
-				list: list,
-				get: func(_ context.Context, id resource.Identifier) (resource.Object, error) {
-					assert.Equal(t, written.GetStaticMetadata().Identifier(), id)
-					return written, nil
-				},
-			})
-		}},
+		{name: "created at 80 and deleted at 90 before the LIST", notified: "80", want: []string{"b@100"}},
+		{name: "written at 90 and committed after the LIST", notified: "90", fresh: func() resource.Object {
+			obj := listerObj("a")
+			obj.SetResourceVersion("90")
+			return obj
+		}(), want: []string{"b@100", "a@90"}},
 	} {
-		t.Run(mode.name, func(t *testing.T) {
-			informer := mode.build(t)
+		t.Run(tc.name, func(t *testing.T) {
+			items := []resource.Object{other}
+			informer, err := NewBusInformerWithRecovery(listerTestKind, sub, listerFunc(func(context.Context) ([]resource.Object, string, error) {
+				return items, "100", nil
+			}), BusInformerOptions{}, BusRecoveryOptions{})
+			require.NoError(t, err)
 			var added []string
 			require.NoError(t, informer.AddEventHandler(&SimpleWatcher{AddFunc: func(_ context.Context, obj resource.Object) error {
 				added = append(added, obj.GetName()+"@"+obj.GetResourceVersion())
 				return nil
 			}}))
 			require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
-			require.Equal(t, []string{"b@100"}, added)
 
-			event := resourcebus.Event{Verb: resourcebus.VerbAdded, Namespace: written.GetNamespace(), Name: written.GetName(), ResourceVersion: "90"}
-			informer.applyLive(t.Context(), event)
-			require.Equal(t, []string{"b@100", "a@90"}, added, "the LIST did not see this write")
+			id := resource.Identifier{Namespace: listerTestNamespace, Name: "a"}
+			informer.applyLive(t.Context(), resourcebus.Event{Verb: resourcebus.VerbAdded, Namespace: id.Namespace, Name: id.Name, ResourceVersion: tc.notified})
+			require.Equal(t, []string{"b@100"}, added, "nothing is synthesized for an unverified key")
+			require.NotContains(t, informer.Snapshot(), id)
+			require.Len(t, informer.overflows, 1, "a fresh LIST is requested")
 
-			informer.applyLive(t.Context(), event)
-			require.Equal(t, []string{"b@100", "a@90"}, added, "a repeated notification for the same key is deduplicated")
+			if tc.fresh != nil {
+				items = []resource.Object{other, tc.fresh}
+			}
+			require.NoError(t, informer.relist(t.Context(), busRelistOverflow))
+			require.Equal(t, tc.want, added)
+		})
+	}
+}
+
+// A full-object GET that finds no object confirms that an absent key's upsert at or below the LIST's version is stale.
+// That needs no recovery. Other GET failures, and a 404 for a change newer than the LIST, still request one.
+func TestHydrationTreatsConfirmedAbsenceAsStale(t *testing.T) {
+	sub := busSubscribeFunc(func(context.Context, schema.GroupVersionResource, string, func(context.Context, resourcebus.Event), ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
+		return &testBusSubscription{}, nil
+	})
+	notFound := apierrors.NewNotFound(schema.GroupResource{Group: listerTestKind.Group(), Resource: listerTestKind.Plural()}, "a")
+	for _, tc := range []struct {
+		name         string
+		version      string
+		getErr       error
+		wantRecovery bool
+	}{
+		{name: "404 at or below the LIST", version: "80", getErr: notFound},
+		{name: "404 above the LIST", version: "120", getErr: notFound, wantRecovery: true},
+		{name: "other failure at or below the LIST", version: "80", getErr: errors.New("unavailable"), wantRecovery: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reported []error
+			informer := newHydrationTestInformer(t, sub, InformerOptions{ErrorHandler: func(_ context.Context, err error) {
+				reported = append(reported, err)
+			}}, hydrationTestClient{
+				list: func(context.Context) ([]resource.Object, string, error) { return nil, "100", nil },
+				get: func(context.Context, resource.Identifier) (resource.Object, error) {
+					return nil, tc.getErr
+				},
+			})
+			require.NoError(t, informer.AddEventHandler(&SimpleWatcher{AddFunc: func(context.Context, resource.Object) error {
+				t.Error("nothing should be delivered for an object the GET did not return")
+				return nil
+			}}))
+			require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
+			informer.applyLive(t.Context(), resourcebus.Event{Verb: resourcebus.VerbAdded, Namespace: listerTestNamespace, Name: "a", ResourceVersion: tc.version})
+			if tc.wantRecovery {
+				require.Len(t, reported, 1)
+				require.Len(t, informer.overflows, 1)
+				return
+			}
+			require.Empty(t, reported)
+			require.Empty(t, informer.overflows)
 		})
 	}
 }

@@ -100,7 +100,9 @@ func recoveryWatchOptions(group resourcebus.Group, detail WatchDetail) WatchOpti
 // The LIST and notifications must use the same numeric resource versions, and
 // each object's versions must increase. A write may commit after a LIST with a
 // lower version than the LIST's, so a live change is compared with the version
-// seen for that key. An empty initial LIST can have
+// seen for that key. An identity cannot show whether such a write to a key the
+// LIST omitted still exists, so the informer requests a fresh LIST for it
+// instead of delivering it. An empty initial LIST can have
 // snapshot version 0. Use NewBusRecovery for full-object delivery.
 func NewBusInformerWithRecovery(kind resource.Kind, subscriber resourcebus.Subscriber, lister ResourceLister, busOpts BusInformerOptions, recoveryOpts BusRecoveryOptions) (*BusInformerWithRecovery, error) {
 	if lister == nil {
