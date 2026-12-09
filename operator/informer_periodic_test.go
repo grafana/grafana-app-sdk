@@ -300,6 +300,7 @@ func TestPeriodicListEvaluatesAllPredicatesBeforeCallingHandlers(t *testing.T) {
 func TestPeriodicListPreservesRetriesUnlessExplicitlyStale(t *testing.T) {
 	const key = "widgets"
 	older := listerObj("item")
+	older.SetUID("item-uid")
 	older.SetGeneration(1)
 	current := older.Copy()
 	current.SetGeneration(2)
@@ -358,6 +359,7 @@ func TestPeriodicListPreservesRetriesUnlessExplicitlyStale(t *testing.T) {
 func TestPeriodicListSkippedOlderItemKeepsNewerRetry(t *testing.T) {
 	const key = "widgets"
 	older := listerObj("item")
+	older.SetUID("item-uid")
 	older.SetGeneration(1)
 	newer := older.Copy()
 	newer.SetGeneration(2)
@@ -397,6 +399,7 @@ func TestPeriodicListSkippedOlderItemKeepsNewerRetry(t *testing.T) {
 func TestPeriodicListChecksSkippedRetriesBeforeHandlersMutateObject(t *testing.T) {
 	const key = "widgets"
 	queued := listerObj("item")
+	queued.SetUID("item-uid")
 	queued.SetGeneration(1)
 	var listed resource.Object = queued
 	informer, err := newPeriodicInformer(listerTestKind, func(_ context.Context, deliver func([]resource.Object) error) error {
@@ -1192,4 +1195,73 @@ func TestOrdinaryUpdateReadsReconcilersAfterWatchers(t *testing.T) {
 	current.SetResourceVersion("2")
 	require.NoError(t, deliver.Update(t.Context(), old, current))
 	assert.Zero(t, reconciled)
+}
+
+// Retries are keyed by namespace and name, so a replacement object shares its predecessor's key. A delayed, skipped
+// item for the old UID says nothing about the replacement's generations and must not cancel its retry.
+func TestPeriodicListSkippedItemKeepsReplacementRetry(t *testing.T) {
+	const key = "widgets"
+	previous := listerObj("item")
+	previous.SetUID("old")
+	previous.SetGeneration(5)
+	replacement := listerObj("item")
+	replacement.SetUID("new")
+	replacement.SetGeneration(1)
+	sweeper := func(obj resource.Object) *PeriodicInformer {
+		informer, err := newPeriodicInformer(listerTestKind, func(_ context.Context, deliver func([]resource.Object) error) error {
+			return deliver([]resource.Object{obj})
+		}, PeriodicInformerOptions{}, WatchDetailFullObject)
+		require.NoError(t, err)
+		return informer
+	}
+	current, delayed := sweeper(replacement), sweeper(previous)
+	controller := NewInformerController(InformerControllerConfig{})
+	controller.ErrorHandler = nil
+	controller.RetryDequeuePolicy = OpinionatedRetryDequeuePolicy
+	require.NoError(t, controller.AddInformer(current, key))
+	require.NoError(t, controller.AddInformer(delayed, key))
+	skip := &WatchResyncOptions{Ignore: func(obj resource.Object) bool { return obj.GetUID() == "old" }}
+	require.NoError(t, controller.AddWatcherWithResyncOptions(&SimpleWatcher{AddFunc: func(context.Context, resource.Object) error {
+		return errors.New("retry watcher")
+	}}, key, skip))
+	require.NoError(t, controller.AddReconcilerWithResyncOptions(&SimpleReconciler{ReconcileFunc: func(context.Context, ReconcileRequest) (ReconcileResult, error) {
+		return ReconcileResult{}, errors.New("retry reconciler")
+	}}, key, skip))
+	watcherKey := controller.keyForWatcherEvent(key, 0, replacement)
+	reconcilerKey := controller.keyForReconcilerEvent(key, 0, replacement)
+
+	require.NoError(t, current.sweep(t.Context()))
+	require.Equal(t, 1, controller.toRetry.KeySize(watcherKey))
+	require.Equal(t, 1, controller.toRetry.KeySize(reconcilerKey))
+
+	require.NoError(t, delayed.sweep(t.Context()))
+	assert.Equal(t, 1, controller.toRetry.KeySize(watcherKey), "the replacement's watcher retry survives")
+	assert.Equal(t, 1, controller.toRetry.KeySize(reconcilerKey), "the replacement's reconciler retry survives")
+}
+
+// A delivered reconcile classifies an update after the watchers run, as before per-handler filtering: a watcher that
+// writes the new object changes its version, and the reconciler then sees an update rather than a resync.
+func TestOrdinaryUpdateClassifiesReconcileAfterWatchers(t *testing.T) {
+	const key = "widgets"
+	var deliver ResourceWatcher
+	controller := NewInformerController(InformerControllerConfig{})
+	require.NoError(t, controller.AddInformer(&mockInformer{AddEventHandlerFunc: func(handler ResourceWatcher) {
+		deliver = handler
+	}}, key))
+	require.NoError(t, controller.AddWatcher(&SimpleWatcher{UpdateFunc: func(_ context.Context, _, current resource.Object) error {
+		current.SetResourceVersion("2")
+		return nil
+	}}, key))
+	var actions []ReconcileAction
+	require.NoError(t, controller.AddReconciler(&SimpleReconciler{ReconcileFunc: func(_ context.Context, req ReconcileRequest) (ReconcileResult, error) {
+		actions = append(actions, req.Action)
+		return ReconcileResult{}, nil
+	}}, key))
+	require.NotNil(t, deliver)
+
+	old, current := listerObj("widget"), listerObj("widget")
+	old.SetResourceVersion("1")
+	current.SetResourceVersion("1")
+	require.NoError(t, deliver.Update(t.Context(), old, current))
+	assert.Equal(t, []ReconcileAction{ReconcileActionUpdated}, actions)
 }

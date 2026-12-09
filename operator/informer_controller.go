@@ -549,15 +549,25 @@ func (c *InformerController) dequeueIgnored(
 	}
 }
 
+// reconcileUpdateAction converts an update to a resync if the old and new RV are the same.
+func reconcileUpdateAction(oldObj, newObj resource.Object) ResourceAction {
+	if oldObj != nil && oldObj.GetResourceVersion() == newObj.GetResourceVersion() {
+		return ResourceActionResync
+	}
+	return ResourceActionUpdate
+}
+
 func (c *InformerController) dequeueIgnoredIfStale(retryKey string, obj resource.Object, action ResourceAction) {
 	// Check for legacy retries before taking a per-key lock.
 	if c.retryProcessor == nil && c.toRetry.KeySize(retryKey) == 0 {
 		return
 	}
 	// A skipped delivery replaces no work, and another informer covering the object can deliver an older copy after
-	// a newer one. Only a retry for the same or an older generation is offered to the policy.
+	// a newer one. Only a retry for the same object, by UID, at the same or an older generation is offered to the
+	// policy. Retries are keyed by namespace and name, so a replacement object shares its predecessor's key.
 	stale := func(retryAction ResourceAction, retryObject resource.Object, retryErr error) bool {
-		if retryObject == nil || retryObject.GetGeneration() == 0 || obj.GetGeneration() < retryObject.GetGeneration() {
+		if retryObject == nil || retryObject.GetUID() == "" || retryObject.GetUID() != obj.GetUID() ||
+			retryObject.GetGeneration() == 0 || obj.GetGeneration() < retryObject.GetGeneration() {
 			return false
 		}
 		return c.RetryDequeuePolicy(action, obj, retryAction, retryObject, retryErr)
@@ -599,11 +609,6 @@ func (c *InformerController) informerUpdateFunc(resourceKind string) func(contex
 
 		ctx, span := GetTracer().Start(ctx, "controller-event-update")
 		defer span.End()
-		// Convert to a resync action for reconcilers if the old and new RV are the same
-		reconcileAction := ResourceActionUpdate
-		if oldObj != nil && oldObj.GetResourceVersion() == newObj.GetResourceVersion() {
-			reconcileAction = ResourceActionResync
-		}
 		watchers := c.watchers.snapshot(resourceKind)
 		periodic := eventDeliveryFromContext(ctx).allowsIgnore
 		var reconcilers []registeredHandler[Reconciler]
@@ -613,7 +618,9 @@ func (c *InformerController) informerUpdateFunc(resourceKind string) func(contex
 			reconcilers = c.reconcilers.snapshot(resourceKind)
 			ignoreWatchers = ignoredPeriodicHandlers(watchers, newObj)
 			ignoreReconcilers = ignoredPeriodicHandlers(reconcilers, newObj)
-			c.dequeueIgnored(resourceKind, newObj, ignoreWatchers, ignoreReconcilers, ResourceActionUpdate, reconcileAction)
+			// Classified now, on the object the predicates judged.
+			ignoredAction := reconcileUpdateAction(oldObj, newObj)
+			c.dequeueIgnored(resourceKind, newObj, ignoreWatchers, ignoreReconcilers, ResourceActionUpdate, ignoredAction)
 		}
 		// Handle all watchers for the update for this resource kind
 		for idx, registration := range watchers {
@@ -654,12 +661,15 @@ func (c *InformerController) informerUpdateFunc(resourceKind string) func(contex
 			// Generate the unique key for this object
 			retryKey := c.keyForReconcilerEvent(resourceKind, index, newObj)
 
+			// Classified after the watchers ran, which may have written the new object.
+			action := reconcileUpdateAction(oldObj, newObj)
+
 			// Dequeue retries according to the RetryDequeuePolicy
-			c.dequeueIfRequired(retryKey, newObj, reconcileAction)
+			c.dequeueIfRequired(retryKey, newObj, action)
 
 			// Do the reconciler's update, check for error or a response with a specified RetryAfter
 			req := ReconcileRequest{
-				Action: ReconcileActionFromResourceAction(reconcileAction),
+				Action: ReconcileActionFromResourceAction(action),
 				Object: newObj,
 			}
 			c.doReconcile(ctx, registration.handler, req, retryKey)
