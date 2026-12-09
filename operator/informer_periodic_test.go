@@ -1337,3 +1337,35 @@ func TestPeriodicSweepReadsReconcilersAfterWatchersWithoutReconcilerPredicates(t
 		})
 	}
 }
+
+// A filtered reconciler a watcher registers mid-delivery was not judged with the others, so it waits for the next
+// item rather than receiving one its predicate never saw.
+func TestPeriodicDeliveryDefersFilteredReconcilerRegisteredByWatcher(t *testing.T) {
+	const key = "widgets"
+	items := []resource.Object{listerObj("first"), listerObj("second")}
+	informer, err := newPeriodicInformer(listerTestKind, func(_ context.Context, deliver func([]resource.Object) error) error {
+		return deliver(items)
+	}, PeriodicInformerOptions{}, WatchDetailFullObject)
+	require.NoError(t, err)
+	controller := NewInformerController(InformerControllerConfig{})
+	require.NoError(t, controller.AddInformer(informer, key))
+	var judged, reconciled []string
+	late := &SimpleReconciler{ReconcileFunc: func(_ context.Context, req ReconcileRequest) (ReconcileResult, error) {
+		reconciled = append(reconciled, req.Object.GetName())
+		return ReconcileResult{}, nil
+	}}
+	registered := false
+	require.NoError(t, controller.AddWatcher(&SimpleWatcher{AddFunc: func(context.Context, resource.Object) error {
+		if !registered {
+			registered = true
+			require.NoError(t, controller.AddReconcilerWithResyncOptions(late, key, &WatchResyncOptions{Ignore: func(obj resource.Object) bool {
+				judged = append(judged, obj.GetName())
+				return false
+			}}))
+		}
+		return nil
+	}}, key))
+	require.NoError(t, informer.sweep(t.Context()))
+	assert.Equal(t, []string{"second"}, judged)
+	assert.Equal(t, []string{"second"}, reconciled, "the first item reached the reconciler before its predicate ran")
+}

@@ -474,7 +474,8 @@ func (c *InformerController) informerAddFunc(resourceKind string) func(context.C
 		var reconcilers []registeredHandler[Reconciler]
 		var ignoreWatchers, ignoreReconcilers []bool
 		readReconcilersEarly := false
-		if eventDeliveryFromContext(ctx).allowsIgnore {
+		periodic := eventDeliveryFromContext(ctx).allowsIgnore
+		if periodic {
 			// Evaluate the predicates before a handler can modify the object.
 			ignoreWatchers = ignoredPeriodicHandlers(watchers, obj)
 			reconcilers, readReconcilersEarly = c.reconcilersToJudgeEarly(resourceKind)
@@ -511,7 +512,7 @@ func (c *InformerController) informerAddFunc(resourceKind string) func(context.C
 			reconcilers = c.reconcilers.snapshot(resourceKind)
 		}
 		for idx, registration := range reconcilers {
-			if ignoreReconcilers != nil && ignoreReconcilers[idx] {
+			if (ignoreReconcilers != nil && ignoreReconcilers[idx]) || unjudged(periodic, readReconcilersEarly, registration) {
 				continue
 			}
 			retryKey := c.keyForReconcilerEvent(resourceKind, idx, obj)
@@ -559,6 +560,12 @@ func (c *InformerController) reconcilersToJudgeEarly(resourceKind string) ([]reg
 		}
 	}
 	return nil, false
+}
+
+// unjudged reports a filtered reconciler a watcher registered after the periodic delivery's predicates were evaluated.
+// It waits for the next item rather than receiving one its predicate never saw.
+func unjudged(periodic, judgedEarly bool, registration registeredHandler[Reconciler]) bool {
+	return periodic && !judgedEarly && registration.resync.Ignore != nil
 }
 
 // reconcileUpdateAction converts an update to a resync if the old and new RV are the same.
@@ -630,7 +637,8 @@ func (c *InformerController) informerUpdateFunc(resourceKind string) func(contex
 		var reconcilers []registeredHandler[Reconciler]
 		var ignoreWatchers, ignoreReconcilers []bool
 		readReconcilersEarly := false
-		if eventDeliveryFromContext(ctx).allowsIgnore {
+		periodic := eventDeliveryFromContext(ctx).allowsIgnore
+		if periodic {
 			// Evaluate the predicates on the new object before a handler can modify it.
 			ignoreWatchers = ignoredPeriodicHandlers(watchers, newObj)
 			reconcilers, readReconcilersEarly = c.reconcilersToJudgeEarly(resourceKind)
@@ -672,7 +680,7 @@ func (c *InformerController) informerUpdateFunc(resourceKind string) func(contex
 			reconcilers = c.reconcilers.snapshot(resourceKind)
 		}
 		for index, registration := range reconcilers {
-			if ignoreReconcilers != nil && ignoreReconcilers[index] {
+			if (ignoreReconcilers != nil && ignoreReconcilers[index]) || unjudged(periodic, readReconcilersEarly, registration) {
 				continue
 			}
 			// Generate the unique key for this object
