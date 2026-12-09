@@ -551,9 +551,26 @@ func (c *InformerController) dequeueIgnored(
 
 func (c *InformerController) dequeueIgnoredIfStale(retryKey string, obj resource.Object, action ResourceAction) {
 	// Check for legacy retries before taking a per-key lock.
-	if c.retryProcessor != nil || c.toRetry.KeySize(retryKey) > 0 {
-		c.dequeueIfRequired(retryKey, obj, action)
+	if c.retryProcessor == nil && c.toRetry.KeySize(retryKey) == 0 {
+		return
 	}
+	// A skipped delivery replaces no work, and another informer covering the object can deliver an older copy after
+	// a newer one. Only a retry for the same or an older generation is offered to the policy.
+	stale := func(retryAction ResourceAction, retryObject resource.Object, retryErr error) bool {
+		if retryObject == nil || retryObject.GetGeneration() == 0 || obj.GetGeneration() < retryObject.GetGeneration() {
+			return false
+		}
+		return c.RetryDequeuePolicy(action, obj, retryAction, retryObject, retryErr)
+	}
+	if c.retryProcessor != nil {
+		c.retryProcessor.Dequeue(retryKey, func(req RetryRequest) bool {
+			return stale(req.Action, req.Object, req.LastError)
+		})
+		return
+	}
+	c.toRetry.RemoveItems(retryKey, func(info retryInfo) bool {
+		return stale(info.action, info.object, info.err)
+	}, -1)
 }
 
 func ignoredPeriodicHandlers[T any](registrations []registeredHandler[T], obj resource.Object) []bool {
@@ -587,10 +604,13 @@ func (c *InformerController) informerUpdateFunc(resourceKind string) func(contex
 		if oldObj != nil && oldObj.GetResourceVersion() == newObj.GetResourceVersion() {
 			reconcileAction = ResourceActionResync
 		}
-		watchers, reconcilers := c.watchers.snapshot(resourceKind), c.reconcilers.snapshot(resourceKind)
+		watchers := c.watchers.snapshot(resourceKind)
+		periodic := eventDeliveryFromContext(ctx).allowsIgnore
+		var reconcilers []registeredHandler[Reconciler]
 		var ignoreWatchers, ignoreReconcilers []bool
-		if eventDeliveryFromContext(ctx).allowsIgnore {
-			// Evaluate the predicates on the new object before a handler can modify it.
+		if periodic {
+			// Read the recipients and evaluate the predicates on the new object before a handler can modify it.
+			reconcilers = c.reconcilers.snapshot(resourceKind)
 			ignoreWatchers = ignoredPeriodicHandlers(watchers, newObj)
 			ignoreReconcilers = ignoredPeriodicHandlers(reconcilers, newObj)
 			c.dequeueIgnored(resourceKind, newObj, ignoreWatchers, ignoreReconcilers, ResourceActionUpdate, reconcileAction)
@@ -624,6 +644,9 @@ func (c *InformerController) informerUpdateFunc(resourceKind string) func(contex
 			})
 		}
 		// Handle all reconcilers for the update for this resource kind
+		if !periodic {
+			reconcilers = c.reconcilers.snapshot(resourceKind)
+		}
 		for index, registration := range reconcilers {
 			if ignoreReconcilers != nil && ignoreReconcilers[index] {
 				continue

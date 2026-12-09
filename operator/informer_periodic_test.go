@@ -353,6 +353,47 @@ func TestPeriodicListPreservesRetriesUnlessExplicitlyStale(t *testing.T) {
 	assert.Equal(t, 1, reconcilerCalls)
 }
 
+// Two periodic informers can cover the same object, and their sweeps can dispatch out of order. A skipped delivery
+// replaces no work, so a delayed item for an older generation must not cancel a retry queued for a newer one.
+func TestPeriodicListSkippedOlderItemKeepsNewerRetry(t *testing.T) {
+	const key = "widgets"
+	older := listerObj("item")
+	older.SetGeneration(1)
+	newer := older.Copy()
+	newer.SetGeneration(2)
+	sweeper := func(obj resource.Object) *PeriodicInformer {
+		informer, err := newPeriodicInformer(listerTestKind, func(_ context.Context, deliver func([]resource.Object) error) error {
+			return deliver([]resource.Object{obj})
+		}, PeriodicInformerOptions{}, WatchDetailFullObject)
+		require.NoError(t, err)
+		return informer
+	}
+	current, delayed := sweeper(newer), sweeper(older)
+	controller := NewInformerController(InformerControllerConfig{})
+	controller.ErrorHandler = nil
+	controller.RetryDequeuePolicy = OpinionatedRetryDequeuePolicy
+	require.NoError(t, controller.AddInformer(current, key))
+	require.NoError(t, controller.AddInformer(delayed, key))
+	// Generation 1 was already handled; generation 2 is new work.
+	skip := &WatchResyncOptions{Ignore: AlreadyObserved(func(resource.Object) (int64, bool) { return 1, true })}
+	require.NoError(t, controller.AddWatcherWithResyncOptions(&SimpleWatcher{AddFunc: func(context.Context, resource.Object) error {
+		return errors.New("retry watcher")
+	}}, key, skip))
+	require.NoError(t, controller.AddReconcilerWithResyncOptions(&SimpleReconciler{ReconcileFunc: func(context.Context, ReconcileRequest) (ReconcileResult, error) {
+		return ReconcileResult{}, errors.New("retry reconciler")
+	}}, key, skip))
+	watcherKey := controller.keyForWatcherEvent(key, 0, newer)
+	reconcilerKey := controller.keyForReconcilerEvent(key, 0, newer)
+
+	require.NoError(t, current.sweep(t.Context()))
+	require.Equal(t, 1, controller.toRetry.KeySize(watcherKey))
+	require.Equal(t, 1, controller.toRetry.KeySize(reconcilerKey))
+
+	require.NoError(t, delayed.sweep(t.Context()))
+	assert.Equal(t, 1, controller.toRetry.KeySize(watcherKey), "the generation 2 watcher retry survives")
+	assert.Equal(t, 1, controller.toRetry.KeySize(reconcilerKey), "the generation 2 reconciler retry survives")
+}
+
 func TestPeriodicListChecksSkippedRetriesBeforeHandlersMutateObject(t *testing.T) {
 	const key = "widgets"
 	queued := listerObj("item")
@@ -1124,4 +1165,31 @@ func TestPeriodicListIgnoreAppliesToMarkedUpdates(t *testing.T) {
 	require.NoError(t, deliver.Update(ContextWithPeriodicList(t.Context(), true), current, deleting))
 	assert.Equal(t, []string{"ignoring watcher", "watcher", "ignoring reconciler", "reconciler"}, calls,
 		"an object being deleted reaches every handler")
+}
+
+// An ordinary update reads the reconcilers after the watchers run, so a reconciler a watcher removes does not
+// process it. Only a marked periodic LIST update reads them early, to judge every handler on the unmodified object.
+func TestOrdinaryUpdateReadsReconcilersAfterWatchers(t *testing.T) {
+	const key = "widgets"
+	var deliver ResourceWatcher
+	controller := NewInformerController(InformerControllerConfig{})
+	require.NoError(t, controller.AddInformer(&mockInformer{AddEventHandlerFunc: func(handler ResourceWatcher) {
+		deliver = handler
+	}}, key))
+	reconciled := 0
+	removed := &SimpleReconciler{ReconcileFunc: func(context.Context, ReconcileRequest) (ReconcileResult, error) {
+		reconciled++
+		return ReconcileResult{}, nil
+	}}
+	require.NoError(t, controller.AddWatcher(&SimpleWatcher{UpdateFunc: func(context.Context, resource.Object, resource.Object) error {
+		controller.RemoveReconciler(removed, key)
+		return nil
+	}}, key))
+	require.NoError(t, controller.AddReconciler(removed, key))
+	require.NotNil(t, deliver)
+
+	old, current := listerObj("widget"), listerObj("widget")
+	current.SetResourceVersion("2")
+	require.NoError(t, deliver.Update(t.Context(), old, current))
+	assert.Zero(t, reconciled)
 }
