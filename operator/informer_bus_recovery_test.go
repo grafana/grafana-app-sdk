@@ -1129,20 +1129,32 @@ func TestBusRecoveryHydratesWriteCommittedAfterTheList(t *testing.T) {
 			return written, nil
 		},
 	})
-	var added []string
-	require.NoError(t, informer.AddEventHandler(&SimpleWatcher{AddFunc: func(_ context.Context, obj resource.Object) error {
-		added = append(added, obj.GetName()+"@"+obj.GetResourceVersion())
-		return nil
-	}}))
+	var added, deleted []string
+	require.NoError(t, informer.AddEventHandler(&SimpleWatcher{
+		AddFunc: func(_ context.Context, obj resource.Object) error {
+			added = append(added, obj.GetName()+"@"+obj.GetResourceVersion())
+			return nil
+		},
+		DeleteFunc: func(_ context.Context, obj resource.Object) error {
+			deleted = append(deleted, obj.GetName())
+			return nil
+		},
+	}))
 	require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
 	require.Equal(t, []string{"b@100"}, added)
 
-	event := resourcebus.Event{Verb: resourcebus.VerbAdded, Namespace: written.GetNamespace(), Name: written.GetName(), ResourceVersion: "90"}
+	id := written.GetStaticMetadata().Identifier()
+	event := resourcebus.Event{Verb: resourcebus.VerbAdded, Namespace: id.Namespace, Name: id.Name, ResourceVersion: "90"}
 	informer.applyLive(t.Context(), event)
 	require.Equal(t, []string{"b@100", "a@90"}, added, "the LIST did not see this write")
 
 	informer.applyLive(t.Context(), event)
 	require.Equal(t, []string{"b@100", "a@90"}, added, "a repeated notification for the same key is deduplicated")
+
+	// The delete is also below the LIST's version, but the informer now holds a@90 to compare it with.
+	informer.applyLive(t.Context(), resourcebus.Event{Verb: resourcebus.VerbDeleted, Namespace: id.Namespace, Name: id.Name, ResourceVersion: "95"})
+	require.Equal(t, []string{"a"}, deleted)
+	require.NotContains(t, informer.Snapshot(), id)
 }
 
 // An identity cannot show whether an absent key's upsert at or below the LIST's version committed after the LIST or
