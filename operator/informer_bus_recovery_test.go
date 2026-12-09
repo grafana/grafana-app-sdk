@@ -179,14 +179,15 @@ func TestBusRecoveryRejectsOpaqueListAndKeepsNumericWatermark(t *testing.T) {
 		return nil, version, nil
 	}), BusInformerOptions{}, BusRecoveryOptions{})
 	require.NoError(t, err)
-	require.NoError(t, informer.AddEventHandler(&SimpleWatcher{AddFunc: func(context.Context, resource.Object) error {
-		t.Error("a stale add resurrected a missing key")
+	require.NoError(t, informer.AddEventHandler(&SimpleWatcher{DeleteFunc: func(context.Context, resource.Object) error {
+		t.Error("a delete the LIST already reflects reached the handler")
 		return nil
 	}}))
 	require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
 	version = "opaque"
 	require.ErrorContains(t, informer.relist(t.Context(), busRelistScheduled), "snapshot resource version")
-	informer.applyLive(t.Context(), resourcebus.Event{Verb: resourcebus.VerbAdded, Name: "item", ResourceVersion: "90"})
+	require.EqualValues(t, 100, informer.listVersion, "a rejected LIST leaves the watermark in place")
+	informer.applyLive(t.Context(), resourcebus.Event{Verb: resourcebus.VerbDeleted, Name: "item", ResourceVersion: "90"})
 }
 
 func TestBusRecoveryArbitratesStaleSnapshots(t *testing.T) {
@@ -1104,4 +1105,58 @@ func TestBusRecoverySnapshotReportsInstalledIdentities(t *testing.T) {
 		cancel()
 		require.NoError(t, <-done)
 	})
+}
+
+// Versions only increase per object, so a write can get a version below a LIST's and still commit after it. Its
+// notification is then the only record of the change: it is compared with what the informer has seen for that key,
+// not with the LIST's version.
+func TestBusRecoveryDeliversWriteCommittedAfterTheList(t *testing.T) {
+	sub := busSubscribeFunc(func(context.Context, schema.GroupVersionResource, string, func(context.Context, resourcebus.Event), ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
+		return &testBusSubscription{}, nil
+	})
+	written := listerObj("a")
+	written.SetResourceVersion("90")
+	// Connection B's write is the one the LIST reflects.
+	other := listerObj("b")
+	other.SetResourceVersion("100")
+	list := func(context.Context) ([]resource.Object, string, error) {
+		return []resource.Object{other}, "100", nil
+	}
+	for _, mode := range []struct {
+		name  string
+		build func(t *testing.T) *BusInformerWithRecovery
+	}{
+		{name: "identity", build: func(t *testing.T) *BusInformerWithRecovery {
+			informer, err := NewBusInformerWithRecovery(listerTestKind, sub, listerFunc(list), BusInformerOptions{}, BusRecoveryOptions{})
+			require.NoError(t, err)
+			return informer
+		}},
+		{name: "full object", build: func(t *testing.T) *BusInformerWithRecovery {
+			return newHydrationTestInformer(t, sub, InformerOptions{}, hydrationTestClient{
+				list: list,
+				get: func(_ context.Context, id resource.Identifier) (resource.Object, error) {
+					assert.Equal(t, written.GetStaticMetadata().Identifier(), id)
+					return written, nil
+				},
+			})
+		}},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			informer := mode.build(t)
+			var added []string
+			require.NoError(t, informer.AddEventHandler(&SimpleWatcher{AddFunc: func(_ context.Context, obj resource.Object) error {
+				added = append(added, obj.GetName()+"@"+obj.GetResourceVersion())
+				return nil
+			}}))
+			require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
+			require.Equal(t, []string{"b@100"}, added)
+
+			event := resourcebus.Event{Verb: resourcebus.VerbAdded, Namespace: written.GetNamespace(), Name: written.GetName(), ResourceVersion: "90"}
+			informer.applyLive(t.Context(), event)
+			require.Equal(t, []string{"b@100", "a@90"}, added, "the LIST did not see this write")
+
+			informer.applyLive(t.Context(), event)
+			require.Equal(t, []string{"b@100", "a@90"}, added, "a repeated notification for the same key is deduplicated")
+		})
+	}
 }

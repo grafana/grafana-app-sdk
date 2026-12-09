@@ -97,8 +97,10 @@ func recoveryWatchOptions(group resourcebus.Group, detail WatchDetail) WatchOpti
 // NewBusInformerWithRecovery delivers resource identities from notifications
 // and a caller-supplied recovery lister. The lister must cover the
 // subscription's namespace. Items outside that namespace are ignored.
-// The LIST and notifications must use the same increasing numeric resource
-// versions. An empty initial LIST can have
+// The LIST and notifications must use the same numeric resource versions, and
+// each object's versions must increase. A write may commit after a LIST with a
+// lower version than the LIST's, so a live add or update is compared with the
+// version seen for that key. An empty initial LIST can have
 // snapshot version 0. Use NewBusRecovery for full-object delivery.
 func NewBusInformerWithRecovery(kind resource.Kind, subscriber resourcebus.Subscriber, lister ResourceLister, busOpts BusInformerOptions, recoveryOpts BusRecoveryOptions) (*BusInformerWithRecovery, error) {
 	if lister == nil {
