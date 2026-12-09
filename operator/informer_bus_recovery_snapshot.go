@@ -74,10 +74,10 @@ func (b *BusInformerWithRecovery) applyLive(ctx context.Context, event resourceb
 		b.snapshotMu.Lock()
 		b.items[id] = obj
 		b.snapshotMu.Unlock()
-		if unverified && b.unlistedHydrated == nil {
-			b.unlistedHydrated = make(map[resource.Identifier]bool)
-		}
-		if unverified || b.unlistedHydrated[id] {
+		if unverified {
+			if b.unlistedHydrated == nil {
+				b.unlistedHydrated = make(map[resource.Identifier]bool)
+			}
 			b.unlistedHydrated[id] = false
 		}
 		delete(b.deleted, id)

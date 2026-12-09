@@ -1308,13 +1308,19 @@ func TestBusRecoveryBoundsVerificationOfOmittedObjects(t *testing.T) {
 		}, informer.Snapshot())
 		require.Empty(t, deliveries, "unverified keys produce no callbacks")
 
-		// The retry confirms a via LIST and b via GET. Their versions are unchanged,
-		// but the interrupted scheduled sweep still owes each key a callback.
-		listed, slow = []resource.Object{other, late["a"]}, false
+		// A live update for a arrives before the retry. It still needs its scheduled callback.
+		slow = false
+		late["a"] = late["a"].Copy()
+		late["a"].SetResourceVersion("95")
+		informer.applyLive(ctx, resourcebus.Event{Verb: resourcebus.VerbModified, Namespace: listerTestNamespace, Name: "a", ResourceVersion: "95"})
+		deliveries.expect(t, reconnectDelivery{source: DeliveryLive, name: "a", previous: "90", version: "95"})
+
+		// The retry confirms a via GET and b via LIST.
+		listed = []resource.Object{other, late["b"]}
 		require.NoError(t, informer.relist(relistCtx, busRelistOverflow))
 		require.Len(t, deliveries, 2)
 		require.ElementsMatch(t, []reconnectDelivery{
-			{source: DeliveryRelist, name: "a", previous: "90", version: "90"},
+			{source: DeliveryRelist, name: "a", previous: "95", version: "95"},
 			{source: DeliveryRelist, name: "b", previous: "90", version: "90"},
 		}, []reconnectDelivery{<-deliveries, <-deliveries})
 
