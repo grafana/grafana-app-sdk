@@ -12,6 +12,27 @@ type eventTimeoutContextKey struct{}
 type eventTimeout struct {
 	parent   context.Context
 	duration time.Duration
+	// deferred reports that no deadline has started yet: the controller starts it after evaluating predicates.
+	deferred bool
+}
+
+// controllerEventHandler is the handler an InformerController registers on each informer. It starts the event
+// deadline itself, after it evaluates each recipient's Ignore predicate, so a slow predicate cannot use up an
+// accepted item's time.
+type controllerEventHandler struct {
+	SimpleWatcher
+}
+
+// startEventDeadline starts the deadline an informer deferred to the controller, keeping the budget so retries get a
+// fresh one.
+func startEventDeadline(ctx context.Context) (context.Context, context.CancelFunc) {
+	budget, ok := ctx.Value(eventTimeoutContextKey{}).(eventTimeout)
+	if !ok || !budget.deferred {
+		return ctx, func() {}
+	}
+	budget.deferred = false
+	attempt, cancel := context.WithTimeout(ctx, budget.duration)
+	return context.WithValue(attempt, eventTimeoutContextKey{}, budget), cancel
 }
 
 func withInformerEventTimeout(ctx context.Context, timeout time.Duration, handler ResourceWatcher, fn func(context.Context) error) error {
@@ -19,8 +40,13 @@ func withInformerEventTimeout(ctx context.Context, timeout time.Duration, handle
 		return fn(ctx)
 	}
 	budget := eventTimeout{parent: ctx, duration: timeout}
-	if _, queued := handler.(*concurrentWatcher); queued {
+	switch handler.(type) {
+	case *concurrentWatcher:
 		// The queue carries the budget. The worker starts its deadline.
+		return fn(context.WithValue(ctx, eventTimeoutContextKey{}, budget))
+	case *controllerEventHandler:
+		// The controller starts the deadline after evaluating its predicates.
+		budget.deferred = true
 		return fn(context.WithValue(ctx, eventTimeoutContextKey{}, budget))
 	}
 	attempt, cancel := context.WithTimeout(ctx, timeout)

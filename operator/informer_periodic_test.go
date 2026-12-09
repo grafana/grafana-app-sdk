@@ -1203,3 +1203,33 @@ func TestPeriodicListSkipNeverCancelsRetries(t *testing.T) {
 		})
 	}
 }
+
+// The callback deadline starts after the controller evaluates Ignore, so a slow predicate does not use up the time an
+// accepted item's handler has.
+func TestPeriodicEventTimeoutStartsAfterIgnore(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const key = "widgets"
+		const timeout = time.Second
+		informer, err := newPeriodicInformer(listerTestKind, func(_ context.Context, deliver func([]resource.Object) error) error {
+			return deliver([]resource.Object{listerObj("item")})
+		}, PeriodicInformerOptions{EventTimeout: timeout}, WatchDetailFullObject)
+		require.NoError(t, err)
+		controller := NewInformerController(InformerControllerConfig{})
+		require.NoError(t, controller.AddInformer(informer, key))
+		var remaining time.Duration
+		var handlerErr error
+		require.NoError(t, controller.AddWatcherWithResyncOptions(&SimpleWatcher{AddFunc: func(ctx context.Context, _ resource.Object) error {
+			handlerErr = ctx.Err()
+			if deadline, ok := ctx.Deadline(); ok {
+				remaining = time.Until(deadline)
+			}
+			return nil
+		}}, key, &WatchResyncOptions{Ignore: func(resource.Object) bool {
+			time.Sleep(2 * timeout)
+			return false
+		}}))
+		require.NoError(t, informer.sweep(t.Context()))
+		require.NoError(t, handlerErr, "the predicate used up the handler's deadline")
+		assert.Equal(t, timeout, remaining)
+	})
+}

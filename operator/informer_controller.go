@@ -289,11 +289,11 @@ func (c *InformerController) AddInformer(informer Informer, resourceKind string)
 		return errors.New("resourceKind cannot be empty")
 	}
 
-	err := informer.AddEventHandler(&SimpleWatcher{
+	err := informer.AddEventHandler(&controllerEventHandler{SimpleWatcher{
 		AddFunc:    c.informerAddFunc(resourceKind),
 		UpdateFunc: c.informerUpdateFunc(resourceKind),
 		DeleteFunc: c.informerDeleteFunc(resourceKind),
-	})
+	}})
 	if err != nil {
 		return err
 	}
@@ -481,6 +481,8 @@ func (c *InformerController) informerAddFunc(resourceKind string) func(context.C
 			reconcilers, readReconcilersEarly = c.reconcilersToJudgeEarly(resourceKind)
 			ignoreReconcilers = ignoredPeriodicHandlers(reconcilers, obj)
 		}
+		ctx, cancel := startEventDeadline(ctx)
+		defer cancel()
 		// Handle all watchers for the add for this resource kind
 		for idx, registration := range watchers {
 			if ignoreWatchers != nil && ignoreWatchers[idx] {
@@ -592,6 +594,8 @@ func (c *InformerController) informerUpdateFunc(resourceKind string) func(contex
 			reconcilers, readReconcilersEarly = c.reconcilersToJudgeEarly(resourceKind)
 			ignoreReconcilers = ignoredPeriodicHandlers(reconcilers, newObj)
 		}
+		ctx, cancel := startEventDeadline(ctx)
+		defer cancel()
 		// Handle all watchers for the update for this resource kind
 		for idx, registration := range watchers {
 			if ignoreWatchers != nil && ignoreWatchers[idx] {
@@ -661,6 +665,8 @@ func (c *InformerController) informerDeleteFunc(resourceKind string) func(contex
 
 		ctx, span := GetTracer().Start(ctx, "controller-event-delete")
 		defer span.End()
+		ctx, cancel := startEventDeadline(ctx)
+		defer cancel()
 		// Handle all watchers for the add for this resource kind
 		c.watchers.Range(resourceKind, func(idx int, registration registeredHandler[ResourceWatcher]) {
 			watcher := registration.handler
