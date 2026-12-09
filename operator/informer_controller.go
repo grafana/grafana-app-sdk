@@ -481,11 +481,11 @@ func (c *InformerController) informerAddFunc(resourceKind string) func(context.C
 			reconcilers, readReconcilersEarly = c.reconcilersToJudgeEarly(resourceKind)
 			ignoreReconcilers = ignoredPeriodicHandlers(reconcilers, obj)
 		}
-		ctx, cancel := restartEventDeadline(ctx)
-		defer cancel()
 		if periodic && ctx.Err() != nil {
-			// The sweep was canceled while the predicates ran.
-			return nil
+			// The sweep was canceled, or the event's deadline ran out, while the predicates ran. Dispatching now
+			// would hand the handlers an expired context. The error tells the informer the item was not
+			// delivered, and the next sweep delivers it again.
+			return fmt.Errorf("periodic LIST item %s/%s not dispatched: %w", obj.GetNamespace(), obj.GetName(), ctx.Err())
 		}
 		// Handle all watchers for the add for this resource kind
 		for idx, registration := range watchers {
@@ -598,11 +598,11 @@ func (c *InformerController) informerUpdateFunc(resourceKind string) func(contex
 			reconcilers, readReconcilersEarly = c.reconcilersToJudgeEarly(resourceKind)
 			ignoreReconcilers = ignoredPeriodicHandlers(reconcilers, newObj)
 		}
-		ctx, cancel := restartEventDeadline(ctx)
-		defer cancel()
 		if periodic && ctx.Err() != nil {
-			// The sweep was canceled while the predicates ran.
-			return nil
+			// The sweep was canceled, or the event's deadline ran out, while the predicates ran. Dispatching now
+			// would hand the handlers an expired context. The error tells the informer the item was not
+			// delivered, and the next sweep delivers it again.
+			return fmt.Errorf("periodic LIST item %s/%s not dispatched: %w", newObj.GetNamespace(), newObj.GetName(), ctx.Err())
 		}
 		// Handle all watchers for the update for this resource kind
 		for idx, registration := range watchers {
@@ -673,8 +673,6 @@ func (c *InformerController) informerDeleteFunc(resourceKind string) func(contex
 
 		ctx, span := GetTracer().Start(ctx, "controller-event-delete")
 		defer span.End()
-		ctx, cancel := restartEventDeadline(ctx)
-		defer cancel()
 		// Handle all watchers for the add for this resource kind
 		c.watchers.Range(resourceKind, func(idx int, registration registeredHandler[ResourceWatcher]) {
 			watcher := registration.handler

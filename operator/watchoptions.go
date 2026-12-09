@@ -60,7 +60,10 @@ type WatchResyncOptions struct {
 	// RequeueAfter follow-up; the next delivery that reaches the handler applies
 	// the RetryDequeuePolicy as usual.
 	// Ignore may be called concurrently, for example behind a ConcurrentInformer,
-	// so it must be safe for concurrent use. It should be quick and must not block.
+	// so it must be safe for concurrent use. It should be quick and must not block:
+	// it runs inside the delivery's EventTimeout. An item whose deadline runs out
+	// while predicates run is reported, not dispatched, and delivered again on the
+	// next sweep.
 	Ignore WatchIgnoreFunc
 	// IgnoreUnchanged makes each resync pass deliver only what changed since the last delivery, leaving out objects
 	// it reports unchanged. Leave it nil if handlers use the resync to repair drift. It is a request: only a

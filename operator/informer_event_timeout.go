@@ -14,20 +14,6 @@ type eventTimeout struct {
 	duration time.Duration
 }
 
-// restartEventDeadline gives the handlers a fresh deadline from the event's budget, the way a retry gets one. The
-// controller calls it after evaluating Ignore predicates, so a slow predicate does not use up an accepted item's
-// time. It reads the budget from ctx rather than the handler's type, so it works however an informer wraps the
-// controller's callback. Without a budget, ctx is returned unchanged.
-func restartEventDeadline(ctx context.Context) (context.Context, context.CancelFunc) {
-	budget, ok := ctx.Value(eventTimeoutContextKey{}).(eventTimeout)
-	if !ok {
-		return ctx, func() {}
-	}
-	parent := trace.ContextWithSpan(budget.parent, trace.SpanFromContext(ctx))
-	attempt, cancel := context.WithTimeout(parent, budget.duration)
-	return context.WithValue(attempt, eventTimeoutContextKey{}, budget), cancel
-}
-
 func withInformerEventTimeout(ctx context.Context, timeout time.Duration, handler ResourceWatcher, fn func(context.Context) error) error {
 	if timeout <= 0 {
 		return fn(ctx)

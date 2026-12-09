@@ -1204,9 +1204,9 @@ func TestPeriodicListSkipNeverCancelsRetries(t *testing.T) {
 	}
 }
 
-// The callback deadline starts after the controller evaluates Ignore, so a slow predicate does not use up the time an
-// accepted item's handler has. That holds however the informer wraps the controller's callback.
-func TestPeriodicEventTimeoutStartsAfterIgnore(t *testing.T) {
+// Ignore runs inside the delivery's EventTimeout. An item whose deadline runs out while the predicates run is not
+// dispatched with an expired context: the skip is reported, and the next sweep delivers the item again.
+func TestPeriodicSweepRedeliversItemWhoseDeadlineRanOutDuringIgnore(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		wrap func(*PeriodicInformer) Informer
@@ -1218,27 +1218,108 @@ func TestPeriodicEventTimeoutStartsAfterIgnore(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				const key = "widgets"
 				const timeout = time.Second
+				var reported []error
 				informer, err := newPeriodicInformer(listerTestKind, func(_ context.Context, deliver func([]resource.Object) error) error {
 					return deliver([]resource.Object{listerObj("item")})
-				}, PeriodicInformerOptions{EventTimeout: timeout}, WatchDetailFullObject)
+				}, PeriodicInformerOptions{EventTimeout: timeout, ErrorHandler: func(_ context.Context, err error) {
+					reported = append(reported, err)
+				}}, WatchDetailFullObject)
 				require.NoError(t, err)
 				controller := NewInformerController(InformerControllerConfig{})
 				require.NoError(t, controller.AddInformer(tc.wrap(informer), key))
+				slow, delivered := true, 0
+				require.NoError(t, controller.AddWatcherWithResyncOptions(&SimpleWatcher{AddFunc: func(context.Context, resource.Object) error {
+					delivered++
+					return nil
+				}}, key, &WatchResyncOptions{Ignore: func(resource.Object) bool {
+					if slow {
+						time.Sleep(2 * timeout)
+					}
+					return false
+				}}))
+
+				require.NoError(t, informer.sweep(t.Context()))
+				require.Zero(t, delivered, "an item with an expired deadline was dispatched")
+				require.Len(t, reported, 1)
+				require.ErrorIs(t, reported[0], context.DeadlineExceeded)
+
+				slow = false
+				require.NoError(t, informer.sweep(t.Context()))
+				assert.Equal(t, 1, delivered, "the next sweep delivers the item")
+				assert.Len(t, reported, 1)
+			})
+		})
+	}
+}
+
+type contextWrappingKey struct{}
+
+// contextWrappingInformer wraps the controller's callback the way a custom informer might: it adds a value, can
+// cancel its own context, and spends time before calling the controller.
+type contextWrappingInformer struct {
+	*PeriodicInformer
+	before time.Duration
+	cancel bool
+}
+
+func (i *contextWrappingInformer) AddEventHandler(watcher ResourceWatcher) error {
+	return i.PeriodicInformer.AddEventHandler(&SimpleWatcher{AddFunc: func(ctx context.Context, obj resource.Object) error {
+		ctx, cancel := context.WithCancel(context.WithValue(ctx, contextWrappingKey{}, "wrapped"))
+		defer cancel()
+		time.Sleep(i.before)
+		if i.cancel {
+			cancel()
+		}
+		return watcher.Add(ctx, obj)
+	}})
+}
+
+// The controller hands its handlers the context it was called with: a wrapper's values and cancellation reach them,
+// and the EventTimeout deadline is never reset, whether or not a predicate ran.
+func TestPeriodicDeliveryKeepsWrapperContextAndDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		predicate bool
+		cancel    bool
+	}{
+		{name: "no predicate"},
+		{name: "predicate", predicate: true},
+		{name: "wrapper canceled", predicate: true, cancel: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const key = "widgets"
+				const timeout = time.Second
+				const spent = 300 * time.Millisecond
+				informer, err := newPeriodicInformer(listerTestKind, func(_ context.Context, deliver func([]resource.Object) error) error {
+					return deliver([]resource.Object{listerObj("item")})
+				}, PeriodicInformerOptions{EventTimeout: timeout, ErrorHandler: func(context.Context, error) {}}, WatchDetailFullObject)
+				require.NoError(t, err)
+				controller := NewInformerController(InformerControllerConfig{})
+				require.NoError(t, controller.AddInformer(&contextWrappingInformer{PeriodicInformer: informer, before: spent, cancel: tc.cancel}, key))
+				var resync *WatchResyncOptions
+				if tc.predicate {
+					resync = &WatchResyncOptions{Ignore: func(resource.Object) bool { return false }}
+				}
+				delivered := 0
+				var value any
 				var remaining time.Duration
-				var handlerErr error
 				require.NoError(t, controller.AddWatcherWithResyncOptions(&SimpleWatcher{AddFunc: func(ctx context.Context, _ resource.Object) error {
-					handlerErr = ctx.Err()
+					delivered++
+					value = ctx.Value(contextWrappingKey{})
 					if deadline, ok := ctx.Deadline(); ok {
 						remaining = time.Until(deadline)
 					}
 					return nil
-				}}, key, &WatchResyncOptions{Ignore: func(resource.Object) bool {
-					time.Sleep(timeout / 2)
-					return false
-				}}))
+				}}, key, resync))
 				require.NoError(t, informer.sweep(t.Context()))
-				require.NoError(t, handlerErr)
-				assert.Equal(t, timeout, remaining, "the handler gets the whole timeout")
+				if tc.cancel {
+					assert.Zero(t, delivered, "a canceled item was dispatched")
+					return
+				}
+				require.Equal(t, 1, delivered)
+				assert.Equal(t, "wrapped", value, "the wrapper's value reaches the handler")
+				assert.Equal(t, timeout-spent, remaining, "the deadline is not reset")
 			})
 		})
 	}
@@ -1250,7 +1331,9 @@ func TestPeriodicSweepCanceledDuringIgnoreSkipsDispatch(t *testing.T) {
 	newInformer := func(t *testing.T) *PeriodicInformer {
 		informer, err := newPeriodicInformer(listerTestKind, func(_ context.Context, deliver func([]resource.Object) error) error {
 			return deliver([]resource.Object{listerObj("item")})
-		}, PeriodicInformerOptions{ErrorHandler: func(context.Context, error) {}}, WatchDetailFullObject)
+		}, PeriodicInformerOptions{ErrorHandler: func(_ context.Context, err error) {
+			t.Errorf("shutdown during a predicate reported %v", err)
+		}}, WatchDetailFullObject)
 		require.NoError(t, err)
 		return informer
 	}

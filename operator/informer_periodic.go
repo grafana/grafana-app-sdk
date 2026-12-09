@@ -270,7 +270,8 @@ func (p *PeriodicInformer) dispatch(ctx context.Context, objects []resource.Obje
 			err := withInformerEventTimeout(ctx, p.opts.EventTimeout, registration.handler, func(eventCtx context.Context) error {
 				return registration.handler.Add(eventCtx, delivered)
 			})
-			if err != nil {
+			// A sweep canceled by shutdown has nothing to report.
+			if err != nil && ctx.Err() == nil {
 				p.opts.ErrorHandler(ctx, err)
 			}
 		}
