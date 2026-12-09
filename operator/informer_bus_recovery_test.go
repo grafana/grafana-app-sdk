@@ -1184,11 +1184,56 @@ func TestBusRecoveryHydratesWriteCommittedAfterTheList(t *testing.T) {
 
 	informer.applyLive(t.Context(), event)
 	require.Equal(t, []string{"b@100", "a@90"}, added, "a repeated notification for the same key is deduplicated")
+	require.NoError(t, informer.relist(t.Context(), busRelistCatchUp))
+	require.Contains(t, informer.Snapshot(), id, "a stale LIST must not remove the object confirmed by GET")
+	require.Empty(t, deleted)
 
 	// The delete is also below the LIST's version, but the informer now holds a@90 to compare it with.
 	informer.applyLive(t.Context(), resourcebus.Event{Verb: resourcebus.VerbDeleted, Namespace: id.Namespace, Name: id.Name, ResourceVersion: "95"})
 	require.Equal(t, []string{"a"}, deleted)
 	require.NotContains(t, informer.Snapshot(), id)
+}
+
+func TestBusRecoveryVerifiesOmissionOfHydratedObject(t *testing.T) {
+	sub := busSubscribeFunc(func(context.Context, schema.GroupVersionResource, string, func(context.Context, resourcebus.Event), ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
+		return &testBusSubscription{}, nil
+	})
+	obj := listerObj("a")
+	obj.SetResourceVersion("90")
+	id := obj.GetStaticMetadata().Identifier()
+	var getErr error
+	var reported []error
+	informer := newHydrationTestInformer(t, sub, InformerOptions{ErrorHandler: func(_ context.Context, err error) {
+		reported = append(reported, err)
+	}}, hydrationTestClient{
+		list: func(context.Context) ([]resource.Object, string, error) { return nil, "100", nil },
+		get: func(context.Context, resource.Identifier) (resource.Object, error) {
+			return obj, getErr
+		},
+	})
+	var deleted []string
+	require.NoError(t, informer.AddEventHandler(&SimpleWatcher{DeleteFunc: func(_ context.Context, obj resource.Object) error {
+		deleted = append(deleted, obj.GetName())
+		return nil
+	}}))
+	require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
+	informer.applyLive(t.Context(), resourcebus.Event{Verb: resourcebus.VerbAdded, Namespace: id.Namespace, Name: id.Name, ResourceVersion: "90"})
+	require.Contains(t, informer.Snapshot(), id)
+
+	getErr = errors.New("temporarily unavailable")
+	require.NoError(t, informer.relist(t.Context(), busRelistCatchUp))
+	require.Contains(t, informer.Snapshot(), id)
+	require.Empty(t, deleted)
+	require.Len(t, informer.overflows, 1)
+	require.Len(t, reported, 1)
+	require.ErrorIs(t, reported[0], getErr)
+
+	getErr = apierrors.NewNotFound(schema.GroupResource{Group: listerTestKind.Group(), Resource: listerTestKind.Plural()}, id.Name)
+	require.NoError(t, informer.relist(t.Context(), busRelistOverflow))
+	require.NotContains(t, informer.Snapshot(), id)
+	require.Equal(t, []string{"a"}, deleted)
+	require.Empty(t, informer.overflows)
+	require.Len(t, reported, 1, "confirmed absence is not an error")
 }
 
 // An identity cannot show whether an absent key's upsert at or below the LIST's version committed after the LIST or
@@ -1295,23 +1340,31 @@ func TestBusRecoveryDeliversDeleteCommittedAfterTheList(t *testing.T) {
 	listed.SetResourceVersion("80")
 	other := listerObj("b")
 	other.SetResourceVersion("100")
+	recreated := listerObj("a")
+	recreated.SetResourceVersion("95")
+	var items []resource.Object
 	list := func(context.Context) ([]resource.Object, string, error) {
-		return []resource.Object{listed, other}, "100", nil
+		return items, "100", nil
 	}
 	for _, mode := range []struct {
-		name  string
-		build func(t *testing.T) *BusInformerWithRecovery
+		name     string
+		identity bool
+		build    func(t *testing.T) *BusInformerWithRecovery
 	}{
-		{name: "identity", build: func(t *testing.T) *BusInformerWithRecovery {
+		{name: "identity", identity: true, build: func(t *testing.T) *BusInformerWithRecovery {
 			informer, err := NewBusInformerWithRecovery(listerTestKind, sub, listerFunc(list), BusInformerOptions{}, BusRecoveryOptions{})
 			require.NoError(t, err)
 			return informer
 		}},
 		{name: "full object", build: func(t *testing.T) *BusInformerWithRecovery {
-			return newHydrationTestInformer(t, sub, InformerOptions{}, hydrationTestClient{list: list})
+			return newHydrationTestInformer(t, sub, InformerOptions{}, hydrationTestClient{
+				list: list,
+				get:  func(context.Context, resource.Identifier) (resource.Object, error) { return recreated, nil },
+			})
 		}},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
+			items = []resource.Object{listed, other}
 			informer := mode.build(t)
 			var added, deleted []string
 			require.NoError(t, informer.AddEventHandler(&SimpleWatcher{
@@ -1339,6 +1392,18 @@ func TestBusRecoveryDeliversDeleteCommittedAfterTheList(t *testing.T) {
 				require.NotContains(t, informer.Snapshot(), id, "a stale LIST must not restore the deleted object")
 			}
 			require.ElementsMatch(t, []string{"a", "b"}, added, "a stale LIST must not deliver another Add for a")
+
+			// Queue the recreate before another LIST that still contains a@80.
+			informer.events <- resourcebus.Event{Verb: resourcebus.VerbAdded, Namespace: id.Namespace, Name: id.Name, ResourceVersion: "95"}
+			require.NoError(t, informer.relist(t.Context(), busRelistCatchUp))
+			informer.applyLive(t.Context(), <-informer.events)
+			if mode.identity {
+				require.Len(t, informer.overflows, 1, "the suppressed LIST row cannot settle the recreate")
+				items = []resource.Object{recreated, other}
+				require.NoError(t, informer.relist(t.Context(), busRelistOverflow))
+			}
+			require.ElementsMatch(t, []string{"a", "b", "a"}, added, "the recreate reaches handlers")
+			require.Equal(t, "95", informer.items[id].GetResourceVersion())
 		})
 	}
 }

@@ -36,6 +36,7 @@ func (b *BusInformerWithRecovery) applyLive(ctx context.Context, event resourceb
 	ctx = ContextWithAnnouncedVersion(ContextWithDelivery(ctx, DeliveryLive), event.ResourceVersion)
 	id := resource.Identifier{Namespace: event.Namespace, Name: event.Name}
 	old := b.items[id]
+	deleted := b.deleted[id]
 	version := numericVersion(event.ResourceVersion)
 	if version == 0 {
 		b.reportError(ctx, fmt.Errorf("bus recovery notification for %v has an invalid resource version %q", id, event.ResourceVersion))
@@ -44,7 +45,7 @@ func (b *BusInformerWithRecovery) applyLive(ctx context.Context, event resourceb
 	// Versions only increase per object, so a write can commit after a LIST with a lower version than the LIST's.
 	// Every change is compared with what this key has seen. A delete for a key the informer holds no object for
 	// still needs to postdate the LIST, since there is nothing else to check it against.
-	if version <= b.deleted[id] || (old != nil && version <= numericVersion(old.GetResourceVersion())) ||
+	if version <= deleted || (old != nil && version <= numericVersion(old.GetResourceVersion())) ||
 		(event.Verb == resourcebus.VerbDeleted && old == nil && version <= b.listVersion) {
 		return
 	}
@@ -55,8 +56,9 @@ func (b *BusInformerWithRecovery) applyLive(ctx context.Context, event resourceb
 
 	switch event.Verb {
 	case resourcebus.VerbAdded, resourcebus.VerbModified:
-		if unverified && settled {
-			// The notification was sent before a LIST that omits the key, so the object is gone.
+		if unverified && settled && deleted == 0 {
+			// A LIST that genuinely omitted the key settles it. A retained
+			// tombstone means the LIST may have returned an older row instead.
 			return
 		}
 		if unverified && b.getObject == nil {
@@ -64,7 +66,7 @@ func (b *BusInformerWithRecovery) applyLive(ctx context.Context, event resourceb
 			b.requestRateLimitedRelist()
 			return
 		}
-		obj, err := b.liveObject(ctx, event, id)
+		obj, err := b.objectAtLeastVersion(ctx, id, event.ResourceVersion)
 		if apierrors.IsNotFound(err) && (unverified || old != nil) {
 			// The object was deleted before the GET: a delete race, not a failure. A stale notification for an
 			// omitted key needs nothing more. A held object still needs removing, which a LIST does if its
@@ -84,6 +86,12 @@ func (b *BusInformerWithRecovery) applyLive(ctx context.Context, event resourceb
 		b.snapshotMu.Lock()
 		b.items[id] = obj
 		b.snapshotMu.Unlock()
+		if unverified {
+			if b.unlistedHydrated == nil {
+				b.unlistedHydrated = make(map[resource.Identifier]struct{})
+			}
+			b.unlistedHydrated[id] = struct{}{}
+		}
 		delete(b.deleted, id)
 		if event.Verb == resourcebus.VerbAdded && !busObjectReplaced(old, obj) {
 			// A recreate can reach this group member even if its delete did not.
@@ -94,6 +102,7 @@ func (b *BusInformerWithRecovery) applyLive(ctx context.Context, event resourceb
 		b.snapshotMu.Lock()
 		delete(b.items, id)
 		b.snapshotMu.Unlock()
+		delete(b.unlistedHydrated, id)
 		b.deleted[id] = version
 		if old == nil {
 			if b.getObject != nil {
@@ -189,6 +198,7 @@ func (b *BusInformerWithRecovery) applySnapshot(ctx context.Context, trigger bus
 				next[id] = old
 				continue
 			}
+			delete(b.unlistedHydrated, id)
 			if trigger != busRelistScheduled && oldVersion == itemVersion {
 				continue
 			}
@@ -203,6 +213,16 @@ func (b *BusInformerWithRecovery) applySnapshot(ctx context.Context, trigger bus
 			next[id] = old
 			continue
 		}
+		if _, unlisted := b.unlistedHydrated[id]; unlisted {
+			if current := b.verifyOmittedObject(ctx, id, old); current != nil {
+				next[id] = current
+				if current.GetResourceVersion() != old.GetResourceVersion() {
+					changes = append(changes, busDelivery{old: old, current: current})
+				}
+				continue
+			}
+			delete(b.unlistedHydrated, id)
+		}
 		changes = append(changes, busDelivery{old: old})
 	}
 	b.snapshotMu.Lock()
@@ -211,6 +231,18 @@ func (b *BusInformerWithRecovery) applySnapshot(ctx context.Context, trigger bus
 	for _, change := range changes {
 		b.deliverChange(ctx, change.old, change.current)
 	}
+}
+
+func (b *BusInformerWithRecovery) verifyOmittedObject(ctx context.Context, id resource.Identifier, old resource.Object) resource.Object {
+	current, err := b.objectAtLeastVersion(ctx, id, old.GetResourceVersion())
+	if err == nil || apierrors.IsNotFound(err) {
+		return current
+	}
+	if ctx.Err() == nil {
+		b.reportError(ctx, fmt.Errorf("verify object %s/%s omitted from bus recovery LIST: %w", id.Namespace, id.Name, err))
+		b.requestRateLimitedRelist()
+	}
+	return old
 }
 
 func numericVersion(version string) int64 {

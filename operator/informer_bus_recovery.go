@@ -145,6 +145,9 @@ type BusInformerWithRecovery struct {
 	items       map[resource.Identifier]resource.Object
 	deleted     map[resource.Identifier]int64
 	listVersion int64
+	// A live GET confirmed these below-watermark keys before a LIST saw them.
+	// Verify an omission before removing one from the snapshot.
+	unlistedHydrated map[resource.Identifier]struct{}
 	// settledByList counts the queued notifications the last successful LIST settles: they were already queued when
 	// it began, so they were sent before it.
 	settledByList int
@@ -382,9 +385,9 @@ func (b *BusInformerWithRecovery) requestRateLimitedRelist() {
 
 const defaultHydrationTimeout = 30 * time.Second
 
-func (b *BusInformerWithRecovery) liveObject(ctx context.Context, event resourcebus.Event, id resource.Identifier) (resource.Object, error) {
+func (b *BusInformerWithRecovery) objectAtLeastVersion(ctx context.Context, id resource.Identifier, version string) (resource.Object, error) {
 	if b.getObject == nil {
-		return b.kind.NewIdentityObject(id, event.ResourceVersion), nil
+		return b.kind.NewIdentityObject(id, version), nil
 	}
 	timeout := b.timeout
 	if timeout <= 0 {
@@ -399,12 +402,12 @@ func (b *BusInformerWithRecovery) liveObject(ctx context.Context, event resource
 	if obj == nil || obj.GetStaticMetadata().Identifier() != id {
 		return nil, errors.New("object response does not match the notification identity")
 	}
-	observed, announced := numericVersion(obj.GetResourceVersion()), numericVersion(event.ResourceVersion)
+	observed, minimum := numericVersion(obj.GetResourceVersion()), numericVersion(version)
 	if observed == 0 {
 		return nil, fmt.Errorf("object response has an invalid resource version %q", obj.GetResourceVersion())
 	}
-	if observed < announced {
-		return nil, fmt.Errorf("object version %d predates announced version %d", observed, announced)
+	if observed < minimum {
+		return nil, fmt.Errorf("object version %d predates announced version %d", observed, minimum)
 	}
 	return b.snapshotObject(obj), nil
 }
