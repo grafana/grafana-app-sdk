@@ -34,10 +34,10 @@ func (b *BusInformerWithRecovery) applyLive(ctx context.Context, event resourceb
 		return
 	}
 	// Versions only increase per object, so a write can commit after a LIST with a lower version than the LIST's.
-	// An upsert is compared with what this key has seen; a delete still needs to postdate the LIST, since it has
-	// no object to check against when the LIST did not include one.
+	// Every change is compared with what this key has seen. A delete for a key the informer holds no object for
+	// still needs to postdate the LIST, since there is nothing else to check it against.
 	if version <= b.deleted[id] || (old != nil && version <= numericVersion(old.GetResourceVersion())) ||
-		(event.Verb == resourcebus.VerbDeleted && version <= b.listVersion) {
+		(event.Verb == resourcebus.VerbDeleted && old == nil && version <= b.listVersion) {
 		return
 	}
 

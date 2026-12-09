@@ -1160,3 +1160,49 @@ func TestBusRecoveryDeliversWriteCommittedAfterTheList(t *testing.T) {
 		})
 	}
 }
+
+// A delete can also commit after a LIST with a lower version than the LIST's. When the LIST included the object, the
+// delete is compared with that object's version.
+func TestBusRecoveryDeliversDeleteCommittedAfterTheList(t *testing.T) {
+	sub := busSubscribeFunc(func(context.Context, schema.GroupVersionResource, string, func(context.Context, resourcebus.Event), ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
+		return &testBusSubscription{}, nil
+	})
+	listed := listerObj("a")
+	listed.SetResourceVersion("80")
+	other := listerObj("b")
+	other.SetResourceVersion("100")
+	list := func(context.Context) ([]resource.Object, string, error) {
+		return []resource.Object{listed, other}, "100", nil
+	}
+	for _, mode := range []struct {
+		name  string
+		build func(t *testing.T) *BusInformerWithRecovery
+	}{
+		{name: "identity", build: func(t *testing.T) *BusInformerWithRecovery {
+			informer, err := NewBusInformerWithRecovery(listerTestKind, sub, listerFunc(list), BusInformerOptions{}, BusRecoveryOptions{})
+			require.NoError(t, err)
+			return informer
+		}},
+		{name: "full object", build: func(t *testing.T) *BusInformerWithRecovery {
+			return newHydrationTestInformer(t, sub, InformerOptions{}, hydrationTestClient{list: list})
+		}},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			informer := mode.build(t)
+			var deleted []string
+			require.NoError(t, informer.AddEventHandler(&SimpleWatcher{DeleteFunc: func(_ context.Context, obj resource.Object) error {
+				deleted = append(deleted, obj.GetName())
+				return nil
+			}}))
+			require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
+			id := listed.GetStaticMetadata().Identifier()
+			event := resourcebus.Event{Verb: resourcebus.VerbDeleted, Namespace: id.Namespace, Name: id.Name, ResourceVersion: "90"}
+			informer.applyLive(t.Context(), event)
+			require.Equal(t, []string{"a"}, deleted, "the LIST saw a@80, so a delete at 90 is newer")
+			require.NotContains(t, informer.Snapshot(), id)
+
+			informer.applyLive(t.Context(), event)
+			require.Equal(t, []string{"a"}, deleted, "a repeated delete for the same key is deduplicated")
+		})
+	}
+}
