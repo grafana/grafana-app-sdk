@@ -49,7 +49,7 @@ func (a *ConversionAdapter) ConvertObjects(ctx context.Context, req *pluginv3.Co
 	for _, obj := range req.GetObjects() {
 		sourceGVK, err := json.DefaultMetaFactory.Interpret(obj)
 		if err != nil {
-			rsp.SetError(conversionErrorStatus(err))
+			rsp.SetError(toStatusResult(err))
 			rsp.SetConverted(nil)
 			return rsp, nil
 		}
@@ -65,7 +65,7 @@ func (a *ConversionAdapter) ConvertObjects(ctx context.Context, req *pluginv3.Co
 
 		result, err := a.app.Convert(ctx, convReq)
 		if err != nil {
-			rsp.SetError(conversionErrorStatus(err))
+			rsp.SetError(toStatusResult(err))
 			rsp.SetConverted(nil)
 			return rsp, nil
 		}
@@ -77,13 +77,4 @@ func (a *ConversionAdapter) ConvertObjects(ctx context.Context, req *pluginv3.Co
 
 	rsp.SetConverted(converted)
 	return rsp, nil
-}
-
-// conversionErrorStatus builds a StatusResult carrying err's message as the
-// conversion failure status.
-func conversionErrorStatus(err error) *pluginv3.StatusResult {
-	status := &pluginv3.StatusResult{}
-	status.SetStatus("Failure")
-	status.SetMessage(err.Error())
-	return status
 }
