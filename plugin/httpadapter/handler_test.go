@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -417,6 +418,8 @@ func TestHandlerFuncErrors(t *testing.T) {
 			{codes.Unauthenticated, http.StatusUnauthorized, metav1.StatusReasonUnauthorized},
 			{codes.InvalidArgument, http.StatusBadRequest, metav1.StatusReasonBadRequest},
 			{codes.NotFound, http.StatusNotFound, metav1.StatusReasonNotFound},
+			{codes.Unavailable, http.StatusServiceUnavailable, metav1.StatusReasonServiceUnavailable},
+			{codes.DeadlineExceeded, http.StatusGatewayTimeout, metav1.StatusReasonTimeout},
 		} {
 			t.Run(tt.code.String(), func(t *testing.T) {
 				grpcClient := &testRouteServiceClient{
@@ -438,7 +441,7 @@ func TestHandlerFuncErrors(t *testing.T) {
 	})
 
 	t.Run("plugin failure with gRPC status is a server error", func(t *testing.T) {
-		for _, code := range []codes.Code{codes.Internal, codes.FailedPrecondition, codes.Unknown} {
+		for _, code := range []codes.Code{codes.Internal, codes.FailedPrecondition, codes.Unknown, codes.Canceled} {
 			t.Run(code.String(), func(t *testing.T) {
 				grpcClient := &testRouteServiceClient{
 					stream: &testCallRouteResponseReceiver{err: grpcstatus.Error(code, "authentication failed")},
@@ -451,21 +454,6 @@ func TestHandlerFuncErrors(t *testing.T) {
 				require.Contains(t, recorder.Body.String(), "receive route response: ")
 			})
 		}
-	})
-
-	t.Run("response cannot be received after headers", func(t *testing.T) {
-		grpcClient := &testRouteServiceClient{
-			stream: &testCallRouteResponseReceiver{
-				responses: []*pluginv3.CallRouteResponse{callRouteResponse(http.StatusOK, nil, []byte("partial"))},
-				err:       errors.New("receive failed"),
-			},
-		}
-		recorder := httptest.NewRecorder()
-
-		HandlerFunc(grpcClient)(recorder, httptest.NewRequest(http.MethodGet, "/route", nil))
-
-		require.Equal(t, http.StatusOK, recorder.Code)
-		require.Equal(t, "partial", recorder.Body.String())
 	})
 
 	t.Run("response has invalid status", func(t *testing.T) {
@@ -481,6 +469,88 @@ func TestHandlerFuncErrors(t *testing.T) {
 		require.Equal(t, http.StatusInternalServerError, recorder.Code)
 		require.Contains(t, recorder.Body.String(), "invalid HTTP status code")
 	})
+}
+
+func TestHandlerFuncAbortsResponse(t *testing.T) {
+	const firstEvent = "data: first event\n\n"
+	tests := []struct {
+		name          string
+		code          codes.Code
+		body          string
+		cancelRequest bool
+		failCall      bool
+	}{
+		{name: "plugin unavailable after headers", code: codes.Unavailable, body: firstEvent},
+		{name: "plugin canceled after headers", code: codes.Canceled, body: firstEvent},
+		{name: "request canceled after headers", code: codes.Canceled, body: firstEvent, cancelRequest: true},
+		{name: "request canceled during call", code: codes.Canceled, cancelRequest: true, failCall: true},
+		{name: "request canceled before first response", code: codes.Canceled, cancelRequest: true},
+	}
+	for _, major := range []int{1, 2} {
+		for _, tt := range tests {
+			t.Run(fmt.Sprintf("HTTP/%d/%s", major, tt.name), func(t *testing.T) {
+				handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					var onError func()
+					if tt.cancelRequest {
+						ctx, cancel := context.WithCancel(r.Context())
+						defer cancel()
+						r = r.WithContext(ctx)
+						onError = cancel
+					}
+					upstreamErr := grpcstatus.Error(tt.code, "call interrupted")
+					grpcClient := &testRouteServiceClient{}
+					if tt.failCall {
+						grpcClient.err = upstreamErr
+						grpcClient.onCall = onError
+					} else {
+						stream := &testCallRouteResponseReceiver{err: upstreamErr, onError: onError}
+						if tt.body != "" {
+							stream.responses = []*pluginv3.CallRouteResponse{
+								callRouteResponse(http.StatusOK, map[string][]string{"Content-Type": {"text/event-stream"}}, []byte(tt.body)),
+							}
+						}
+						grpcClient.stream = stream
+					}
+					HandlerFunc(grpcClient)(w, r)
+				})
+				server := httptest.NewUnstartedServer(handler)
+				t.Cleanup(server.Close)
+				if major == 2 {
+					server.EnableHTTP2 = true
+					server.StartTLS()
+				} else {
+					server.Start()
+				}
+
+				client := server.Client()
+				client.Timeout = 5 * time.Second
+				resp, err := client.Get(server.URL)
+				if resp != nil {
+					defer func() { _ = resp.Body.Close() }()
+				}
+				if tt.body == "" {
+					require.Nil(t, resp)
+					if major == 2 {
+						require.ErrorContains(t, err, "stream error")
+					} else {
+						require.ErrorIs(t, err, io.EOF)
+					}
+					return
+				}
+				require.NoError(t, err)
+				require.Equal(t, major, resp.ProtoMajor)
+				require.Equal(t, http.StatusOK, resp.StatusCode)
+
+				body, err := io.ReadAll(resp.Body)
+				require.Equal(t, tt.body, string(body))
+				if major == 2 {
+					require.ErrorContains(t, err, "stream error")
+				} else {
+					require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+				}
+			})
+		}
+	}
 }
 
 func TestHandlerFuncResponseWriterVariants(t *testing.T) {
@@ -533,11 +603,15 @@ type testRouteServiceClient struct {
 	req    *pluginv3.CallRouteRequest
 	stream grpc.ServerStreamingClient[pluginv3.CallRouteResponse]
 	err    error
+	onCall func()
 }
 
 func (c *testRouteServiceClient) CallRoute(ctx context.Context, req *pluginv3.CallRouteRequest) (grpc.ServerStreamingClient[pluginv3.CallRouteResponse], error) {
 	c.ctx = ctx
 	c.req = req
+	if c.onCall != nil {
+		c.onCall()
+	}
 	return c.stream, c.err
 }
 
@@ -545,11 +619,15 @@ type testCallRouteResponseReceiver struct {
 	grpc.ClientStream
 	responses []*pluginv3.CallRouteResponse
 	err       error
+	onError   func()
 }
 
 func (r *testCallRouteResponseReceiver) Recv() (*pluginv3.CallRouteResponse, error) {
 	if len(r.responses) == 0 {
 		if r.err != nil {
+			if r.onError != nil {
+				r.onError()
+			}
 			return nil, r.err
 		}
 		return nil, io.EOF

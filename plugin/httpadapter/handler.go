@@ -1,6 +1,7 @@
 package httpadapter
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -48,13 +49,17 @@ func HandlerFunc(client clientv3.RouteClient) http.HandlerFunc {
 			return
 		}
 
-		stream, err := client.CallRoute(r.Context(), req)
+		ctx := r.Context()
+		stream, err := client.CallRoute(ctx, req)
 		if err != nil {
+			if ctx.Err() == context.Canceled {
+				panic(http.ErrAbortHandler)
+			}
 			writeError(w, "call route: ", err)
 			return
 		}
 
-		forwardResponse(w, stream)
+		forwardResponse(ctx, w, stream)
 	}
 }
 
@@ -210,7 +215,7 @@ func resourceFromRouteInfo(info RouteInfo) (*pluginv3.ResourceObject, error) {
 	return obj, nil
 }
 
-func forwardResponse(w http.ResponseWriter, stream pluginv3.RouteService_CallRouteClient) {
+func forwardResponse(ctx context.Context, w http.ResponseWriter, stream pluginv3.RouteService_CallRouteClient) {
 	wroteHeader := false
 	// ResponseController also finds a Flusher behind wrappers that only
 	// implement Unwrap, so flushes aren't dropped by middleware.
@@ -221,9 +226,10 @@ func forwardResponse(w http.ResponseWriter, stream pluginv3.RouteService_CallRou
 			return
 		}
 		if err != nil {
-			if !wroteHeader {
-				writeError(w, "receive route response: ", err)
+			if wroteHeader || ctx.Err() == context.Canceled {
+				panic(http.ErrAbortHandler)
 			}
+			writeError(w, "receive route response: ", err)
 			return
 		}
 
