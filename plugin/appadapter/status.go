@@ -22,8 +22,7 @@ func toStatusResult(err error) *pluginv3.StatusResult {
 	var apiStatus apierrors.APIStatus
 	if !errors.As(err, &apiStatus) {
 		r.SetMessage(err.Error())
-		var admissionErr resource.AdmissionError
-		if errors.As(err, &admissionErr) {
+		if admissionErr, ok := errors.AsType[resource.AdmissionError](err); ok {
 			r.SetCode(int32(admissionErr.StatusCode())) //nolint:gosec
 			r.SetReason(admissionErr.Reason())
 		}
