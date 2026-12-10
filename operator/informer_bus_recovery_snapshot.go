@@ -65,6 +65,8 @@ func (b *BusInformerWithRecovery) applyLive(ctx context.Context, event resourceb
 			return
 		}
 		if err != nil {
+			// Retry via LIST. If it still omits the key, delivery waits for a later
+			// LIST or live event. A per-key GET retry would need bounded pending work.
 			if ctx.Err() == nil {
 				b.reportError(ctx, fmt.Errorf("read bus event %s/%s: %w", id.Namespace, id.Name, err))
 				b.requestRateLimitedRelist()
@@ -110,12 +112,6 @@ func (b *BusInformerWithRecovery) applyLive(ctx context.Context, event resourceb
 }
 
 func (b *BusInformerWithRecovery) relist(ctx context.Context, trigger busRelistTrigger) error {
-	// This LIST covers any overflow recovery already pending. Leave requests
-	// raised while the LIST is in flight for the run loop to handle afterward.
-	select {
-	case <-b.overflows:
-	default:
-	}
 	next, version, err := b.readSnapshot(ctx)
 	if err != nil {
 		return err

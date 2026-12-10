@@ -135,6 +135,34 @@ func TestBusRecoverySchedulesRelistOnOverflow(t *testing.T) {
 	})
 }
 
+func TestBusRecoveryKeepsOverflowPendingAcrossInitialList(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		subscriber := busSubscribeFunc(func(_ context.Context, _ schema.GroupVersionResource, _ string, _ func(context.Context, resourcebus.Event), opts ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
+			resourcebus.NewSubscribeConfig(opts...).OnOverflow()
+			return &testBusSubscription{}, nil
+		})
+		calls := 0
+		informer, err := NewBusInformerWithRecovery(listerTestKind, subscriber, listerFunc(func(context.Context) ([]resource.Object, string, error) {
+			calls++
+			if calls == 1 {
+				return nil, "100", nil
+			}
+			return []resource.Object{recoveryTestObject("late", "90")}, "100", nil
+		}), BusInformerOptions{}, BusRecoveryOptions{ResyncInterval: time.Hour})
+		require.NoError(t, err)
+		deliveries := newReconnectDeliveries(t, informer)
+
+		done := make(chan error, 1)
+		go func() { done <- informer.Run(ctx) }()
+		defer func() { cancel(); assert.NoError(t, <-done) }()
+		require.NoError(t, informer.WaitForSync(ctx))
+
+		deliveries.expect(t, reconnectDelivery{source: DeliveryRelist, name: "late", version: "90"})
+		require.Equal(t, 2, calls, "overflow needs a second LIST before the scheduled resync")
+	})
+}
+
 func TestBusRecoveryDegradedStartAndReconnect(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -570,6 +598,9 @@ func TestBusRecoveryRetainsOverflowDuringCooldown(t *testing.T) {
 		callbacks.OnReconnect()
 		synctest.Wait()
 		require.Equal(t, int64(4), lists.Load(), "reconnect catches up immediately")
+		time.Sleep(overflowRelistInterval)
+		synctest.Wait()
+		require.Equal(t, int64(5), lists.Load(), "reconnect does not consume the pending overflow")
 		cancel()
 		require.NoError(t, <-done)
 	})
@@ -1280,6 +1311,8 @@ func TestBusRecoveryVerifiesMissingOrOlderRowsForHydratedObject(t *testing.T) {
 	require.ErrorIs(t, reported[0], getErr)
 
 	getErr = recoveryTestNotFound(id.Name)
+	// The run loop consumes the overflow request before starting its LIST.
+	<-informer.overflows
 	require.NoError(t, informer.relist(t.Context(), busRelistOverflow))
 	require.NotContains(t, informer.Snapshot(), id)
 	require.Equal(t, []string{"a"}, changes.deleted)

@@ -319,14 +319,16 @@ func (b *BusInformerWithRecovery) serveUntilRelist(ctx context.Context, resyncAt
 		defer timer.Stop()
 		retry = timer.C
 	}
-	var overflowTimer *time.Timer
-	defer func() {
-		if overflowTimer != nil {
-			overflowTimer.Stop()
-		}
-	}()
 	overflowEvents := (<-chan struct{})(b.overflows)
 	var overflowReady <-chan time.Time
+	if remaining := time.Until(nextOverflowRelist); remaining > 0 {
+		// Keep the request queued during cooldown. Other LISTs may miss the
+		// dropped change and must leave the overflow recovery pending.
+		timer := time.NewTimer(remaining)
+		defer timer.Stop()
+		overflowReady = timer.C
+		overflowEvents = nil
+	}
 
 	for ctx.Err() == nil {
 		// Once due, a full resync takes priority over other requests.
@@ -345,16 +347,9 @@ func (b *BusInformerWithRecovery) serveUntilRelist(ctx context.Context, resyncAt
 		case <-b.relistRequests:
 			return busRelistCatchUp
 		case <-overflowReady:
-			return busRelistOverflow
+			overflowReady = nil
+			overflowEvents = b.overflows
 		case <-overflowEvents:
-			if remaining := time.Until(nextOverflowRelist); remaining > 0 {
-				// A LIST already queued by the normal schedule or reconnect
-				// can cover this drop before the cooldown ends.
-				overflowTimer = time.NewTimer(remaining)
-				overflowReady = overflowTimer.C
-				overflowEvents = nil
-				continue
-			}
 			return busRelistOverflow
 		case event := <-b.events:
 			b.applyLive(ctx, event)
