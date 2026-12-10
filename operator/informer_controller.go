@@ -485,6 +485,15 @@ func (c *InformerController) informerAddFunc(resourceKind string) func(context.C
 			// The sweep was canceled, or the event's deadline ran out, while the predicates ran. Dispatching now
 			// would hand the handlers an expired context. The error tells the informer the item was not
 			// delivered, and the next sweep delivers it again.
+			judged := reconcilers
+			if !readReconcilersEarly {
+				// Reconcilers read late had no predicate to evaluate, so each of them needs the item.
+				judged = c.reconcilers.snapshot(resourceKind)
+			}
+			if !anyRecipientNeeds(len(watchers), ignoreWatchers) && !anyRecipientNeeds(len(judged), ignoreReconcilers) {
+				// Every recipient skipped the item, so no delivery was needed.
+				return nil
+			}
 			return notDispatched(obj, ctx.Err())
 		}
 		// Handle all watchers for the add for this resource kind
@@ -532,6 +541,17 @@ func (c *InformerController) informerAddFunc(resourceKind string) func(context.C
 		}
 		return nil
 	}
+}
+
+// anyRecipientNeeds reports whether one of recipients did not skip the item, so a delivery that could not be made to
+// it is a miss.
+func anyRecipientNeeds(recipients int, ignored []bool) bool {
+	for idx := range recipients {
+		if ignored == nil || !ignored[idx] {
+			return true
+		}
+	}
+	return false
 }
 
 // reconcilersToJudgeEarly returns the reconcilers to judge before the watchers run, when one of them has a predicate
@@ -602,6 +622,15 @@ func (c *InformerController) informerUpdateFunc(resourceKind string) func(contex
 			// The sweep was canceled, or the event's deadline ran out, while the predicates ran. Dispatching now
 			// would hand the handlers an expired context. The error tells the informer the item was not
 			// delivered, and the next sweep delivers it again.
+			judged := reconcilers
+			if !readReconcilersEarly {
+				// Reconcilers read late had no predicate to evaluate, so each of them needs the item.
+				judged = c.reconcilers.snapshot(resourceKind)
+			}
+			if !anyRecipientNeeds(len(watchers), ignoreWatchers) && !anyRecipientNeeds(len(judged), ignoreReconcilers) {
+				// Every recipient skipped the item, so no delivery was needed.
+				return nil
+			}
 			return notDispatched(newObj, ctx.Err())
 		}
 		// Handle all watchers for the update for this resource kind

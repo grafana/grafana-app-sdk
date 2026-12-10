@@ -1462,3 +1462,65 @@ func TestPeriodicDirectRegistrationIgnoreRunsInsideEventTimeout(t *testing.T) {
 		assert.Empty(t, reported, "the sweep reports the missed item, not each handler")
 	})
 }
+
+// A miss is counted only when a handler that needed the item could not receive it. When every recipient's predicate
+// skips the item, a deadline that runs out while they ran needs no delivery, and the sweep completes.
+func TestPeriodicSweepCompletesWhenEverySlowPredicateSkips(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const key = "widgets"
+		const timeout = time.Second
+		informer, err := newPeriodicInformer(listerTestKind, func(_ context.Context, deliver func([]resource.Object) error) error {
+			return deliver([]resource.Object{listerObj("item")})
+		}, PeriodicInformerOptions{EventTimeout: timeout}, WatchDetailFullObject)
+		require.NoError(t, err)
+		controller := NewInformerController(InformerControllerConfig{})
+		require.NoError(t, controller.AddInformer(informer, key))
+		skipSlowly := &WatchResyncOptions{Ignore: func(resource.Object) bool {
+			time.Sleep(2 * timeout)
+			return true
+		}}
+		require.NoError(t, controller.AddWatcherWithResyncOptions(&SimpleWatcher{AddFunc: func(context.Context, resource.Object) error {
+			t.Error("a skipped item was dispatched")
+			return nil
+		}}, key, skipSlowly))
+		require.NoError(t, controller.AddReconcilerWithResyncOptions(&SimpleReconciler{ReconcileFunc: func(context.Context, ReconcileRequest) (ReconcileResult, error) {
+			t.Error("a skipped item was reconciled")
+			return ReconcileResult{}, nil
+		}}, key, skipSlowly))
+		require.NoError(t, informer.sweep(t.Context()), "a sweep where every handler skipped is complete")
+	})
+}
+
+// With several direct handlers, each gets its own copy of the item. Copying happens before the handler's event
+// timeout starts, so a slow copy does not leave the handler with an expired context.
+func TestPeriodicCopiesForDirectHandlersOutsideEventTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const timeout = time.Second
+		informer, err := newPeriodicInformer(listerTestKind, func(_ context.Context, deliver func([]resource.Object) error) error {
+			return deliver([]resource.Object{&slowCopyObject{UntypedObject: listerObj("item"), copyTakes: 2 * timeout}})
+		}, PeriodicInformerOptions{EventTimeout: timeout}, WatchDetailFullObject)
+		require.NoError(t, err)
+		var remaining []time.Duration
+		record := &SimpleWatcher{AddFunc: func(ctx context.Context, _ resource.Object) error {
+			deadline, ok := ctx.Deadline()
+			require.True(t, ok)
+			remaining = append(remaining, time.Until(deadline))
+			return nil
+		}}
+		require.NoError(t, informer.AddEventHandler(record))
+		require.NoError(t, informer.AddEventHandler(record))
+		require.NoError(t, informer.sweep(t.Context()))
+		assert.Equal(t, []time.Duration{timeout, timeout}, remaining)
+	})
+}
+
+// slowCopyObject takes copyTakes to copy, as a very large object might.
+type slowCopyObject struct {
+	*resource.UntypedObject
+	copyTakes time.Duration
+}
+
+func (o *slowCopyObject) Copy() resource.Object {
+	time.Sleep(o.copyTakes)
+	return o.UntypedObject.Copy()
+}

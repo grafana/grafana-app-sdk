@@ -289,6 +289,12 @@ func (p *PeriodicInformer) dispatch(ctx context.Context, objects []resource.Obje
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			// Copying stays outside the event timeout. With several handlers it may copy an item a predicate then
+			// skips, which costs less than spending a handler's time on the copy.
+			delivered := obj
+			if len(p.handlers) > 1 {
+				delivered = obj.Copy()
+			}
 			// Ignore runs inside the event timeout, as it does behind an InformerController.
 			err := withInformerEventTimeout(ctx, p.opts.EventTimeout, registration.handler, func(eventCtx context.Context) error {
 				if p.detail == WatchDetailFullObject && registration.resync.Ignore.Ignores(obj) {
@@ -296,10 +302,6 @@ func (p *PeriodicInformer) dispatch(ctx context.Context, objects []resource.Obje
 				}
 				if err := eventCtx.Err(); err != nil {
 					return notDispatched(obj, err)
-				}
-				delivered := obj
-				if len(p.handlers) > 1 {
-					delivered = obj.Copy()
 				}
 				return registration.handler.Add(eventCtx, delivered)
 			})
