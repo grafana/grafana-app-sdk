@@ -1197,19 +1197,20 @@ func TestBusRecoveryHydratesWriteCommittedAfterTheList(t *testing.T) {
 	require.NotContains(t, informer.Snapshot(), id)
 }
 
-func TestBusRecoveryVerifiesOmissionOfHydratedObject(t *testing.T) {
+func TestBusRecoveryVerifiesMissingOrOlderRowsForHydratedObject(t *testing.T) {
 	sub := busSubscribeFunc(func(context.Context, schema.GroupVersionResource, string, func(context.Context, resourcebus.Event), ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
 		return &testBusSubscription{}, nil
 	})
 	obj := listerObj("a")
 	obj.SetResourceVersion("90")
 	id := obj.GetStaticMetadata().Identifier()
+	var listed []resource.Object
 	var getErr error
 	var reported []error
 	informer := newHydrationTestInformer(t, sub, InformerOptions{ErrorHandler: func(_ context.Context, err error) {
 		reported = append(reported, err)
 	}}, hydrationTestClient{
-		list: func(context.Context) ([]resource.Object, string, error) { return nil, "100", nil },
+		list: func(context.Context) ([]resource.Object, string, error) { return listed, "100", nil },
 		get: func(context.Context, resource.Identifier) (resource.Object, error) {
 			return obj, getErr
 		},
@@ -1235,9 +1236,15 @@ func TestBusRecoveryVerifiesOmissionOfHydratedObject(t *testing.T) {
 	require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
 	require.Equal(t, []string{"90->90"}, updated, "a scheduled sweep delivers the verified object for drift repair")
 
+	older := obj.Copy()
+	older.SetResourceVersion("80")
+	listed = []resource.Object{older}
+	require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
+	require.Equal(t, []string{"90->90", "90->90"}, updated, "an older LIST row also needs verification before drift repair")
+
 	getErr = errors.New("temporarily unavailable")
 	require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
-	require.Equal(t, []string{"90->90"}, updated, "a failed GET does not deliver the old object")
+	require.Equal(t, []string{"90->90", "90->90"}, updated, "a failed GET does not deliver the old object")
 	require.Contains(t, informer.Snapshot(), id)
 	require.Empty(t, deleted)
 	require.Len(t, informer.overflows, 1)
@@ -1310,17 +1317,18 @@ func TestBusRecoveryBoundsVerificationOfOmittedObjects(t *testing.T) {
 
 		// A live update for a arrives before the retry. It still needs its scheduled callback.
 		slow = false
-		late["a"] = late["a"].Copy()
-		late["a"].SetResourceVersion("95")
-		informer.applyLive(ctx, resourcebus.Event{Verb: resourcebus.VerbModified, Namespace: listerTestNamespace, Name: "a", ResourceVersion: "95"})
-		deliveries.expect(t, reconnectDelivery{source: DeliveryLive, name: "a", previous: "90", version: "95"})
+		older := late["a"]
+		late["a"] = older.Copy()
+		late["a"].SetResourceVersion("105")
+		informer.applyLive(ctx, resourcebus.Event{Verb: resourcebus.VerbModified, Namespace: listerTestNamespace, Name: "a", ResourceVersion: "105"})
+		deliveries.expect(t, reconnectDelivery{source: DeliveryLive, name: "a", previous: "90", version: "105"})
 
-		// The retry confirms a via GET and b via LIST.
-		listed = []resource.Object{other, late["b"]}
+		// The retry still lists a at 90, so it confirms a via GET and b via LIST.
+		listed = []resource.Object{other, older, late["b"]}
 		require.NoError(t, informer.relist(relistCtx, busRelistOverflow))
 		require.Len(t, deliveries, 2)
 		require.ElementsMatch(t, []reconnectDelivery{
-			{source: DeliveryRelist, name: "a", previous: "95", version: "95"},
+			{source: DeliveryRelist, name: "a", previous: "105", version: "105"},
 			{source: DeliveryRelist, name: "b", previous: "90", version: "90"},
 		}, []reconnectDelivery{<-deliveries, <-deliveries})
 

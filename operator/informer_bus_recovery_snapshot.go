@@ -184,7 +184,12 @@ func (b *BusInformerWithRecovery) applySnapshot(ctx context.Context, trigger bus
 		if old != nil {
 			oldVersion := numericVersion(old.GetResourceVersion())
 			if oldVersion > itemVersion {
-				next[id] = old
+				if _, unlisted := b.unlistedHydrated[id]; unlisted {
+					// An older row cannot confirm a hydrated object. Verify it with the omitted keys below.
+					delete(next, id)
+				} else {
+					next[id] = old
+				}
 				continue
 			}
 			pending := b.unlistedHydrated[id]
@@ -195,13 +200,9 @@ func (b *BusInformerWithRecovery) applySnapshot(ctx context.Context, trigger bus
 		}
 		changes = append(changes, busDelivery{old: old, current: obj})
 	}
-	var omitted []resource.Identifier
+	var unverified []resource.Identifier
 	for id, old := range b.items {
 		if next[id] != nil {
-			continue
-		}
-		if numericVersion(old.GetResourceVersion()) > version {
-			next[id] = old
 			continue
 		}
 		if _, unlisted := b.unlistedHydrated[id]; unlisted {
@@ -209,7 +210,11 @@ func (b *BusInformerWithRecovery) applySnapshot(ctx context.Context, trigger bus
 				b.unlistedHydrated[id] = true
 			}
 			next[id] = old
-			omitted = append(omitted, id)
+			unverified = append(unverified, id)
+			continue
+		}
+		if numericVersion(old.GetResourceVersion()) > version {
+			next[id] = old
 			continue
 		}
 		changes = append(changes, busDelivery{old: old})
@@ -220,18 +225,18 @@ func (b *BusInformerWithRecovery) applySnapshot(ctx context.Context, trigger bus
 	for _, change := range changes {
 		b.deliverChange(ctx, change.old, change.current)
 	}
-	b.verifyOmittedObjects(ctx, omitted)
+	b.verifyUnlistedObjects(ctx, unverified)
 }
 
-func (b *BusInformerWithRecovery) verifyOmittedObjects(ctx context.Context, omitted []resource.Identifier) {
-	if len(omitted) == 0 {
+func (b *BusInformerWithRecovery) verifyUnlistedObjects(ctx context.Context, unverified []resource.Identifier) {
+	if len(unverified) == 0 {
 		return
 	}
 	// Every GET shares the same deadline. The installed snapshot retains any
 	// object a GET fails to verify or the timeout prevents us from checking.
 	verifyCtx, cancel := context.WithTimeout(ctx, b.hydrationTimeout())
 	defer cancel()
-	for _, id := range omitted {
+	for _, id := range unverified {
 		if verifyCtx.Err() != nil {
 			if ctx.Err() == nil {
 				b.requestRateLimitedRelist()
@@ -242,7 +247,7 @@ func (b *BusInformerWithRecovery) verifyOmittedObjects(ctx context.Context, omit
 		current, err := b.objectAtLeastVersion(verifyCtx, id, old.GetResourceVersion())
 		if err != nil && !apierrors.IsNotFound(err) {
 			if ctx.Err() == nil {
-				b.reportError(ctx, fmt.Errorf("verify object %s/%s omitted from bus recovery LIST: %w", id.Namespace, id.Name, err))
+				b.reportError(ctx, fmt.Errorf("verify object %s/%s missing a current row in bus recovery LIST: %w", id.Namespace, id.Name, err))
 				b.requestRateLimitedRelist()
 			}
 			continue
