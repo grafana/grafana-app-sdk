@@ -528,7 +528,7 @@ func TestBusRecoveryCoalescesRequestsDuringCooldown(t *testing.T) {
 		require.NoError(t, informer.WaitForSync(ctx))
 
 		publish := func(name string) {
-			bus.publish(ctx, resourcebus.Event{Verb: resourcebus.VerbAdded, Namespace: listerTestNamespace, Name: name, ResourceVersion: "90"})
+			bus.publish(ctx, recoveryTestEvent(resourcebus.VerbAdded, name, "90"))
 			synctest.Wait()
 		}
 		publish("first")
@@ -1142,72 +1142,50 @@ func TestBusRecoverySnapshotReportsInstalledIdentities(t *testing.T) {
 	})
 }
 
-// Versions only increase per object, so a write can get a version below a LIST's and still commit after it. Its
-// notification is then the only record of the change: it is compared with what the informer has seen for that key,
-// not with the LIST's version. Full-object recovery confirms the write with its GET.
 func TestBusRecoveryHydratesWriteCommittedAfterTheList(t *testing.T) {
-	sub := busSubscribeFunc(func(context.Context, schema.GroupVersionResource, string, func(context.Context, resourcebus.Event), ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
-		return &testBusSubscription{}, nil
-	})
-	written := listerObj("a")
-	written.SetResourceVersion("90")
-	// Connection B's write is the one the LIST reflects.
-	other := listerObj("b")
-	other.SetResourceVersion("100")
-	informer := newHydrationTestInformer(t, sub, InformerOptions{}, hydrationTestClient{
+	// b@100 commits first, so LIST can see it while a@90 is still pending.
+	written := recoveryTestObject("a", "90")
+	other := recoveryTestObject("b", "100")
+	id := written.GetStaticMetadata().Identifier()
+	informer := newHydrationTestInformer(t, &reconnectTestBus{}, InformerOptions{}, hydrationTestClient{
 		list: func(context.Context) ([]resource.Object, string, error) {
 			return []resource.Object{other}, "100", nil
 		},
-		get: func(_ context.Context, id resource.Identifier) (resource.Object, error) {
-			assert.Equal(t, written.GetStaticMetadata().Identifier(), id)
+		get: func(_ context.Context, got resource.Identifier) (resource.Object, error) {
+			assert.Equal(t, id, got)
 			return written, nil
 		},
 	})
-	var added, deleted []string
-	require.NoError(t, informer.AddEventHandler(&SimpleWatcher{
-		AddFunc: func(_ context.Context, obj resource.Object) error {
-			added = append(added, obj.GetName()+"@"+obj.GetResourceVersion())
-			return nil
-		},
-		DeleteFunc: func(_ context.Context, obj resource.Object) error {
-			deleted = append(deleted, obj.GetName())
-			return nil
-		},
-	}))
+	changes := recordRecoveryChanges(t, informer)
 	require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
-	require.Equal(t, []string{"b@100"}, added)
+	require.Equal(t, []string{"b@100"}, changes.added)
 
-	id := written.GetStaticMetadata().Identifier()
-	event := resourcebus.Event{Verb: resourcebus.VerbAdded, Namespace: id.Namespace, Name: id.Name, ResourceVersion: "90"}
 	// The write is already queued, but the catch-up LIST still omits it.
+	event := recoveryTestEvent(resourcebus.VerbAdded, "a", "90")
 	informer.events <- event
 	require.NoError(t, informer.relist(t.Context(), busRelistCatchUp))
 	informer.applyLive(t.Context(), <-informer.events)
-	require.Equal(t, []string{"b@100", "a@90"}, added, "the LIST did not see this write")
+	require.Equal(t, []string{"b@100", "a@90"}, changes.added, "the LIST did not see this write")
 
 	informer.applyLive(t.Context(), event)
-	require.Equal(t, []string{"b@100", "a@90"}, added, "a repeated notification for the same key is deduplicated")
+	require.Equal(t, []string{"b@100", "a@90"}, changes.added, "a repeated notification for the same key is deduplicated")
 	require.NoError(t, informer.relist(t.Context(), busRelistCatchUp))
 	require.Contains(t, informer.Snapshot(), id, "a stale LIST must not remove the object confirmed by GET")
-	require.Empty(t, deleted)
+	require.Empty(t, changes.deleted)
 
 	// The delete is also below the LIST's version, but the informer now holds a@90 to compare it with.
-	informer.applyLive(t.Context(), resourcebus.Event{Verb: resourcebus.VerbDeleted, Namespace: id.Namespace, Name: id.Name, ResourceVersion: "95"})
-	require.Equal(t, []string{"a"}, deleted)
+	informer.applyLive(t.Context(), recoveryTestEvent(resourcebus.VerbDeleted, "a", "95"))
+	require.Equal(t, []string{"a"}, changes.deleted)
 	require.NotContains(t, informer.Snapshot(), id)
 }
 
 func TestBusRecoveryVerifiesMissingOrOlderRowsForHydratedObject(t *testing.T) {
-	sub := busSubscribeFunc(func(context.Context, schema.GroupVersionResource, string, func(context.Context, resourcebus.Event), ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
-		return &testBusSubscription{}, nil
-	})
-	obj := listerObj("a")
-	obj.SetResourceVersion("90")
+	obj := recoveryTestObject("a", "90")
 	id := obj.GetStaticMetadata().Identifier()
 	var listed []resource.Object
 	var getErr error
 	var reported []error
-	informer := newHydrationTestInformer(t, sub, InformerOptions{ErrorHandler: func(_ context.Context, err error) {
+	informer := newHydrationTestInformer(t, &reconnectTestBus{}, InformerOptions{ErrorHandler: func(_ context.Context, err error) {
 		reported = append(reported, err)
 	}}, hydrationTestClient{
 		list: func(context.Context) ([]resource.Object, string, error) { return listed, "100", nil },
@@ -1215,46 +1193,33 @@ func TestBusRecoveryVerifiesMissingOrOlderRowsForHydratedObject(t *testing.T) {
 			return obj, getErr
 		},
 	})
-	var deleted []string
-	var updated []string
-	require.NoError(t, informer.AddEventHandler(&SimpleWatcher{
-		UpdateFunc: func(_ context.Context, old, current resource.Object) error {
-			updated = append(updated, old.GetResourceVersion()+"->"+current.GetResourceVersion())
-			return nil
-		},
-		DeleteFunc: func(_ context.Context, obj resource.Object) error {
-			deleted = append(deleted, obj.GetName())
-			return nil
-		},
-	}))
+	changes := recordRecoveryChanges(t, informer)
 	require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
-	informer.applyLive(t.Context(), resourcebus.Event{Verb: resourcebus.VerbAdded, Namespace: id.Namespace, Name: id.Name, ResourceVersion: "90"})
+	informer.applyLive(t.Context(), recoveryTestEvent(resourcebus.VerbAdded, "a", "90"))
 	require.Contains(t, informer.Snapshot(), id)
 
 	require.NoError(t, informer.relist(t.Context(), busRelistCatchUp))
-	require.Empty(t, updated, "catch-up skips the unchanged object")
+	require.Empty(t, changes.updated, "catch-up skips the unchanged object")
 	require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
-	require.Equal(t, []string{"90->90"}, updated, "a scheduled sweep delivers the verified object for drift repair")
+	require.Equal(t, []string{"90->90"}, changes.updated, "a scheduled sweep delivers the verified object for drift repair")
 
-	older := obj.Copy()
-	older.SetResourceVersion("80")
-	listed = []resource.Object{older}
+	listed = []resource.Object{recoveryTestObject("a", "80")}
 	require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
-	require.Equal(t, []string{"90->90", "90->90"}, updated, "an older LIST row also needs verification before drift repair")
+	require.Equal(t, []string{"90->90", "90->90"}, changes.updated, "an older LIST row also needs verification before drift repair")
 
 	getErr = errors.New("temporarily unavailable")
 	require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
-	require.Equal(t, []string{"90->90", "90->90"}, updated, "a failed GET does not deliver the old object")
+	require.Equal(t, []string{"90->90", "90->90"}, changes.updated, "a failed GET does not deliver the old object")
 	require.Contains(t, informer.Snapshot(), id)
-	require.Empty(t, deleted)
+	require.Empty(t, changes.deleted)
 	require.Len(t, informer.overflows, 1)
 	require.Len(t, reported, 1)
 	require.ErrorIs(t, reported[0], getErr)
 
-	getErr = apierrors.NewNotFound(schema.GroupResource{Group: listerTestKind.Group(), Resource: listerTestKind.Plural()}, id.Name)
+	getErr = recoveryTestNotFound(id.Name)
 	require.NoError(t, informer.relist(t.Context(), busRelistOverflow))
 	require.NotContains(t, informer.Snapshot(), id)
-	require.Equal(t, []string{"a"}, deleted)
+	require.Equal(t, []string{"a"}, changes.deleted)
 	require.Empty(t, informer.overflows)
 	require.Len(t, reported, 1, "confirmed absence is not an error")
 }
@@ -1263,16 +1228,12 @@ func TestBusRecoveryBoundsVerificationOfOmittedObjects(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		sub := &reconnectTestBus{}
-		late := map[string]resource.Object{"a": listerObj("a"), "b": listerObj("b")}
-		for _, obj := range late {
-			obj.SetResourceVersion("90")
-		}
+		late := map[string]resource.Object{"a": recoveryTestObject("a", "90"), "b": recoveryTestObject("b", "90")}
 		var listed []resource.Object
 		var slow bool
 		checks := make(chan resource.Identifier, len(late))
 		const timeout = time.Second
-		informer := newHydrationTestInformer(t, sub, InformerOptions{
+		informer := newHydrationTestInformer(t, &reconnectTestBus{}, InformerOptions{
 			EventTimeout: timeout,
 			ErrorHandler: func(context.Context, error) {},
 		}, hydrationTestClient{
@@ -1289,12 +1250,11 @@ func TestBusRecoveryBoundsVerificationOfOmittedObjects(t *testing.T) {
 		deliveries := newReconnectDeliveries(t, informer)
 		require.NoError(t, informer.relist(ctx, busRelistScheduled))
 		for _, name := range []string{"a", "b"} {
-			informer.applyLive(ctx, resourcebus.Event{Verb: resourcebus.VerbAdded, Namespace: listerTestNamespace, Name: name, ResourceVersion: "90"})
+			informer.applyLive(ctx, recoveryTestEvent(resourcebus.VerbAdded, name, "90"))
 			deliveries.expect(t, reconnectDelivery{source: DeliveryLive, name: name, version: "90"})
 		}
 
-		other := listerObj("other")
-		other.SetResourceVersion("100")
+		other := recoveryTestObject("other", "100")
 		listed, slow = []resource.Object{other}, true
 		relistCtx := ContextWithDelivery(ctx, DeliveryRelist)
 		done := make(chan error, 1)
@@ -1318,9 +1278,8 @@ func TestBusRecoveryBoundsVerificationOfOmittedObjects(t *testing.T) {
 		// A live update for a arrives before the retry. It still needs its scheduled callback.
 		slow = false
 		older := late["a"]
-		late["a"] = older.Copy()
-		late["a"].SetResourceVersion("105")
-		informer.applyLive(ctx, resourcebus.Event{Verb: resourcebus.VerbModified, Namespace: listerTestNamespace, Name: "a", ResourceVersion: "105"})
+		late["a"] = recoveryTestObject("a", "105")
+		informer.applyLive(ctx, recoveryTestEvent(resourcebus.VerbModified, "a", "105"))
 		deliveries.expect(t, reconnectDelivery{source: DeliveryLive, name: "a", previous: "90", version: "105"})
 
 		// The retry still lists a at 90, so it confirms a via GET and b via LIST.
@@ -1337,16 +1296,9 @@ func TestBusRecoveryBoundsVerificationOfOmittedObjects(t *testing.T) {
 	})
 }
 
-// An identity cannot show whether an absent key's upsert at or below the LIST's version committed after the LIST or
-// was deleted before it. The informer synthesizes nothing and lets a fresh LIST decide.
 func TestBusRecoveryRelistsForUnverifiedIdentityBelowTheList(t *testing.T) {
-	sub := busSubscribeFunc(func(context.Context, schema.GroupVersionResource, string, func(context.Context, resourcebus.Event), ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
-		return &testBusSubscription{}, nil
-	})
-	other := listerObj("b")
-	other.SetResourceVersion("100")
-	written := listerObj("a")
-	written.SetResourceVersion("90")
+	other := recoveryTestObject("b", "100")
+	written := recoveryTestObject("a", "90")
 	for _, tc := range []struct {
 		name     string
 		notified string
@@ -1360,63 +1312,48 @@ func TestBusRecoveryRelistsForUnverifiedIdentityBelowTheList(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			items := []resource.Object{other}
-			informer, err := NewBusInformerWithRecovery(listerTestKind, sub, listerFunc(func(context.Context) ([]resource.Object, string, error) {
+			informer, err := NewBusInformerWithRecovery(listerTestKind, &reconnectTestBus{}, listerFunc(func(context.Context) ([]resource.Object, string, error) {
 				return items, "100", nil
 			}), BusInformerOptions{}, BusRecoveryOptions{})
 			require.NoError(t, err)
-			var added []string
-			require.NoError(t, informer.AddEventHandler(&SimpleWatcher{
-				AddFunc: func(_ context.Context, obj resource.Object) error {
-					added = append(added, obj.GetName()+"@"+obj.GetResourceVersion())
-					return nil
-				},
-				DeleteFunc: func(_ context.Context, obj resource.Object) error {
-					t.Errorf("unexpected Delete for %s", obj.GetName())
-					return nil
-				},
-			}))
+			changes := recordRecoveryChanges(t, informer)
 			require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
 
-			id := resource.Identifier{Namespace: listerTestNamespace, Name: "a"}
-			informer.events <- resourcebus.Event{Verb: resourcebus.VerbAdded, Namespace: id.Namespace, Name: id.Name, ResourceVersion: tc.notified}
+			informer.events <- recoveryTestEvent(resourcebus.VerbAdded, "a", tc.notified)
 			require.NoError(t, informer.relist(t.Context(), busRelistCatchUp))
 			informer.applyLive(t.Context(), <-informer.events)
-			require.Equal(t, []string{"b@100"}, added, "nothing is synthesized for an unverified key")
-			require.NotContains(t, informer.Snapshot(), id)
+			require.Equal(t, []string{"b@100"}, changes.added, "nothing is synthesized for an unverified key")
+			require.NotContains(t, informer.Snapshot(), written.GetStaticMetadata().Identifier())
 			require.Len(t, informer.overflows, 1, "a fresh LIST is requested")
 
 			if tc.deleted != "" {
-				informer.applyLive(t.Context(), resourcebus.Event{Verb: resourcebus.VerbDeleted, Namespace: id.Namespace, Name: id.Name, ResourceVersion: tc.deleted})
+				informer.applyLive(t.Context(), recoveryTestEvent(resourcebus.VerbDeleted, "a", tc.deleted))
 			}
 			if tc.followUp != nil {
 				items = []resource.Object{other, tc.followUp}
 			}
 			require.NoError(t, informer.relist(t.Context(), busRelistOverflow))
-			require.Equal(t, tc.want, added)
+			require.Equal(t, tc.want, changes.added)
+			require.Empty(t, changes.deleted, "an unseen key must not get a Delete callback")
 		})
 	}
 }
 
-// A full-object GET that finds no object confirms that an absent key's upsert at or below the LIST's version is stale.
-// That needs no recovery. Other GET failures, and a 404 for a change newer than the LIST, still request one.
 func TestHydrationTreatsConfirmedAbsenceAsStale(t *testing.T) {
-	sub := busSubscribeFunc(func(context.Context, schema.GroupVersionResource, string, func(context.Context, resourcebus.Event), ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
-		return &testBusSubscription{}, nil
-	})
-	notFound := apierrors.NewNotFound(schema.GroupResource{Group: listerTestKind.Group(), Resource: listerTestKind.Plural()}, "a")
+	notFound := recoveryTestNotFound("a")
 	for _, tc := range []struct {
 		name         string
 		version      string
 		getErr       error
-		wantRecovery bool
+		wantRecovery int
 	}{
 		{name: "404 at or below the LIST", version: "80", getErr: notFound},
-		{name: "404 above the LIST", version: "120", getErr: notFound, wantRecovery: true},
-		{name: "other failure at or below the LIST", version: "80", getErr: errors.New("unavailable"), wantRecovery: true},
+		{name: "404 above the LIST", version: "120", getErr: notFound, wantRecovery: 1},
+		{name: "other failure at or below the LIST", version: "80", getErr: errors.New("unavailable"), wantRecovery: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var reported []error
-			informer := newHydrationTestInformer(t, sub, InformerOptions{ErrorHandler: func(_ context.Context, err error) {
+			informer := newHydrationTestInformer(t, &reconnectTestBus{}, InformerOptions{ErrorHandler: func(_ context.Context, err error) {
 				reported = append(reported, err)
 			}}, hydrationTestClient{
 				list: func(context.Context) ([]resource.Object, string, error) { return nil, "100", nil },
@@ -1424,171 +1361,89 @@ func TestHydrationTreatsConfirmedAbsenceAsStale(t *testing.T) {
 					return nil, tc.getErr
 				},
 			})
-			require.NoError(t, informer.AddEventHandler(&SimpleWatcher{AddFunc: func(context.Context, resource.Object) error {
-				t.Error("nothing should be delivered for an object the GET did not return")
-				return nil
-			}}))
+			changes := recordRecoveryChanges(t, informer)
 			require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
-			informer.applyLive(t.Context(), resourcebus.Event{Verb: resourcebus.VerbAdded, Namespace: listerTestNamespace, Name: "a", ResourceVersion: tc.version})
-			if tc.wantRecovery {
-				require.Len(t, reported, 1)
-				require.Len(t, informer.overflows, 1)
-				return
-			}
-			require.Empty(t, reported)
-			require.Empty(t, informer.overflows)
+			informer.applyLive(t.Context(), recoveryTestEvent(resourcebus.VerbAdded, "a", tc.version))
+			require.Empty(t, changes.added, "GET returned no object")
+			require.Len(t, reported, tc.wantRecovery)
+			require.Len(t, informer.overflows, tc.wantRecovery)
 		})
 	}
 }
 
-// A delete can also commit after a LIST with a lower version than the LIST's. When the LIST included the object, the
-// delete is compared with that object's version.
 func TestBusRecoveryDeliversDeleteCommittedAfterTheList(t *testing.T) {
-	sub := busSubscribeFunc(func(context.Context, schema.GroupVersionResource, string, func(context.Context, resourcebus.Event), ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
-		return &testBusSubscription{}, nil
-	})
-	listed := listerObj("a")
-	listed.SetResourceVersion("80")
-	other := listerObj("b")
-	other.SetResourceVersion("100")
-	recreated := listerObj("a")
-	recreated.SetResourceVersion("95")
+	listed := recoveryTestObject("a", "80")
+	other := recoveryTestObject("b", "100")
+	recreated := recoveryTestObject("a", "95")
+	id := listed.GetStaticMetadata().Identifier()
 	var items []resource.Object
-	list := func(context.Context) ([]resource.Object, string, error) {
-		return items, "100", nil
-	}
-	for _, mode := range []struct {
-		name     string
-		identity bool
-		build    func(t *testing.T) *BusInformerWithRecovery
-	}{
-		{name: "identity", identity: true, build: func(t *testing.T) *BusInformerWithRecovery {
-			informer, err := NewBusInformerWithRecovery(listerTestKind, sub, listerFunc(list), BusInformerOptions{}, BusRecoveryOptions{})
-			require.NoError(t, err)
-			return informer
-		}},
-		{name: "full object", build: func(t *testing.T) *BusInformerWithRecovery {
-			return newHydrationTestInformer(t, sub, InformerOptions{}, hydrationTestClient{
-				list: list,
-				get:  func(context.Context, resource.Identifier) (resource.Object, error) { return recreated, nil },
-			})
-		}},
-	} {
-		t.Run(mode.name, func(t *testing.T) {
-			items = []resource.Object{listed, other}
-			informer := mode.build(t)
-			var added, deleted []string
-			require.NoError(t, informer.AddEventHandler(&SimpleWatcher{
-				AddFunc: func(_ context.Context, obj resource.Object) error {
-					added = append(added, obj.GetName())
-					return nil
-				},
-				DeleteFunc: func(_ context.Context, obj resource.Object) error {
-					deleted = append(deleted, obj.GetName())
-					return nil
-				},
-			}))
-			require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
-			id := listed.GetStaticMetadata().Identifier()
-			event := resourcebus.Event{Verb: resourcebus.VerbDeleted, Namespace: id.Namespace, Name: id.Name, ResourceVersion: "90"}
-			informer.applyLive(t.Context(), event)
-			require.Equal(t, []string{"a"}, deleted, "the LIST saw a@80, so a delete at 90 is newer")
-			require.NotContains(t, informer.Snapshot(), id)
+	testRecoveryModes(t, hydrationTestClient{
+		list: func(context.Context) ([]resource.Object, string, error) { return items, "100", nil },
+		get:  func(context.Context, resource.Identifier) (resource.Object, error) { return recreated, nil },
+	}, func(t *testing.T, informer *BusInformerWithRecovery, identity bool) {
+		items = []resource.Object{listed, other}
+		changes := recordRecoveryChanges(t, informer)
+		require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
 
-			informer.applyLive(t.Context(), event)
-			require.Equal(t, []string{"a"}, deleted, "a repeated delete for the same key is deduplicated")
+		deleted := recoveryTestEvent(resourcebus.VerbDeleted, "a", "90")
+		informer.applyLive(t.Context(), deleted)
+		require.Equal(t, []string{"a"}, changes.deleted, "the delete is newer than the listed object")
+		require.NotContains(t, informer.Snapshot(), id)
 
-			for range 2 {
-				require.NoError(t, informer.relist(t.Context(), busRelistCatchUp))
-				require.NotContains(t, informer.Snapshot(), id, "a stale LIST must not restore the deleted object")
-			}
-			require.ElementsMatch(t, []string{"a", "b"}, added, "a stale LIST must not deliver another Add for a")
+		informer.applyLive(t.Context(), deleted)
+		require.Equal(t, []string{"a"}, changes.deleted, "a repeated delete is deduplicated")
 
-			// Queue the recreate before another LIST that still contains a@80.
-			informer.events <- resourcebus.Event{Verb: resourcebus.VerbAdded, Namespace: id.Namespace, Name: id.Name, ResourceVersion: "95"}
+		for range 2 {
 			require.NoError(t, informer.relist(t.Context(), busRelistCatchUp))
-			informer.applyLive(t.Context(), <-informer.events)
-			if mode.identity {
-				require.Len(t, informer.overflows, 1, "the suppressed LIST row cannot settle the recreate")
-				items = []resource.Object{recreated, other}
-				require.NoError(t, informer.relist(t.Context(), busRelistOverflow))
-			}
-			require.ElementsMatch(t, []string{"a", "b", "a"}, added, "the recreate reaches handlers")
-			require.Equal(t, "95", informer.items[id].GetResourceVersion())
-		})
-	}
+			require.NotContains(t, informer.Snapshot(), id, "a stale LIST must not restore the deleted object")
+		}
+		require.ElementsMatch(t, []string{"a@80", "b@100"}, changes.added)
+
+		// Queue the recreate before another LIST that still contains a@80.
+		informer.events <- recoveryTestEvent(resourcebus.VerbAdded, "a", "95")
+		require.NoError(t, informer.relist(t.Context(), busRelistCatchUp))
+		informer.applyLive(t.Context(), <-informer.events)
+		if identity {
+			require.Len(t, informer.overflows, 1, "the suppressed LIST row cannot settle the recreate")
+			items = []resource.Object{recreated, other}
+			require.NoError(t, informer.relist(t.Context(), busRelistOverflow))
+		}
+		require.ElementsMatch(t, []string{"a@80", "b@100", "a@95"}, changes.added, "the recreate reaches handlers")
+		require.Equal(t, "95", informer.items[id].GetResourceVersion())
+	})
 }
 
-// A change to an object the LIST included is compared with that object's version, not the LIST's: a@80 listed at 100
-// and modified at 90 is an update, with no recovery needed.
 func TestBusRecoveryUpdatesListedObjectBelowTheListVersion(t *testing.T) {
-	sub := busSubscribeFunc(func(context.Context, schema.GroupVersionResource, string, func(context.Context, resourcebus.Event), ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
-		return &testBusSubscription{}, nil
+	listed := recoveryTestObject("a", "80")
+	modified := recoveryTestObject("a", "90")
+	testRecoveryModes(t, hydrationTestClient{
+		list: func(context.Context) ([]resource.Object, string, error) { return []resource.Object{listed}, "100", nil },
+		get:  func(context.Context, resource.Identifier) (resource.Object, error) { return modified, nil },
+	}, func(t *testing.T, informer *BusInformerWithRecovery, _ bool) {
+		changes := recordRecoveryChanges(t, informer)
+		require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
+		informer.applyLive(t.Context(), recoveryTestEvent(resourcebus.VerbModified, "a", "90"))
+		require.Equal(t, []string{"80->90"}, changes.updated)
+		require.Equal(t, "90", informer.items[listed.GetStaticMetadata().Identifier()].GetResourceVersion())
+		require.Empty(t, informer.overflows, "no recovery is needed")
 	})
-	listed := listerObj("a")
-	listed.SetResourceVersion("80")
-	modified := listed.Copy()
-	modified.SetResourceVersion("90")
-	list := func(context.Context) ([]resource.Object, string, error) {
-		return []resource.Object{listed}, "100", nil
-	}
-	for _, mode := range []struct {
-		name  string
-		build func(t *testing.T) *BusInformerWithRecovery
-	}{
-		{name: "identity", build: func(t *testing.T) *BusInformerWithRecovery {
-			informer, err := NewBusInformerWithRecovery(listerTestKind, sub, listerFunc(list), BusInformerOptions{}, BusRecoveryOptions{})
-			require.NoError(t, err)
-			return informer
-		}},
-		{name: "full object", build: func(t *testing.T) *BusInformerWithRecovery {
-			return newHydrationTestInformer(t, sub, InformerOptions{}, hydrationTestClient{
-				list: list,
-				get:  func(context.Context, resource.Identifier) (resource.Object, error) { return modified, nil },
-			})
-		}},
-	} {
-		t.Run(mode.name, func(t *testing.T) {
-			informer := mode.build(t)
-			var updates []string
-			require.NoError(t, informer.AddEventHandler(&SimpleWatcher{UpdateFunc: func(_ context.Context, old, current resource.Object) error {
-				updates = append(updates, old.GetResourceVersion()+"->"+current.GetResourceVersion())
-				return nil
-			}}))
-			require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
-			id := listed.GetStaticMetadata().Identifier()
-			informer.applyLive(t.Context(), resourcebus.Event{Verb: resourcebus.VerbModified, Namespace: id.Namespace, Name: id.Name, ResourceVersion: "90"})
-			require.Equal(t, []string{"80->90"}, updates)
-			require.Equal(t, "90", informer.items[id].GetResourceVersion())
-			require.Empty(t, informer.overflows, "no recovery is needed")
-		})
-	}
 }
 
-// A listed object can be modified and then deleted before the informer reads the modification. The GET's NotFound is
-// that race, not a failure: nothing is reported, and recovery is still requested to remove the held object.
 func TestHydrationNotFoundForHeldObjectRequestsQuietRecovery(t *testing.T) {
-	sub := busSubscribeFunc(func(context.Context, schema.GroupVersionResource, string, func(context.Context, resourcebus.Event), ...resourcebus.SubscribeOption) (resourcebus.Subscription, error) {
-		return &testBusSubscription{}, nil
-	})
-	listed := listerObj("a")
-	listed.SetResourceVersion("80")
+	listed := recoveryTestObject("a", "80")
 	var reported []error
-	informer := newHydrationTestInformer(t, sub, InformerOptions{ErrorHandler: func(_ context.Context, err error) {
+	informer := newHydrationTestInformer(t, &reconnectTestBus{}, InformerOptions{ErrorHandler: func(_ context.Context, err error) {
 		reported = append(reported, err)
 	}}, hydrationTestClient{
 		list: func(context.Context) ([]resource.Object, string, error) { return []resource.Object{listed}, "100", nil },
 		get: func(context.Context, resource.Identifier) (resource.Object, error) {
-			return nil, apierrors.NewNotFound(schema.GroupResource{Group: listerTestKind.Group(), Resource: listerTestKind.Plural()}, "a")
+			return nil, recoveryTestNotFound("a")
 		},
 	})
-	require.NoError(t, informer.AddEventHandler(&SimpleWatcher{UpdateFunc: func(context.Context, resource.Object, resource.Object) error {
-		t.Error("nothing should be delivered for an object the GET did not return")
-		return nil
-	}}))
+	changes := recordRecoveryChanges(t, informer)
 	require.NoError(t, informer.relist(t.Context(), busRelistScheduled))
-	id := listed.GetStaticMetadata().Identifier()
-	informer.applyLive(t.Context(), resourcebus.Event{Verb: resourcebus.VerbModified, Namespace: id.Namespace, Name: id.Name, ResourceVersion: "90"})
+	informer.applyLive(t.Context(), recoveryTestEvent(resourcebus.VerbModified, "a", "90"))
+	require.Empty(t, changes.updated, "GET returned no object")
 	require.Empty(t, reported)
 	require.Len(t, informer.overflows, 1)
 }
@@ -1599,8 +1454,7 @@ func TestBusRecoveryRelistsForNotificationQueuedDuringList(t *testing.T) {
 		bus := &reconnectTestBus{}
 		captured := make(chan struct{})
 		finish := make(chan struct{})
-		late := listerObj("late")
-		late.SetResourceVersion("90")
+		late := recoveryTestObject("late", "90")
 		var lists atomic.Int64
 		informer, err := NewBusInformerWithRecovery(listerTestKind, bus, listerFunc(func(ctx context.Context) ([]resource.Object, string, error) {
 			switch lists.Add(1) {
@@ -1628,10 +1482,62 @@ func TestBusRecoveryRelistsForNotificationQueuedDuringList(t *testing.T) {
 
 		bus.config.OnReconnect()
 		<-captured
-		bus.publish(ctx, resourcebus.Event{Verb: resourcebus.VerbAdded, Namespace: late.GetNamespace(), Name: late.GetName(), ResourceVersion: "90"})
+		bus.publish(ctx, recoveryTestEvent(resourcebus.VerbAdded, "late", "90"))
 		close(finish)
 
 		deliveries.expect(t, reconnectDelivery{source: DeliveryRelist, name: "late", version: "90"})
 		require.EqualValues(t, 3, lists.Load(), "the notification needs a follow-up LIST")
 	})
+}
+
+func recoveryTestObject(name, version string) *resource.UntypedObject {
+	obj := listerObj(name)
+	obj.SetResourceVersion(version)
+	return obj
+}
+
+func recoveryTestEvent(verb resourcebus.Verb, name, version string) resourcebus.Event {
+	return resourcebus.Event{Verb: verb, Namespace: listerTestNamespace, Name: name, ResourceVersion: version}
+}
+
+func recoveryTestNotFound(name string) error {
+	return apierrors.NewNotFound(schema.GroupResource{Group: listerTestKind.Group(), Resource: listerTestKind.Plural()}, name)
+}
+
+func testRecoveryModes(t *testing.T, client hydrationTestClient, test func(*testing.T, *BusInformerWithRecovery, bool)) {
+	t.Helper()
+	t.Run("identity", func(t *testing.T) {
+		informer, err := NewBusInformerWithRecovery(listerTestKind, &reconnectTestBus{}, client.list, BusInformerOptions{}, BusRecoveryOptions{})
+		require.NoError(t, err)
+		test(t, informer, true)
+	})
+	t.Run("full object", func(t *testing.T) {
+		informer := newHydrationTestInformer(t, &reconnectTestBus{}, InformerOptions{}, client)
+		test(t, informer, false)
+	})
+}
+
+type recoveryTestChanges struct {
+	added, updated, deleted []string
+}
+
+// recordRecoveryChanges records callbacks for tests that dispatch synchronously.
+func recordRecoveryChanges(t *testing.T, informer Informer) *recoveryTestChanges {
+	t.Helper()
+	changes := &recoveryTestChanges{}
+	require.NoError(t, informer.AddEventHandler(&SimpleWatcher{
+		AddFunc: func(_ context.Context, obj resource.Object) error {
+			changes.added = append(changes.added, obj.GetName()+"@"+obj.GetResourceVersion())
+			return nil
+		},
+		UpdateFunc: func(_ context.Context, old, current resource.Object) error {
+			changes.updated = append(changes.updated, old.GetResourceVersion()+"->"+current.GetResourceVersion())
+			return nil
+		},
+		DeleteFunc: func(_ context.Context, obj resource.Object) error {
+			changes.deleted = append(changes.deleted, obj.GetName())
+			return nil
+		},
+	}))
+	return changes
 }

@@ -145,9 +145,10 @@ type BusInformerWithRecovery struct {
 	items       map[resource.Identifier]resource.Object
 	deleted     map[resource.Identifier]int64
 	listVersion int64
-	// A live GET confirmed these keys before a LIST saw them. Verify missing
-	// or older LIST rows. True means a scheduled callback is pending.
-	unlistedHydrated map[resource.Identifier]bool
+	// unlistedKeys tracks keys read by GET that LIST has yet to confirm.
+	// GET verifies missing or older LIST results for these keys.
+	// True means the key still needs its scheduled callback.
+	unlistedKeys map[resource.Identifier]bool
 }
 
 // WatchOptions describes the live and scheduled deliveries provided by the informer.

@@ -75,10 +75,10 @@ func (b *BusInformerWithRecovery) applyLive(ctx context.Context, event resourceb
 		b.items[id] = obj
 		b.snapshotMu.Unlock()
 		if unverified {
-			if b.unlistedHydrated == nil {
-				b.unlistedHydrated = make(map[resource.Identifier]bool)
+			if b.unlistedKeys == nil {
+				b.unlistedKeys = make(map[resource.Identifier]bool)
 			}
-			b.unlistedHydrated[id] = false
+			b.unlistedKeys[id] = false
 		}
 		delete(b.deleted, id)
 		if event.Verb == resourcebus.VerbAdded && !busObjectReplaced(old, obj) {
@@ -95,7 +95,7 @@ func (b *BusInformerWithRecovery) applyLive(ctx context.Context, event resourceb
 		b.snapshotMu.Lock()
 		delete(b.items, id)
 		b.snapshotMu.Unlock()
-		delete(b.unlistedHydrated, id)
+		delete(b.unlistedKeys, id)
 		if old == nil {
 			if b.getObject != nil {
 				// The object is gone and the informer never held a safe payload.
@@ -184,7 +184,7 @@ func (b *BusInformerWithRecovery) applySnapshot(ctx context.Context, trigger bus
 		if old != nil {
 			oldVersion := numericVersion(old.GetResourceVersion())
 			if oldVersion > itemVersion {
-				if _, unlisted := b.unlistedHydrated[id]; unlisted {
+				if _, unlisted := b.unlistedKeys[id]; unlisted {
 					// An older row cannot confirm a hydrated object. Verify it with the omitted keys below.
 					delete(next, id)
 				} else {
@@ -192,8 +192,8 @@ func (b *BusInformerWithRecovery) applySnapshot(ctx context.Context, trigger bus
 				}
 				continue
 			}
-			pending := b.unlistedHydrated[id]
-			delete(b.unlistedHydrated, id)
+			pending := b.unlistedKeys[id]
+			delete(b.unlistedKeys, id)
 			if trigger != busRelistScheduled && !pending && oldVersion == itemVersion {
 				continue
 			}
@@ -205,9 +205,9 @@ func (b *BusInformerWithRecovery) applySnapshot(ctx context.Context, trigger bus
 		if next[id] != nil {
 			continue
 		}
-		if _, unlisted := b.unlistedHydrated[id]; unlisted {
+		if _, unlisted := b.unlistedKeys[id]; unlisted {
 			if trigger == busRelistScheduled {
-				b.unlistedHydrated[id] = true
+				b.unlistedKeys[id] = true
 			}
 			next[id] = old
 			unverified = append(unverified, id)
@@ -252,14 +252,14 @@ func (b *BusInformerWithRecovery) verifyUnlistedObjects(ctx context.Context, unv
 			}
 			continue
 		}
-		pending := b.unlistedHydrated[id]
+		pending := b.unlistedKeys[id]
 		b.snapshotMu.Lock()
 		if current == nil {
 			delete(b.items, id)
-			delete(b.unlistedHydrated, id)
+			delete(b.unlistedKeys, id)
 		} else {
 			b.items[id] = current
-			b.unlistedHydrated[id] = false
+			b.unlistedKeys[id] = false
 		}
 		b.snapshotMu.Unlock()
 		if current == nil || pending || current.GetResourceVersion() != old.GetResourceVersion() {
