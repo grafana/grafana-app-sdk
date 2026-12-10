@@ -3,9 +3,12 @@ package appadapter
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/grafana/grafana-app-sdk/app"
@@ -120,6 +123,26 @@ func TestConversionAdapter_ConvertObjects(t *testing.T) {
 		if calls != 2 {
 			t.Fatalf("expected Convert to be called for both objects up to and including the failure, got %d calls", calls)
 		}
+	})
+
+	t.Run("keeps the status of an APIStatus conversion error", func(t *testing.T) {
+		a := NewConversionAdapter(&conversionFakeApp{
+			convert: func(context.Context, app.ConversionRequest) (*app.RawObject, error) {
+				return nil, apierrors.NewBadRequest("spec.foo cannot be converted")
+			},
+		})
+
+		req := &pluginv3.ConvertObjectsRequest{}
+		req.SetTarget(newConvertGVK("test.grafana.app", "v2", "Foo"))
+		req.SetObjects([][]byte{[]byte(`{"apiVersion":"test.grafana.app/v1","kind":"Foo","metadata":{"name":"a"}}`)})
+
+		rsp, err := a.ConvertObjects(context.Background(), req)
+		require.NoError(t, err)
+		status := rsp.GetError()
+		require.NotNil(t, status)
+		require.Equal(t, "spec.foo cannot be converted", status.GetMessage())
+		require.EqualValues(t, http.StatusBadRequest, status.GetCode())
+		require.Equal(t, string(metav1.StatusReasonBadRequest), status.GetReason())
 	})
 
 	t.Run("parses a core API source independently of the target", func(t *testing.T) {
