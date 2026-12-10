@@ -77,8 +77,52 @@ func TestHandlerFunc(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, http.StatusCreated, result.StatusCode)
 	require.Equal(t, []string{"one", "two"}, result.Header.Values("X-Response"))
+	require.Equal(t, "sandbox", result.Header.Get("Content-Security-Policy"))
 	require.Equal(t, "hello world", string(responseBody))
 	require.True(t, recorder.Flushed)
+}
+
+func TestHandlerFuncResponseHeaders(t *testing.T) {
+	serve := func(t *testing.T, code int, headers map[string][]string) http.Header {
+		t.Helper()
+		handler := HandlerFunc(&testRouteServiceClient{
+			stream: &testCallRouteResponseReceiver{responses: []*pluginv3.CallRouteResponse{
+				callRouteResponse(code, headers, nil),
+			}},
+		})
+		recorder := httptest.NewRecorder()
+		recorder.Header().Set("Vary", "Accept")
+		handler(recorder, httptest.NewRequest(http.MethodGet, "/route", nil))
+		return recorder.Result().Header
+	}
+
+	t.Run("handled as plugin resource responses are", func(t *testing.T) {
+		h := serve(t, http.StatusOK, map[string][]string{
+			"set-cookie":              {"grafana_session=plugin"},
+			"Connection":              {"X-Hop, keep-alive"},
+			"X-Hop":                   {"one"},
+			"Keep-Alive":              {"timeout=5"},
+			"Transfer-Encoding":       {"chunked"},
+			"Upgrade":                 {"websocket"},
+			"Content-Security-Policy": {"default-src *"},
+			"Content-Type":            {"text/html"},
+			"Vary":                    {"Origin"},
+			"X-Plugin":                {"kept"},
+		})
+		for _, name := range []string{"Set-Cookie", "Connection", "X-Hop", "Keep-Alive", "Transfer-Encoding", "Upgrade"} {
+			require.NotContains(t, h, name)
+		}
+		require.Equal(t, []string{"sandbox"}, h.Values("Content-Security-Policy"), "the header is the one Grafana sets")
+		require.Equal(t, "text/html", h.Get("Content-Type"))
+		require.Equal(t, []string{"Accept", "Origin"}, h.Values("Vary"), "host headers are kept")
+		require.Equal(t, "kept", h.Get("X-Plugin"))
+	})
+
+	t.Run("default content type", func(t *testing.T) {
+		require.Equal(t, "application/json", serve(t, http.StatusOK, nil).Get("Content-Type"))
+		require.Empty(t, serve(t, http.StatusNoContent, nil).Values("Content-Type"))
+		require.Equal(t, "sandbox", serve(t, http.StatusNoContent, nil).Get("Content-Security-Policy"))
+	})
 }
 
 func TestHandlerFuncUsesURLPathWithoutRouteInfo(t *testing.T) {
