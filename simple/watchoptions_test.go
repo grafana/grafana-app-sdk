@@ -3,11 +3,13 @@ package simple
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/grafana/grafana-app-sdk/operator"
 	"github.com/grafana/grafana-app-sdk/resource"
@@ -294,12 +296,85 @@ func testAppPeriodicIgnore(t *testing.T, disableIgnore bool) {
 	assert.Equal(t, []string{"only-listed-in-team-a"}, delivered)
 }
 
+// An opinionated reconciler adds its finalizer on the first delivery it sees, so Ignore may only skip objects that
+// already carry it. Objects being deleted still reach the reconciler.
+func TestAppAppliesPeriodicIgnoreToOpinionatedReconcilersOnlyAfterTheirFinalizer(t *testing.T) {
+	kind := testKind()
+	var listed []resource.Object
+	var periodic operator.Informer
+	var mu sync.Mutex
+	var reconciled []string
+	a := createTestApp(t, AppConfig{
+		InformerConfig: AppInformerConfig{
+			InformerSupplier: func(kind resource.Kind, _ resource.ClientGenerator, opts operator.InformerOptions) (operator.Informer, error) {
+				lister, err := operator.NewClientLister(periodicListClient{objects: &listed}, kind, operator.ClientListerOptions{
+					ListWatchOptions: opts.ListWatchOptions,
+				})
+				if err != nil {
+					return nil, err
+				}
+				periodic, err = operator.NewPeriodicInformer(kind, lister, operator.PeriodicInformerOptions{})
+				return periodic, err
+			},
+		},
+		UnmanagedKinds: []AppUnmanagedKind{{
+			Kind: kind,
+			Reconciler: &Reconciler{ReconcileFunc: func(_ context.Context, req operator.ReconcileRequest) (operator.ReconcileResult, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				reconciled = append(reconciled, req.Object.GetName())
+				return operator.ReconcileResult{}, nil
+			}},
+			ReconcileOptions: UnmanagedKindReconcileOptions{
+				UseOpinionated: true,
+				WatchNeeds: operator.WatchOptions{Resync: &operator.WatchResyncOptions{
+					Ignore: func(resource.Object) bool { return true },
+				}},
+			},
+		}},
+	})
+	// Adding the finalizer has no API server to reach. The reconciler has already run by then.
+	a.informerController.ErrorHandler = func(context.Context, error) {}
+
+	finalizer := a.getFinalizer(kind)
+	newObject := func(name string, finalizers ...string) resource.Object {
+		obj := kind.ZeroValue()
+		obj.SetName(name)
+		obj.SetNamespace("default")
+		obj.SetFinalizers(finalizers)
+		return obj
+	}
+	finished, unfinished, deleting := newObject("finished", finalizer), newObject("unfinished"), newObject("deleting", finalizer)
+	now := metav1.Now()
+	deleting.SetDeletionTimestamp(&now)
+	listed = []resource.Object{finished, unfinished, deleting}
+
+	require.NotNil(t, periodic)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	done := make(chan error, 1)
+	go func() { done <- periodic.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		assert.NoError(t, <-done)
+	})
+	require.NoError(t, periodic.WaitForSync(ctx))
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, []string{"unfinished", "deleting"}, reconciled)
+}
+
 type periodicListClient struct {
 	resource.Client
 	object resource.Object
+	// objects, when set, is listed in every namespace instead of object.
+	objects *[]resource.Object
 }
 
 func (c periodicListClient) ListInto(_ context.Context, namespace string, _ resource.ListOptions, list resource.ListObject) error {
+	if c.objects != nil {
+		list.SetItems(*c.objects)
+		return nil
+	}
 	if namespace == c.object.GetNamespace() {
 		list.SetItems([]resource.Object{c.object})
 	}

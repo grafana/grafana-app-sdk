@@ -710,8 +710,13 @@ func (a *App) watchKind(kind AppUnmanagedKind, shared bool) error {
 		return errors.New("please provide either Watcher or Reconciler, not both")
 	}
 	var resync *operator.WatchResyncOptions
-	if !kind.ReconcileOptions.UseOpinionated && !a.cfg.InformerConfig.InformerOptions.DisableResyncIgnore {
-		resync = kind.ReconcileOptions.WatchNeeds.Resync
+	if declared := kind.ReconcileOptions.WatchNeeds.Resync; declared != nil && !a.cfg.InformerConfig.InformerOptions.DisableResyncIgnore {
+		resync = declared
+		if kind.ReconcileOptions.UseOpinionated {
+			guarded := *declared
+			guarded.Ignore = ignoreOnlyFinalized(a.getFinalizer(kind.Kind), declared.Ignore)
+			resync = &guarded
+		}
 	}
 	if kind.Reconciler != nil || kind.Watcher != nil {
 		if err := a.addInformerFor(kind, shared); err != nil {
@@ -757,6 +762,17 @@ func (a *App) watchKind(kind AppUnmanagedKind, shared bool) error {
 		}
 	}
 	return nil
+}
+
+// ignoreOnlyFinalized lets ignore skip only objects carrying finalizer. An opinionated handler adds its finalizer on
+// the first delivery it sees, so skipping an object without it would leave the object without delete handling.
+func ignoreOnlyFinalized(finalizer string, ignore operator.WatchIgnoreFunc) operator.WatchIgnoreFunc {
+	if ignore == nil {
+		return nil
+	}
+	return func(obj resource.Object) bool {
+		return slices.Contains(obj.GetFinalizers(), finalizer) && ignore(obj)
+	}
 }
 
 // RegisterKindConverter adds a converter for a GroupKind, which will then be processed on Convert calls
