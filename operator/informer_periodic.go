@@ -88,6 +88,10 @@ type periodicListDelivery func(context.Context, func([]resource.Object) error) e
 
 // PeriodicInformer runs one LIST sweep at a time and dispatches objects
 // through Add. Objects removed between sweeps generate no delete event.
+// An item whose EventTimeout runs out, or whose sweep is canceled, before it
+// reaches a handler that needs it leaves the sweep incomplete. The informer
+// reports the sweep, retries it after RetryInterval, and reports synced only
+// once a sweep delivers every item.
 type PeriodicInformer struct {
 	kind   resource.Kind
 	list   periodicListDelivery
