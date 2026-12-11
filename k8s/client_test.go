@@ -871,6 +871,68 @@ func TestClient_List(t *testing.T) {
 	})
 }
 
+func TestClient_RequestMetricsStatusCode(t *testing.T) {
+	statusBody, err := json.Marshal(metav1.Status{
+		TypeMeta: metav1.TypeMeta{APIVersion: StatusAPIVersion, Kind: StatusKind},
+		Status:   metav1.StatusFailure,
+		Reason:   metav1.StatusReasonBadRequest,
+		Code:     http.StatusBadRequest,
+	})
+	require.NoError(t, err)
+
+	tests := []struct {
+		name        string
+		contentType string
+		body        []byte
+	}{
+		{
+			// client-go can't decode this body, so it doesn't set Result.StatusCode
+			name:        "non-JSON error response",
+			contentType: "text/plain; charset=utf-8",
+			body:        []byte("bad request"),
+		},
+		{
+			name:        "JSON status error response",
+			contentType: "application/json",
+			body:        statusBody,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", tc.contentType)
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write(tc.body)
+			}))
+			defer server.Close()
+
+			registry := NewClientRegistry(rest.Config{Host: server.URL}, DefaultClientConfig())
+			client, err := registry.ClientFor(testKind)
+			require.NoError(t, err)
+
+			_, err = client.Patch(context.TODO(), resource.Identifier{Namespace: "ns", Name: "testo"}, resource.PatchRequest{
+				Operations: []resource.PatchOperation{{Path: "/metadata/finalizers", Operation: resource.PatchOpAdd, Value: []string{"f"}}},
+			}, resource.PatchOptions{})
+			require.Error(t, err)
+			cast, ok := err.(apierrors.APIStatus)
+			require.True(t, ok)
+			assert.Equal(t, http.StatusBadRequest, int(cast.Status().Code))
+
+			for _, sc := range []string{"400", "0"} {
+				counter, err := registry.totalRequests.GetMetricWithLabelValues(sc, "PATCH", testKind.Plural(), "spec")
+				require.NoError(t, err)
+				m := &dto.Metric{}
+				require.NoError(t, counter.Write(m))
+				want := 0.0
+				if sc == "400" {
+					want = 1
+				}
+				assert.Equal(t, want, m.GetCounter().GetValue(), "requests_total{status_code=%q}", sc)
+			}
+		})
+	}
+}
+
 func TestClient_Client(t *testing.T) {
 	restClient := getMockClient("http://localhost", testSchema.Group(), testSchema.Version())
 	client := Client{
