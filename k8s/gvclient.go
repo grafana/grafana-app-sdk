@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
@@ -56,6 +58,7 @@ func (g *groupVersionClient) get(ctx context.Context, identifier resource.Identi
 	logging.FromContext(ctx).Debug("executing kubernetes get request", "method", "GET", "url", request.URL().String())
 	start := time.Now()
 	raw, err := request.Do(ctx).StatusCode(&sc).Raw()
+	sc = responseStatusCode(sc, err)
 	g.logRequestDuration(time.Since(start), sc, "GET", plural, "spec")
 	span.SetAttributes(
 		attribute.Int("http.response.status_code", sc),
@@ -96,6 +99,7 @@ func (g *groupVersionClient) getMetadata(ctx context.Context, identifier resourc
 	logging.FromContext(ctx).Debug("executing kubernetes get request", "method", "GET", "url", request.URL().String())
 	start := time.Now()
 	raw, err := request.Do(ctx).StatusCode(&sc).Raw()
+	sc = responseStatusCode(sc, err)
 	g.logRequestDuration(time.Since(start), sc, "GET", plural, "spec")
 	span.SetAttributes(
 		attribute.Int("http.response.status_code", sc),
@@ -131,15 +135,18 @@ func (g *groupVersionClient) exists(ctx context.Context, identifier resource.Ide
 	}
 	start := time.Now()
 	err := request.Do(ctx).StatusCode(&statusCode).Error()
-	g.logRequestDuration(time.Since(start), statusCode, "GET", plural, "spec")
+	// recordedStatusCode is only for metrics and tracing. The checks below keep using client-go's status code,
+	// so a 404 that client-go couldn't decode still returns an error, not "not found".
+	recordedStatusCode := responseStatusCode(statusCode, err)
+	g.logRequestDuration(time.Since(start), recordedStatusCode, "GET", plural, "spec")
 	span.SetAttributes(
-		attribute.Int("http.response.status_code", statusCode),
+		attribute.Int("http.response.status_code", recordedStatusCode),
 		attribute.String("http.request.method", http.MethodGet),
 		attribute.String("server.address", request.URL().Hostname()),
 		attribute.String("server.port", request.URL().Port()),
 		attribute.String("url.full", request.URL().String()),
 	)
-	g.incRequestCounter(statusCode, "GET", plural, "spec")
+	g.incRequestCounter(recordedStatusCode, "GET", plural, "spec")
 	if err != nil {
 		// Ignore not found errors.
 		if statusCode == http.StatusNotFound {
@@ -185,6 +192,7 @@ func (g *groupVersionClient) create(
 
 	start := time.Now()
 	raw, err := request.Do(ctx).StatusCode(&sc).Raw()
+	sc = responseStatusCode(sc, err)
 	g.logRequestDuration(time.Since(start), sc, "CREATE", plural, "spec")
 	span.SetAttributes(
 		attribute.Int("http.response.status_code", sc),
@@ -239,6 +247,7 @@ func (g *groupVersionClient) update(
 	sc := 0
 	start := time.Now()
 	raw, err := req.Do(ctx).StatusCode(&sc).Raw()
+	sc = responseStatusCode(sc, err)
 	g.logRequestDuration(time.Since(start), sc, "UPDATE", plural, "spec")
 	span.SetAttributes(
 		attribute.Int("http.response.status_code", sc),
@@ -295,6 +304,7 @@ func (g *groupVersionClient) updateSubresource(
 	sc := 0
 	start := time.Now()
 	raw, err := req.Do(ctx).StatusCode(&sc).Raw()
+	sc = responseStatusCode(sc, err)
 	g.logRequestDuration(time.Since(start), sc, "UPDATE", plural, subresource)
 	span.SetAttributes(
 		attribute.Int("http.response.status_code", sc),
@@ -350,6 +360,7 @@ func (g *groupVersionClient) patch(
 	sc := 0
 	start := time.Now()
 	raw, err := req.Do(ctx).StatusCode(&sc).Raw()
+	sc = responseStatusCode(sc, err)
 	g.logRequestDuration(time.Since(start), sc, "PATCH", plural, sr)
 	span.SetAttributes(
 		attribute.Int("http.response.status_code", sc),
@@ -410,6 +421,7 @@ func (g *groupVersionClient) delete(ctx context.Context, identifier resource.Ide
 	logging.FromContext(ctx).Debug("executing kubernetes delete request", "method", "DELETE", "url", request.URL().String())
 	start := time.Now()
 	err := request.Do(ctx).StatusCode(&sc).Error()
+	sc = responseStatusCode(sc, err)
 	g.logRequestDuration(time.Since(start), sc, "DELETE", plural, "spec")
 	span.SetAttributes(
 		attribute.Int("http.response.status_code", sc),
@@ -452,6 +464,7 @@ func (g *groupVersionClient) list(ctx context.Context, namespace, plural string,
 	sc := 0
 	start := time.Now()
 	raw, err := req.Do(ctx).StatusCode(&sc).Raw()
+	sc = responseStatusCode(sc, err)
 	g.logRequestDuration(time.Since(start), sc, "LIST", plural, "spec")
 	span.SetAttributes(
 		attribute.Int("http.response.status_code", sc),
@@ -495,6 +508,7 @@ func (g *groupVersionClient) customRouteRequest(ctx context.Context, namespace, 
 	sc := 0
 	start := time.Now()
 	raw, err := req.Do(ctx).StatusCode(&sc).Raw()
+	sc = responseStatusCode(sc, err)
 	g.logRequestDuration(time.Since(start), sc, request.Verb, plural, request.Path)
 	span.SetAttributes(
 		attribute.Int("http.response.status_code", sc),
@@ -575,6 +589,21 @@ func (g *groupVersionClient) watch(ctx context.Context, namespace, plural string
 		watchErrorsTotal: g.watchErrorsTotal,
 	}
 	return w, nil
+}
+
+// responseStatusCode returns the HTTP status code of a response, for metrics and tracing.
+// client-go only sets Result.StatusCode when it can decode the response's Content-Type. When it can't,
+// such as an error response that isn't JSON, it leaves the status code at 0 and returns an error that
+// still carries the response's real status code. In that case, responseStatusCode returns the error's code.
+func responseStatusCode(statusCode int, err error) int {
+	if statusCode != 0 || !apierrors.IsUnexpectedServerError(err) {
+		return statusCode
+	}
+	var status apierrors.APIStatus
+	if errors.As(err, &status) {
+		return int(status.Status().Code)
+	}
+	return statusCode
 }
 
 func (g *groupVersionClient) incRequestCounter(statusCode int, verb, kind, subresource string) {
