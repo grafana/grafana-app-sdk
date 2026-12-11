@@ -17,6 +17,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -26,7 +27,9 @@ import (
 func TestHandlerFunc(t *testing.T) {
 	parent := &pluginv3.ResourceObject{}
 	parent.SetResource("widgets")
-	parent.SetName("widget-1")
+	parent.SetRaw([]byte(`{"apiVersion":"example.grafana.app/v1alpha1","kind":"Widget","metadata":{"name":"widget-1","namespace":"tenant-1","resourceVersion":"42"},"spec":{}}`))
+	parent.SetDecryptedSecureValues(map[string]string{"token": "secret"})
+	original := proto.CloneOf(parent)
 
 	grpcClient := &testRouteServiceClient{
 		stream: &testCallRouteResponseReceiver{responses: []*pluginv3.CallRouteResponse{
@@ -43,7 +46,7 @@ func TestHandlerFunc(t *testing.T) {
 		Version:   "v1alpha1",
 		Namespace: "tenant-1",
 		Path:      "widgets/widget-1/render",
-		Parent:    parent,
+		Resource:  parent,
 	})
 	req := httptest.NewRequest(http.MethodPost, "/route?query=1", strings.NewReader("request body")).WithContext(ctx)
 	req.Header.Add("X-Request", "one")
@@ -69,7 +72,17 @@ func TestHandlerFunc(t *testing.T) {
 	require.Equal(t, []string{"one", "two"}, grpcClient.req.GetHeaders()["X-Request"].GetValues())
 	require.Len(t, grpcClient.req.GetHeaders(), 1, "only non-credential headers are forwarded: %v", grpcClient.req.GetHeaders())
 	require.Equal(t, "request body", string(grpcClient.req.GetBody()))
-	require.Same(t, parent, grpcClient.req.GetResource())
+	gotResource := grpcClient.req.GetResource()
+	require.Equal(t, "example.grafana.app", gotResource.GetGroup())
+	require.Equal(t, "v1alpha1", gotResource.GetVersion())
+	require.Equal(t, "Widget", gotResource.GetKind())
+	require.Equal(t, "widgets", gotResource.GetResource())
+	require.Equal(t, "tenant-1", gotResource.GetNamespace())
+	require.Equal(t, "widget-1", gotResource.GetName())
+	require.Equal(t, "42", gotResource.GetRv())
+	require.Equal(t, parent.GetRaw(), gotResource.GetRaw())
+	require.Equal(t, parent.GetDecryptedSecureValues(), gotResource.GetDecryptedSecureValues())
+	require.True(t, proto.Equal(original, parent), "the shared context resource must not be modified")
 
 	result := recorder.Result()
 	defer func() { _ = result.Body.Close() }()
@@ -156,6 +169,69 @@ func TestRequestFromHTTPEmptyRouteInfo(t *testing.T) {
 	require.True(t, got.HasPath())
 	require.Empty(t, got.GetPath())
 	require.False(t, got.HasBody())
+	require.Nil(t, got.GetResource(), "a non-subresource route must not acquire a resource")
+}
+
+func TestRequestFromHTTPResourceMetadata(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		resource *pluginv3.ResourceObject
+		want     *pluginv3.ResourceObject
+		wantErr  bool
+	}{
+		{
+			name: "explicit metadata preserves empty core group and cluster namespace",
+			resource: pluginv3.ResourceObject_builder{
+				Group: new(""), Version: new("v1"), Namespace: new(""),
+				Kind: new("Node"), Resource: new("nodes"), Name: new("node-1"), Rv: new("7"),
+			}.Build(),
+			want: pluginv3.ResourceObject_builder{
+				Group: new(""), Version: new("v1"), Namespace: new(""),
+				Kind: new("Node"), Resource: new("nodes"), Name: new("node-1"), Rv: new("7"),
+			}.Build(),
+		},
+		{
+			name:     "missing kind is not guessed from the plural",
+			resource: pluginv3.ResourceObject_builder{Resource: new("people"), Name: new("someone")}.Build(),
+			want: pluginv3.ResourceObject_builder{
+				Group: new("example.grafana.app"), Version: new("v2"), Namespace: new("tenant-1"),
+				Resource: new("people"), Name: new("someone"),
+			}.Build(),
+		},
+		{
+			name: "explicit fields survive metadata completion",
+			resource: pluginv3.ResourceObject_builder{
+				Resource: new("widgets"), Name: new("widget-1"), Rv: new("42"),
+				Raw: []byte(`{"kind":"Widget","metadata":{"name":"ignored","resourceVersion":"ignored"}}`),
+			}.Build(),
+			want: pluginv3.ResourceObject_builder{
+				Group: new("example.grafana.app"), Version: new("v2"), Namespace: new("tenant-1"),
+				Kind: new("Widget"), Resource: new("widgets"), Name: new("widget-1"), Rv: new("42"),
+				Raw: []byte(`{"kind":"Widget","metadata":{"name":"ignored","resourceVersion":"ignored"}}`),
+			}.Build(),
+		},
+		{
+			name:     "invalid raw metadata fails before forwarding",
+			resource: pluginv3.ResourceObject_builder{Resource: new("widgets"), Raw: []byte(`{"kind":`)}.Build(),
+			wantErr:  true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := proto.CloneOf(tc.resource)
+			info := RouteInfo{Group: "example.grafana.app", Version: "v2", Namespace: "tenant-1", Resource: tc.resource}
+			req := httptest.NewRequest(http.MethodGet, "/route", nil)
+			req = req.WithContext(WithRouteInfo(req.Context(), info))
+			got, err := requestFromHTTP(req)
+			require.True(t, proto.Equal(original, tc.resource))
+			if tc.wantErr {
+				require.ErrorContains(t, err, "decode route resource metadata")
+				require.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, proto.Equal(tc.want, got.GetResource()), "resource metadata must be preserved")
+		})
+	}
 }
 
 // readBody sizes its buffer from the declared length, but reads what the body

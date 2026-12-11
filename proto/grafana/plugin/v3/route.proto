@@ -20,8 +20,8 @@ message CallRouteRequest {
   // version is the API version, such as v1 or v2beta1.
   string version = 2;
 
-  // namespace is the namespace of the request. Use it rather than
-  // resource.namespace, which hosts based on grafana-app-sdk do not set.
+  // namespace is the namespace of the request. Use it for request scoping;
+  // older hosts may omit resource.namespace.
   string namespace = 3;
 
   // resource is the resource a subresource route belongs to. It is not set

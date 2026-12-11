@@ -51,11 +51,11 @@ func TestDelegationOverGRPC(t *testing.T) {
 	require.NoError(t, err)
 	caller := authn.NewIDTokenAuthInfo(authn.Claims[authn.AccessTokenClaims]{}, parsedID)
 
-	for _, method := range []string{pluginKeyAdmission, pluginKeyConversion, pluginKeyRouter} {
+	for _, method := range []string{pluginKeyAdmission, pluginKeyConversion, pluginKeyRouter, pluginKeyData, pluginKeyDiagnostics} {
 		t.Run(method, func(t *testing.T) {
 			received := make(chan context.Context, 2)
 			server := &authenticationTestServer{check: func(ctx context.Context) error { received <- ctx; return nil }}
-			protocol := delegationProtocol(t, ServeOpts{AdmissionServer: server, ConversionServer: server, RouteServer: server, Authenticator: authenticator})
+			protocol := delegationProtocol(t, ServeOpts{AdmissionServer: server, ConversionServer: server, RouteServer: server, DataServer: server, DiagnosticsServer: server, Authenticator: authenticator})
 			actor := &authn.ActorClaims{Subject: "user:42", IDTokenClaims: idClaims}
 			delegated := []string{"dashboards:read"}
 			claims := authn.AccessTokenClaims{Namespace: "stacks-1", Actor: actor, Permissions: []string{"service:write"}, DelegatedPermissions: delegated}
@@ -112,7 +112,7 @@ func TestDelegationOverGRPC(t *testing.T) {
 		require.NoError(t, err)
 		notYetValid := map[string]any{"namespace": "stacks-1", "nbf": time.Now().Add(time.Hour).Unix()}
 		issuedInFuture := map[string]any{"namespace": "stacks-1", "iat": time.Now().Add(time.Hour).Unix()}
-		for _, method := range []string{pluginKeyAdmission, pluginKeyConversion, pluginKeyRouter} {
+		for _, method := range []string{pluginKeyAdmission, pluginKeyConversion, pluginKeyRouter, pluginKeyData, pluginKeyDiagnostics} {
 			for _, tt := range []struct{ name, token string }{
 				{"wrong audience", signDelegationToken(t, key, authn.TokenTypeAccess, "access-policy:grafana", "other.app", authn.AccessTokenClaims{Namespace: "stacks-1"})},
 				{"malformed", "not-a-token"},
@@ -123,7 +123,7 @@ func TestDelegationOverGRPC(t *testing.T) {
 				t.Run(method+"/"+tt.name, func(t *testing.T) {
 					received := make(chan struct{}, 1)
 					server := &authenticationTestServer{check: func(context.Context) error { received <- struct{}{}; return nil }}
-					protocol := delegationProtocol(t, ServeOpts{AdmissionServer: server, ConversionServer: server, RouteServer: server, Authenticator: authenticator})
+					protocol := delegationProtocol(t, ServeOpts{AdmissionServer: server, ConversionServer: server, RouteServer: server, DataServer: server, DiagnosticsServer: server, Authenticator: authenticator})
 					client, err := NewClientV3(protocol, ClientV3Options{Groups: []string{delegationGroup}, TokenExchanger: authn.NewStaticTokenExchanger(tt.token)})
 					require.NoError(t, err)
 					ctx, cancel := context.WithTimeout(types.WithAuthInfo(context.Background(), caller), 5*time.Second)
@@ -139,7 +139,7 @@ func TestDelegationOverGRPC(t *testing.T) {
 func TestDelegationFailsBeforeRPC(t *testing.T) {
 	exchangeErr := errors.New("exchange unavailable")
 	caller := &testCallerInfo{AuthInfo: authn.NewAccessTokenAuthInfo(authn.Claims[authn.AccessTokenClaims]{Rest: authn.AccessTokenClaims{Namespace: "stacks-1"}}), access: "access", id: "id"}
-	for _, method := range []string{pluginKeyAdmission, pluginKeyConversion, pluginKeyRouter} {
+	for _, method := range []string{pluginKeyAdmission, pluginKeyConversion, pluginKeyRouter, pluginKeyData, pluginKeyDiagnostics} {
 		for _, tt := range []struct {
 			name      string
 			info      types.AuthInfo
@@ -203,9 +203,11 @@ func TestConversionAudienceValidation(t *testing.T) {
 
 func TestDelegationDisabledSendsRequestsUnchanged(t *testing.T) {
 	protocol := &testClientProtocol{plugins: map[string]any{
-		pluginKeyAdmission:  pluginv3.NewAdmissionServiceClient(nil),
-		pluginKeyConversion: pluginv3.NewConversionServiceClient(nil),
-		pluginKeyRouter:     pluginv3.NewRouteServiceClient(nil),
+		pluginKeyAdmission:   pluginv3.NewAdmissionServiceClient(nil),
+		pluginKeyConversion:  pluginv3.NewConversionServiceClient(nil),
+		pluginKeyRouter:      pluginv3.NewRouteServiceClient(nil),
+		pluginKeyData:        pluginv3.NewDataServiceClient(nil),
+		pluginKeyDiagnostics: pluginv3.NewDiagnosticsServiceClient(nil),
 	}}
 	client, err := NewClientV3(protocol, ClientV3Options{})
 	require.NoError(t, err)
@@ -246,6 +248,23 @@ func callDelegationMethod(ctx context.Context, client clientv3.Client, method st
 			Objects:   [][]byte{delegationObject},
 		}.Build())
 		return err
+	case pluginKeyData:
+		stream, err := client.QueryChunkedData(ctx, pluginv3.QueryChunkedDataRequest_builder{Resource: pluginv3.ResourceObject_builder{Group: new(delegationGroup), Namespace: new("stacks-1")}.Build()}.Build())
+		if err != nil {
+			return err
+		}
+		for {
+			_, err = stream.Recv()
+			if err == io.EOF {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+		}
+	case pluginKeyDiagnostics:
+		_, err := client.CheckHealth(ctx, pluginv3.CheckHealthRequest_builder{Resource: pluginv3.ResourceObject_builder{Group: new(delegationGroup), Namespace: new("stacks-1")}.Build()}.Build())
+		return err
 	default:
 		stream, err := client.CallRoute(ctx, pluginv3.CallRouteRequest_builder{Group: new(delegationGroup), Namespace: new("stacks-1")}.Build())
 		if err != nil {
@@ -281,9 +300,12 @@ func delegationProtocol(t *testing.T, opts ServeOpts) *testClientProtocol {
 	conn, err := grpc.NewClient("passthrough:///bufnet", grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return listener.Dial() }))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
-	return &testClientProtocol{plugins: map[string]any{
-		pluginKeyAdmission: pluginv3.NewAdmissionServiceClient(conn), pluginKeyConversion: pluginv3.NewConversionServiceClient(conn), pluginKeyRouter: pluginv3.NewRouteServiceClient(conn),
-	}}
+	clients := make(map[string]any)
+	for name, p := range ClientPluginSet() {
+		clients[name], err = p.(plugin.GRPCPlugin).GRPCClient(context.Background(), nil, conn)
+		require.NoError(t, err)
+	}
+	return &testClientProtocol{plugins: clients, conn: conn}
 }
 
 type tokenExchangerFunc func(context.Context, authn.TokenExchangeRequest) (*authn.TokenExchangeResponse, error)

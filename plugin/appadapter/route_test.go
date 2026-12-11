@@ -358,6 +358,10 @@ func TestRouteAdapter_RequestInfo(t *testing.T) {
 			}
 			if tc.parent {
 				parent := &pluginv3.ResourceObject{}
+				parent.SetGroup("test.grafana.app")
+				parent.SetVersion("v1alpha1")
+				parent.SetNamespace("default")
+				parent.SetKind("Thing")
 				parent.SetResource("things")
 				parent.SetName("example")
 				parent.SetRv("42")
@@ -365,6 +369,7 @@ func TestRouteAdapter_RequestInfo(t *testing.T) {
 				parent.SetDecryptedSecureValues(tc.secure)
 				req.SetResource(parent)
 				want.Plural = "things"
+				want.Kind = "Thing"
 				want.Name = "example"
 				want.ResourceVersion = "42"
 				want.Parent = parent.GetRaw()
@@ -588,6 +593,9 @@ func TestNewRouteAdapter_HandlerProvider(t *testing.T) {
 			r.Header.Set("Content-Type", "text/plain")
 			info := resource.RouteRequestInfoFrom(r.Context())
 			require.NotNil(t, info)
+			require.Equal(t, resource.FullIdentifier{
+				Group: "group", Version: "v1", Namespace: "tenant-1", Kind: "Thing", Plural: "things", Name: "parent",
+			}, info.FullIdentifier)
 			require.Equal(t, "things", info.Plural)
 			require.Equal(t, "parent", info.Name)
 			require.Equal(t, "42", info.ResourceVersion)
@@ -600,12 +608,19 @@ func TestNewRouteAdapter_HandlerProvider(t *testing.T) {
 		req := &pluginv3.CallRouteRequest{}
 		req.SetMethod(http.MethodGet)
 		req.SetUrl("/apis/group/v1/foo?input=a%2Bb")
+		req.SetGroup("group")
+		req.SetVersion("v1")
+		req.SetNamespace("tenant-1")
 		header := &pluginv3.StringList{}
 		header.SetValues([]string{"application/json"})
 		req.SetHeaders(map[string]*pluginv3.StringList{"content-type": header})
 		parent := &pluginv3.ResourceObject{}
 		parent.SetResource("things")
 		parent.SetName("parent")
+		parent.SetGroup("group")
+		parent.SetVersion("v1")
+		parent.SetNamespace("tenant-1")
+		parent.SetKind("Thing")
 		parent.SetRv("42")
 		parent.SetRaw([]byte(`{"spec":{}}`))
 		parent.SetDecryptedSecureValues(map[string]string{"token": "secret"})

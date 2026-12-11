@@ -295,8 +295,8 @@ type CallRouteRequest_builder struct {
 	Group *string
 	// version is the API version, such as v1 or v2beta1.
 	Version *string
-	// namespace is the namespace of the request. Use it rather than
-	// resource.namespace, which hosts based on grafana-app-sdk do not set.
+	// namespace is the namespace of the request. Use it for request scoping;
+	// older hosts may omit resource.namespace.
 	Namespace *string
 	// resource is the resource a subresource route belongs to. It is not set
 	// for other routes.

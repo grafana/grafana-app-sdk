@@ -41,7 +41,7 @@ func (h *httpRouteHandler) CallRoute(req *pluginv3.CallRouteRequest, sender grpc
 		Version:   req.GetVersion(),
 		Namespace: req.GetNamespace(),
 		Path:      req.GetPath(),
-		Parent:    req.GetResource(),
+		Resource:  req.GetResource(),
 	})
 
 	reqURL, err := url.Parse(req.GetUrl())
@@ -85,7 +85,11 @@ type RouteInfo struct {
 	Version   string
 	Namespace string
 	Path      string
-	Parent    *pluginv3.ResourceObject
+	// Resource is set for subresource routes. Hosts supply the plural resource
+	// name, raw object, and any decrypted secure values. HandlerFunc fills absent
+	// group, version, and namespace from this RouteInfo, and absent kind, name,
+	// and resource version from the raw object's metadata when available.
+	Resource *pluginv3.ResourceObject
 }
 
 // WithRouteInfo returns a context carrying info. Hosts should add route
@@ -101,12 +105,12 @@ func RouteInfoFromContext(ctx context.Context) (RouteInfo, bool) {
 	return info, ok
 }
 
-// ParentFromContext returns the resource associated with a subresource route.
+// ResourceFromContext returns the resource associated with a subresource route.
 // It returns nil when the route request has no parent resource.
-func ParentFromContext(ctx context.Context) *pluginv3.ResourceObject {
+func ResourceFromContext(ctx context.Context) *pluginv3.ResourceObject {
 	info, ok := RouteInfoFromContext(ctx)
 	if !ok {
 		return nil
 	}
-	return info.Parent
+	return info.Resource
 }

@@ -152,6 +152,17 @@ func (s *authenticationTestServer) CallRoute(_ *pluginv3.CallRouteRequest, strea
 	return s.check(stream.Context())
 }
 
+func (s *authenticationTestServer) QueryChunkedData(_ *pluginv3.QueryChunkedDataRequest, stream grpc.ServerStreamingServer[pluginv3.QueryChunkedDataResponse]) error {
+	if err := s.check(stream.Context()); err != nil {
+		return err
+	}
+	return stream.Send(&pluginv3.QueryChunkedDataResponse{})
+}
+
+func (s *authenticationTestServer) CheckHealth(ctx context.Context, _ *pluginv3.CheckHealthRequest) (*pluginv3.CheckHealthResponse, error) {
+	return &pluginv3.CheckHealthResponse{}, s.check(ctx)
+}
+
 type authenticationTestStream struct {
 	grpc.ServerStreamingServer[pluginv3.CallRouteResponse]
 	ctx  context.Context

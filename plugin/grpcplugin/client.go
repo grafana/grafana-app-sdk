@@ -61,9 +61,11 @@ func (opts ClientV3Options) validate() error {
 
 // clientV3 sends requests to the grafana.plugin.v3 services as given.
 type clientV3 struct {
-	admission  pluginv3.AdmissionServiceClient
-	conversion pluginv3.ConversionServiceClient
-	route      pluginv3.RouteServiceClient
+	admission   pluginv3.AdmissionServiceClient
+	conversion  pluginv3.ConversionServiceClient
+	route       pluginv3.RouteServiceClient
+	data        pluginv3.DataServiceClient
+	diagnostics pluginv3.DiagnosticsServiceClient
 }
 
 var _ clientv3.Client = (*clientV3)(nil)
@@ -96,7 +98,15 @@ func NewClientV3(rpcClient plugin.ClientProtocol, opts ClientV3Options) (clientv
 		return nil, err
 	}
 
-	client := &clientV3{admission: admission, conversion: conversion, route: router}
+	data, err := dispense[pluginv3.DataServiceClient](rpcClient, pluginKeyData)
+	if err != nil {
+		return nil, err
+	}
+	diagnostics, err := dispense[pluginv3.DiagnosticsServiceClient](rpcClient, pluginKeyDiagnostics)
+	if err != nil {
+		return nil, err
+	}
+	client := &clientV3{admission: admission, conversion: conversion, route: router, data: data, diagnostics: diagnostics}
 	if opts.TokenExchanger == nil {
 		return client, nil
 	}
@@ -115,9 +125,11 @@ func NewClientV3FromConn(conn grpc.ClientConnInterface, opts ClientV3Options) (c
 		return nil, errors.New("a gRPC connection is required")
 	}
 	client := &clientV3{
-		admission:  pluginv3.NewAdmissionServiceClient(conn),
-		conversion: pluginv3.NewConversionServiceClient(conn),
-		route:      pluginv3.NewRouteServiceClient(conn),
+		admission:   pluginv3.NewAdmissionServiceClient(conn),
+		conversion:  pluginv3.NewConversionServiceClient(conn),
+		route:       pluginv3.NewRouteServiceClient(conn),
+		data:        pluginv3.NewDataServiceClient(conn),
+		diagnostics: pluginv3.NewDiagnosticsServiceClient(conn),
 	}
 	if opts.TokenExchanger == nil {
 		return client, nil
@@ -154,12 +166,28 @@ func (c *clientV3) ConvertObjects(ctx context.Context, in *pluginv3.ConvertObjec
 	return c.conversion.ConvertObjects(ctx, in)
 }
 
+// QueryChunkedData implements [clientv3.Client].
+func (c *clientV3) QueryChunkedData(ctx context.Context, in *pluginv3.QueryChunkedDataRequest) (grpc.ServerStreamingClient[pluginv3.QueryChunkedDataResponse], error) {
+	return c.data.QueryChunkedData(ctx, in)
+}
+
+// CheckHealth implements [clientv3.Client].
+func (c *clientV3) CheckHealth(ctx context.Context, in *pluginv3.CheckHealthRequest) (*pluginv3.CheckHealthResponse, error) {
+	return c.diagnostics.CheckHealth(ctx, in)
+}
+
+// CollectMetrics implements [clientv3.Client].
+func (c *clientV3) CollectMetrics(ctx context.Context, in *pluginv3.CollectMetricsRequest) (*pluginv3.CollectMetricsResponse, error) {
+	return c.diagnostics.CollectMetrics(ctx, in)
+}
+
 // WithAuthentication returns a client that sends each request through next with
 // an access token exchanged for the caller in the request context's AuthInfo.
 // It prefers the caller's signed access token, preserving an existing actor
 // chain, and otherwise exchanges the caller's signed ID token. The token is
 // scoped to the request's namespace when it has a single one, and otherwise to
 // the caller's. See ClientV3Options for the audience and service identities.
+// CollectMetrics is process-wide and is forwarded without token exchange.
 //
 // Experimental: Plugin protocol v3 is a work in progress and may change or be
 // removed without notice.
@@ -253,6 +281,9 @@ func (c *authenticatedClientV3) addMetadataToContext(ctx context.Context, group,
 
 // AdmissionReview implements [clientv3.Client].
 func (c *authenticatedClientV3) AdmissionReview(ctx context.Context, in *pluginv3.AdmissionReviewRequest) (*pluginv3.AdmissionReviewResponse, error) {
+	if err := validateAdmissionNamespace(in); err != nil {
+		return nil, err
+	}
 	namespace, err := singleNamespace(in.GetObjectBytes(), in.GetOldObjectBytes())
 	if err != nil {
 		return nil, err
@@ -271,6 +302,29 @@ func (c *authenticatedClientV3) CallRoute(ctx context.Context, in *pluginv3.Call
 		return nil, err
 	}
 	return c.next.CallRoute(ctx, in)
+}
+
+// QueryChunkedData implements [clientv3.Client].
+func (c *authenticatedClientV3) QueryChunkedData(ctx context.Context, in *pluginv3.QueryChunkedDataRequest) (grpc.ServerStreamingClient[pluginv3.QueryChunkedDataResponse], error) {
+	ctx, err := c.addMetadataToContext(ctx, in.GetResource().GetGroup(), in.GetResource().GetNamespace())
+	if err != nil {
+		return nil, err
+	}
+	return c.next.QueryChunkedData(ctx, in)
+}
+
+// CheckHealth implements [clientv3.Client].
+func (c *authenticatedClientV3) CheckHealth(ctx context.Context, in *pluginv3.CheckHealthRequest) (*pluginv3.CheckHealthResponse, error) {
+	ctx, err := c.addMetadataToContext(ctx, in.GetResource().GetGroup(), in.GetResource().GetNamespace())
+	if err != nil {
+		return nil, err
+	}
+	return c.next.CheckHealth(ctx, in)
+}
+
+// CollectMetrics implements [clientv3.Client] without exchanging a caller token.
+func (c *authenticatedClientV3) CollectMetrics(ctx context.Context, in *pluginv3.CollectMetricsRequest) (*pluginv3.CollectMetricsResponse, error) {
+	return c.next.CollectMetrics(ctx, in)
 }
 
 // ConvertObjects implements [clientv3.Client].

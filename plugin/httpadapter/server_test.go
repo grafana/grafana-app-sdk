@@ -37,18 +37,21 @@ func TestHTTPRouteHandler(t *testing.T) {
 		require.NoError(t, err)
 
 		parent := pluginv3.ResourceObject_builder{
-			Resource: new("widgets"),
-			Name:     new("widget-1"),
-			Rv:       new("42"),
-			Raw:      []byte(`{"spec":{"enabled":true}}`),
+			Group: new("my-plugin"), Version: new("v1alpha1"), Kind: new("Widget"), Namespace: new("tenant-1"),
+			Resource:              new("widgets"),
+			Name:                  new("widget-1"),
+			Rv:                    new("42"),
+			Raw:                   []byte(`{"spec":{"enabled":true}}`),
+			DecryptedSecureValues: map[string]string{"token": "secret"},
 		}.Build()
 		req := pluginv3.CallRouteRequest_builder{
-			Group:    new("my-plugin"),
-			Version:  new("v1alpha1"),
-			Resource: parent,
-			Method:   new(http.MethodPost),
-			Path:     new("path"),
-			Url:      new("/api/plugins/plugin-abc/resources/path?query=1"),
+			Group:     new("my-plugin"),
+			Version:   new("v1alpha1"),
+			Namespace: new("tenant-1"),
+			Resource:  parent,
+			Method:    new(http.MethodPost),
+			Path:      new("path"),
+			Url:       new("/api/plugins/plugin-abc/resources/path?query=1"),
 			Headers: map[string]*pluginv3.StringList{
 				"X-Header-In-1": pluginv3.StringList_builder{Values: []string{"D", "E"}}.Build(),
 				"X-Header-In-2": pluginv3.StringList_builder{Values: []string{"F"}}.Build(),
@@ -98,7 +101,7 @@ func TestHTTPRouteHandler(t *testing.T) {
 
 		t.Run("Should provide the parent resource in the request context", func(t *testing.T) {
 			require.NotNil(t, httpHandler.req)
-			require.Same(t, parent, ParentFromContext(httpHandler.req.Context()))
+			require.Same(t, parent, ResourceFromContext(httpHandler.req.Context()))
 
 			info, ok := RouteInfoFromContext(httpHandler.req.Context())
 			require.True(t, ok)
@@ -106,7 +109,7 @@ func TestHTTPRouteHandler(t *testing.T) {
 			require.Equal(t, req.GetVersion(), info.Version)
 			require.Equal(t, req.GetNamespace(), info.Namespace)
 			require.Equal(t, req.GetPath(), info.Path)
-			require.Same(t, parent, info.Parent)
+			require.Same(t, parent, info.Resource)
 		})
 	})
 
@@ -248,7 +251,7 @@ func TestCallRouteWithoutOptionalRequestFields(t *testing.T) {
 	handler := NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
 		require.Equal(t, "/already-absolute", req.URL.String())
 		require.Equal(t, "context value", req.Context().Value(contextKey{}))
-		require.Nil(t, ParentFromContext(req.Context()))
+		require.Nil(t, ResourceFromContext(req.Context()))
 		require.Empty(t, req.Header)
 		rw.WriteHeader(http.StatusNoContent)
 	}))
@@ -265,10 +268,10 @@ func TestCallRouteWithoutOptionalRequestFields(t *testing.T) {
 	require.Equal(t, int32(http.StatusNoContent), sender.respMessages[0].GetCode())
 }
 
-func TestParentFromContextIgnoresUnexpectedValue(t *testing.T) {
+func TestResourceFromContextIgnoresUnexpectedValue(t *testing.T) {
 	ctx := context.WithValue(context.Background(), routeInfoKey{}, "not route info")
 
-	require.Nil(t, ParentFromContext(ctx))
+	require.Nil(t, ResourceFromContext(ctx))
 }
 
 type testHTTPHandler struct {

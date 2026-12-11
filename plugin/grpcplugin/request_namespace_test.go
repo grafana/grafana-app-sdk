@@ -13,6 +13,7 @@ import (
 	"github.com/grafana/authlib/types"
 	"github.com/grafana/grafana-plugin-sdk-go/backend/auth"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 
 	pluginv3 "github.com/grafana/grafana-app-sdk/plugin/genproto/grafana/plugin/v3"
 )
@@ -82,6 +83,8 @@ func TestServerScopesOutgoingRequests(t *testing.T) {
 		{name: "conversion", method: pluginKeyConversion, namespace: "stacks-2"},
 		{name: "wildcard conversion stays unscoped", method: pluginKeyConversion, namespace: "*", wantErr: true},
 		{name: "route", method: pluginKeyRouter, namespace: "stacks-2"},
+		{name: "data", method: pluginKeyData, namespace: "stacks-2"},
+		{name: "health", method: pluginKeyDiagnostics, namespace: "stacks-2"},
 		{name: "cluster route stays unscoped", method: pluginKeyRouter, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -98,6 +101,12 @@ func TestServerScopesOutgoingRequests(t *testing.T) {
 			case pluginKeyRouter:
 				adapter := authenticatedRouteServer{RouteServiceServer: server, auth: serverAuth{verifies: true}}
 				err = adapter.CallRoute(pluginv3.CallRouteRequest_builder{Group: new(delegationGroup), Namespace: new(tc.namespace)}.Build(), &authenticationTestStream{ctx: ctx})
+			case pluginKeyData:
+				adapter := authenticatedDataServer{DataServiceServer: server, auth: serverAuth{verifies: true}}
+				err = adapter.QueryChunkedData(pluginv3.QueryChunkedDataRequest_builder{Resource: pluginv3.ResourceObject_builder{Group: new(delegationGroup), Namespace: new(tc.namespace)}.Build()}.Build(), &dataAuthenticationTestStream{ctx: ctx})
+			case pluginKeyDiagnostics:
+				adapter := authenticatedDiagnosticsServer{DiagnosticsServiceServer: server, auth: serverAuth{verifies: true}}
+				_, err = adapter.CheckHealth(ctx, pluginv3.CheckHealthRequest_builder{Resource: pluginv3.ResourceObject_builder{Group: new(delegationGroup), Namespace: new(tc.namespace)}.Build()}.Build())
 			}
 			if tc.wantErr {
 				require.ErrorIs(t, err, auth.ErrNamespace)
@@ -112,3 +121,11 @@ func TestServerScopesOutgoingRequests(t *testing.T) {
 		})
 	}
 }
+
+type dataAuthenticationTestStream struct {
+	grpc.ServerStreamingServer[pluginv3.QueryChunkedDataResponse]
+	ctx context.Context
+}
+
+func (s *dataAuthenticationTestStream) Context() context.Context                    { return s.ctx }
+func (*dataAuthenticationTestStream) Send(*pluginv3.QueryChunkedDataResponse) error { return nil }
