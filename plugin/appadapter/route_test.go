@@ -92,10 +92,10 @@ func TestRouteAdapter_CallRoute(t *testing.T) {
 		req.SetUrl("https://example.com/apis/test.grafana.app/v1alpha1/namespaces/default/foo?x=1")
 		req.SetBody([]byte(`{"hello":"world"}`))
 
-		parent := &pluginv3.RouteResource{}
+		parent := &pluginv3.ResourceObject{}
 		parent.SetResource("foos")
 		parent.SetName("bar")
-		req.SetParent(parent)
+		req.SetResource(parent)
 
 		stream := newStream()
 		if err := a.CallRoute(req, stream); err != nil {
@@ -357,14 +357,19 @@ func TestRouteAdapter_RequestInfo(t *testing.T) {
 				FullIdentifier: resource.FullIdentifier{Group: "test.grafana.app", Version: "v1alpha1", Namespace: "default"},
 			}
 			if tc.parent {
-				parent := &pluginv3.RouteResource{}
+				parent := &pluginv3.ResourceObject{}
+				parent.SetGroup("test.grafana.app")
+				parent.SetVersion("v1alpha1")
+				parent.SetNamespace("default")
+				parent.SetKind("Thing")
 				parent.SetResource("things")
 				parent.SetName("example")
 				parent.SetRv("42")
 				parent.SetRaw([]byte(`{"spec":{"value":"example"}}`))
 				parent.SetDecryptedSecureValues(tc.secure)
-				req.SetParent(parent)
+				req.SetResource(parent)
 				want.Plural = "things"
+				want.Kind = "Thing"
 				want.Name = "example"
 				want.ResourceVersion = "42"
 				want.Parent = parent.GetRaw()
@@ -505,11 +510,11 @@ func TestRestfulRouteAdapter_FullURL(t *testing.T) {
 		url       string
 		path      string
 		namespace string
-		parent    *pluginv3.RouteResource
+		parent    *pluginv3.ResourceObject
 	}{
 		{name: "cluster", route: "/foo", url: "/apis/test.grafana.app/v1alpha1/foo?query=a%2Bb&query=c", path: "foo"},
 		{name: "namespaced", route: "/namespaces/{namespace}/bar", url: "/apis/test.grafana.app/v1alpha1/namespaces/default/bar?query=a%2Bb&query=c", path: "bar", namespace: "default"},
-		{name: "resource", route: "/namespaces/{namespace}/things/{name}/baz", url: "/apis/test.grafana.app/v1alpha1/namespaces/default/things/example/baz?query=a%2Bb&query=c", path: "baz", namespace: "default", parent: pluginv3.RouteResource_builder{Resource: new("things"), Name: new("example")}.Build()},
+		{name: "resource", route: "/namespaces/{namespace}/things/{name}/baz", url: "/apis/test.grafana.app/v1alpha1/namespaces/default/things/example/baz?query=a%2Bb&query=c", path: "baz", namespace: "default", parent: pluginv3.ResourceObject_builder{Resource: new("things"), Name: new("example")}.Build()},
 		{name: "escaped path", route: "/foo/{value}", url: "/apis/test.grafana.app/v1alpha1/foo/a%2Bb?query=a%2Bb&query=c", path: "foo/{value}"},
 		{name: "absolute URL", route: "/foo", url: "https://example.com/apis/test.grafana.app/v1alpha1/foo?query=a%2Bb&query=c", path: "foo"},
 	} {
@@ -540,7 +545,7 @@ func TestRestfulRouteAdapter_FullURL(t *testing.T) {
 			adapter := &routeAdapter{handler: restful.NewContainer().Add(ws)}
 			req := pluginv3.CallRouteRequest_builder{
 				Group: new("test.grafana.app"), Version: new("v1alpha1"),
-				Namespace: &tt.namespace, Parent: tt.parent, Path: &tt.path,
+				Namespace: &tt.namespace, Resource: tt.parent, Path: &tt.path,
 				Method: new(http.MethodPost), Url: &tt.url, Body: []byte("payload"),
 				Headers: map[string]*pluginv3.StringList{"X-Test": pluginv3.StringList_builder{Values: []string{"example"}}.Build()},
 			}.Build()
@@ -588,6 +593,9 @@ func TestNewRouteAdapter_HandlerProvider(t *testing.T) {
 			r.Header.Set("Content-Type", "text/plain")
 			info := resource.RouteRequestInfoFrom(r.Context())
 			require.NotNil(t, info)
+			require.Equal(t, resource.FullIdentifier{
+				Group: "group", Version: "v1", Namespace: "tenant-1", Kind: "Thing", Plural: "things", Name: "parent",
+			}, info.FullIdentifier)
 			require.Equal(t, "things", info.Plural)
 			require.Equal(t, "parent", info.Name)
 			require.Equal(t, "42", info.ResourceVersion)
@@ -600,16 +608,23 @@ func TestNewRouteAdapter_HandlerProvider(t *testing.T) {
 		req := &pluginv3.CallRouteRequest{}
 		req.SetMethod(http.MethodGet)
 		req.SetUrl("/apis/group/v1/foo?input=a%2Bb")
+		req.SetGroup("group")
+		req.SetVersion("v1")
+		req.SetNamespace("tenant-1")
 		header := &pluginv3.StringList{}
 		header.SetValues([]string{"application/json"})
 		req.SetHeaders(map[string]*pluginv3.StringList{"content-type": header})
-		parent := &pluginv3.RouteResource{}
+		parent := &pluginv3.ResourceObject{}
 		parent.SetResource("things")
 		parent.SetName("parent")
+		parent.SetGroup("group")
+		parent.SetVersion("v1")
+		parent.SetNamespace("tenant-1")
+		parent.SetKind("Thing")
 		parent.SetRv("42")
 		parent.SetRaw([]byte(`{"spec":{}}`))
 		parent.SetDecryptedSecureValues(map[string]string{"token": "secret"})
-		req.SetParent(parent)
+		req.SetResource(parent)
 		stream := newStream()
 		stream.ctx = ctx
 		require.NoError(t, NewRouteAdapter(a).CallRoute(req, stream))

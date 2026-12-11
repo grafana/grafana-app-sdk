@@ -3,6 +3,7 @@ package httpadapter
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/textproto"
@@ -11,6 +12,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -42,7 +44,7 @@ func HandlerFunc(client clientv3.RouteClient) http.HandlerFunc {
 
 		req, err := requestFromHTTP(r)
 		if err != nil {
-			http.Error(w, "read request body: "+err.Error(), http.StatusInternalServerError)
+			http.Error(w, "build route request: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
 
@@ -157,9 +159,55 @@ func requestFromHTTP(r *http.Request) (*pluginv3.CallRouteRequest, error) {
 	if info, ok := RouteInfoFromContext(r.Context()); ok {
 		strs.group, strs.version, strs.namespace, strs.path = info.Group, info.Version, info.Namespace, info.Path
 		build.Group, build.Version, build.Namespace = &strs.group, &strs.version, &strs.namespace
-		build.Parent = info.Parent
+		build.Resource, err = resourceFromRouteInfo(info)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return build.Build(), nil
+}
+
+// resourceFromRouteInfo fills metadata omitted by hosts using the former
+// RouteResource layout. Explicit fields are preserved, including an empty
+// group or namespace for core or cluster-scoped resources. The context's
+// resource may be shared by requests, so fill a copy rather than changing it.
+func resourceFromRouteInfo(info RouteInfo) (*pluginv3.ResourceObject, error) {
+	obj := info.Resource
+	if obj == nil || (obj.HasGroup() && obj.HasVersion() && obj.HasNamespace() && obj.HasKind() && obj.HasName() && obj.HasRv()) {
+		return obj, nil
+	}
+	obj = proto.CloneOf(obj)
+	if !obj.HasGroup() {
+		obj.SetGroup(info.Group)
+	}
+	if !obj.HasVersion() {
+		obj.SetVersion(info.Version)
+	}
+	if !obj.HasNamespace() {
+		obj.SetNamespace(info.Namespace)
+	}
+	if len(obj.GetRaw()) > 0 && (!obj.HasKind() || !obj.HasName() || !obj.HasRv()) {
+		var metadata struct {
+			Kind     string `json:"kind"`
+			Metadata struct {
+				Name            string `json:"name"`
+				ResourceVersion string `json:"resourceVersion"`
+			} `json:"metadata"`
+		}
+		if err := json.Unmarshal(obj.GetRaw(), &metadata); err != nil {
+			return nil, fmt.Errorf("decode route resource metadata: %w", err)
+		}
+		if !obj.HasKind() && metadata.Kind != "" {
+			obj.SetKind(metadata.Kind)
+		}
+		if !obj.HasName() && metadata.Metadata.Name != "" {
+			obj.SetName(metadata.Metadata.Name)
+		}
+		if !obj.HasRv() && metadata.Metadata.ResourceVersion != "" {
+			obj.SetRv(metadata.Metadata.ResourceVersion)
+		}
+	}
+	return obj, nil
 }
 
 func forwardResponse(w http.ResponseWriter, stream pluginv3.RouteService_CallRouteClient) {

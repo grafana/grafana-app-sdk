@@ -70,12 +70,33 @@ func (s *authenticatedAdmissionServer) AdmissionReview(ctx context.Context, req 
 		if err := s.auth.checkAudience(ctx, req.GetKind().GetGroup()); err != nil {
 			return nil, err
 		}
+		if err := validateAdmissionNamespace(req); err != nil {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
 		ctx, err = withObjectNamespaces(ctx, req.GetObjectBytes(), req.GetOldObjectBytes())
 		if err != nil {
 			return nil, err
 		}
 	}
 	return s.AdmissionServiceServer.AdmissionReview(ctx, req)
+}
+
+// validateAdmissionNamespace binds an explicit namespace to both objects.
+// Older hosts omit the field; their scope is still derived from the objects.
+func validateAdmissionNamespace(req *pluginv3.AdmissionReviewRequest) error {
+	if !req.HasNamespace() {
+		return nil
+	}
+	namespaces, err := objectNamespaces(req.GetObjectBytes(), req.GetOldObjectBytes())
+	if err != nil {
+		return err
+	}
+	for _, namespace := range namespaces {
+		if namespace != req.GetNamespace() {
+			return fmt.Errorf("admission object namespace %q does not match request namespace %q", namespace, req.GetNamespace())
+		}
+	}
+	return nil
 }
 
 type authenticatedConversionServer struct {
@@ -109,6 +130,58 @@ type authenticatedRouteServer struct {
 	pluginv3.RouteServiceServer
 	auth serverAuth
 }
+
+type authenticatedDataServer struct {
+	pluginv3.DataServiceServer
+	auth serverAuth
+}
+
+func (s *authenticatedDataServer) QueryChunkedData(req *pluginv3.QueryChunkedDataRequest, stream grpc.ServerStreamingServer[pluginv3.QueryChunkedDataResponse]) error {
+	ctx, err := s.auth.withResource(stream.Context(), req.GetResource())
+	if err != nil {
+		return err
+	}
+	return s.DataServiceServer.QueryChunkedData(req, &dataRequestNamespaceStream{ServerStreamingServer: stream, ctx: ctx})
+}
+
+type authenticatedDiagnosticsServer struct {
+	// CollectMetrics is inherited without an authentication wrapper: metrics
+	// describe the process, not a tenant or resource.
+	pluginv3.DiagnosticsServiceServer
+	auth serverAuth
+}
+
+func (s *authenticatedDiagnosticsServer) CheckHealth(ctx context.Context, req *pluginv3.CheckHealthRequest) (*pluginv3.CheckHealthResponse, error) {
+	ctx, err := s.auth.withResource(ctx, req.GetResource())
+	if err != nil {
+		return nil, err
+	}
+	return s.DiagnosticsServiceServer.CheckHealth(ctx, req)
+}
+
+func (a serverAuth) withResource(ctx context.Context, obj *pluginv3.ResourceObject) (context.Context, error) {
+	verified, err := a.authenticated(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !verified {
+		return ctx, nil
+	}
+	if err := a.checkAudience(ctx, obj.GetGroup()); err != nil {
+		return nil, err
+	}
+	if err := checkNamespace(ctx, obj.GetNamespace()); err != nil {
+		return nil, err
+	}
+	return withRequestNamespace(ctx, obj.GetNamespace())
+}
+
+type dataRequestNamespaceStream struct {
+	grpc.ServerStreamingServer[pluginv3.QueryChunkedDataResponse]
+	ctx context.Context
+}
+
+func (s *dataRequestNamespaceStream) Context() context.Context { return s.ctx }
 
 func (s *authenticatedRouteServer) CallRoute(req *pluginv3.CallRouteRequest, stream grpc.ServerStreamingServer[pluginv3.CallRouteResponse]) error {
 	ctx := stream.Context()
