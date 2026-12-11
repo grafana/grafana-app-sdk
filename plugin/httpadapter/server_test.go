@@ -36,19 +36,19 @@ func TestHTTPRouteHandler(t *testing.T) {
 		reqBody, err := json.Marshal(&jsonMap)
 		require.NoError(t, err)
 
-		parent := pluginv3.RouteResource_builder{
+		parent := pluginv3.ResourceObject_builder{
 			Resource: new("widgets"),
 			Name:     new("widget-1"),
 			Rv:       new("42"),
 			Raw:      []byte(`{"spec":{"enabled":true}}`),
 		}.Build()
 		req := pluginv3.CallRouteRequest_builder{
-			Group:   new("my-plugin"),
-			Version: new("v1alpha1"),
-			Parent:  parent,
-			Method:  new(http.MethodPost),
-			Path:    new("path"),
-			Url:     new("/api/plugins/plugin-abc/resources/path?query=1"),
+			Group:    new("my-plugin"),
+			Version:  new("v1alpha1"),
+			Resource: parent,
+			Method:   new(http.MethodPost),
+			Path:     new("path"),
+			Url:      new("/api/plugins/plugin-abc/resources/path?query=1"),
 			Headers: map[string]*pluginv3.StringList{
 				"X-Header-In-1": pluginv3.StringList_builder{Values: []string{"D", "E"}}.Build(),
 				"X-Header-In-2": pluginv3.StringList_builder{Values: []string{"F"}}.Build(),

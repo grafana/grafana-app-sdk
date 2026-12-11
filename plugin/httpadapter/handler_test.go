@@ -24,7 +24,7 @@ import (
 )
 
 func TestHandlerFunc(t *testing.T) {
-	parent := &pluginv3.RouteResource{}
+	parent := &pluginv3.ResourceObject{}
 	parent.SetResource("widgets")
 	parent.SetName("widget-1")
 
@@ -69,7 +69,7 @@ func TestHandlerFunc(t *testing.T) {
 	require.Equal(t, []string{"one", "two"}, grpcClient.req.GetHeaders()["X-Request"].GetValues())
 	require.Len(t, grpcClient.req.GetHeaders(), 1, "only non-credential headers are forwarded: %v", grpcClient.req.GetHeaders())
 	require.Equal(t, "request body", string(grpcClient.req.GetBody()))
-	require.Same(t, parent, grpcClient.req.GetParent())
+	require.Same(t, parent, grpcClient.req.GetResource())
 
 	result := recorder.Result()
 	defer func() { _ = result.Body.Close() }()

@@ -157,7 +157,7 @@ func requestFromHTTP(r *http.Request) (*pluginv3.CallRouteRequest, error) {
 	if info, ok := RouteInfoFromContext(r.Context()); ok {
 		strs.group, strs.version, strs.namespace, strs.path = info.Group, info.Version, info.Namespace, info.Path
 		build.Group, build.Version, build.Namespace = &strs.group, &strs.version, &strs.namespace
-		build.Parent = info.Parent
+		build.Resource = info.Parent
 	}
 	return build.Build(), nil
 }
