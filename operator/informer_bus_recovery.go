@@ -97,8 +97,12 @@ func recoveryWatchOptions(group resourcebus.Group, detail WatchDetail) WatchOpti
 // NewBusInformerWithRecovery delivers resource identities from notifications
 // and a caller-supplied recovery lister. The lister must cover the
 // subscription's namespace. Items outside that namespace are ignored.
-// The LIST and notifications must use the same increasing numeric resource
-// versions. An empty initial LIST can have
+// The LIST and notifications must use the same numeric resource versions, and
+// each object's versions must increase. A write may commit after a LIST with a
+// lower version than the LIST's, so a live change is compared with the version
+// seen for that key. An identity cannot show whether such a write to a key the
+// LIST omitted still exists, so the informer requests a fresh LIST for it
+// instead of delivering it. An empty initial LIST can have
 // snapshot version 0. Use NewBusRecovery for full-object delivery.
 func NewBusInformerWithRecovery(kind resource.Kind, subscriber resourcebus.Subscriber, lister ResourceLister, busOpts BusInformerOptions, recoveryOpts BusRecoveryOptions) (*BusInformerWithRecovery, error) {
 	if lister == nil {
@@ -141,6 +145,10 @@ type BusInformerWithRecovery struct {
 	items       map[resource.Identifier]resource.Object
 	deleted     map[resource.Identifier]int64
 	listVersion int64
+	// unlistedKeys tracks keys read by GET that LIST has yet to confirm.
+	// GET verifies missing or older LIST results for these keys.
+	// True means the key still needs its scheduled callback.
+	unlistedKeys map[resource.Identifier]bool
 }
 
 // WatchOptions describes the live and scheduled deliveries provided by the informer.
@@ -311,14 +319,16 @@ func (b *BusInformerWithRecovery) serveUntilRelist(ctx context.Context, resyncAt
 		defer timer.Stop()
 		retry = timer.C
 	}
-	var overflowTimer *time.Timer
-	defer func() {
-		if overflowTimer != nil {
-			overflowTimer.Stop()
-		}
-	}()
 	overflowEvents := (<-chan struct{})(b.overflows)
 	var overflowReady <-chan time.Time
+	if remaining := time.Until(nextOverflowRelist); remaining > 0 {
+		// Keep the request queued during cooldown. Other LISTs may miss the
+		// dropped change and must leave the overflow recovery pending.
+		timer := time.NewTimer(remaining)
+		defer timer.Stop()
+		overflowReady = timer.C
+		overflowEvents = nil
+	}
 
 	for ctx.Err() == nil {
 		// Once due, a full resync takes priority over other requests.
@@ -337,16 +347,9 @@ func (b *BusInformerWithRecovery) serveUntilRelist(ctx context.Context, resyncAt
 		case <-b.relistRequests:
 			return busRelistCatchUp
 		case <-overflowReady:
-			return busRelistOverflow
+			overflowReady = nil
+			overflowEvents = b.overflows
 		case <-overflowEvents:
-			if remaining := time.Until(nextOverflowRelist); remaining > 0 {
-				// A LIST already queued by the normal schedule or reconnect
-				// can cover this drop before the cooldown ends.
-				overflowTimer = time.NewTimer(remaining)
-				overflowReady = overflowTimer.C
-				overflowEvents = nil
-				continue
-			}
 			return busRelistOverflow
 		case event := <-b.events:
 			b.applyLive(ctx, event)
@@ -371,29 +374,37 @@ func (b *BusInformerWithRecovery) requestRateLimitedRelist() {
 
 const defaultHydrationTimeout = 30 * time.Second
 
-func (b *BusInformerWithRecovery) liveObject(ctx context.Context, event resourcebus.Event, id resource.Identifier) (resource.Object, error) {
+func (b *BusInformerWithRecovery) hydrationTimeout() time.Duration {
+	if b.timeout > 0 {
+		return b.timeout
+	}
+	return defaultHydrationTimeout
+}
+
+func (b *BusInformerWithRecovery) objectAtLeastVersion(ctx context.Context, id resource.Identifier, version string) (resource.Object, error) {
 	if b.getObject == nil {
-		return b.kind.NewIdentityObject(id, event.ResourceVersion), nil
+		return b.kind.NewIdentityObject(id, version), nil
 	}
-	timeout := b.timeout
-	if timeout <= 0 {
-		timeout = defaultHydrationTimeout
+	deadline := time.Now().Add(b.hydrationTimeout())
+	// Reuse a caller's deadline when it already bounds the GET.
+	if existing, ok := ctx.Deadline(); !ok || deadline.Before(existing) {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
 	}
-	readCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	obj, err := b.getObject(readCtx, id)
+	obj, err := b.getObject(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	if obj == nil || obj.GetStaticMetadata().Identifier() != id {
 		return nil, errors.New("object response does not match the notification identity")
 	}
-	observed, announced := numericVersion(obj.GetResourceVersion()), numericVersion(event.ResourceVersion)
+	observed, minimum := numericVersion(obj.GetResourceVersion()), numericVersion(version)
 	if observed == 0 {
 		return nil, fmt.Errorf("object response has an invalid resource version %q", obj.GetResourceVersion())
 	}
-	if observed < announced {
-		return nil, fmt.Errorf("object version %d predates announced version %d", observed, announced)
+	if observed < minimum {
+		return nil, fmt.Errorf("object version %d predates announced version %d", observed, minimum)
 	}
 	return b.snapshotObject(obj), nil
 }
