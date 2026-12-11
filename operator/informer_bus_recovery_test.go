@@ -1408,8 +1408,9 @@ func TestBusRecoveryRelistsForUnverifiedIdentityBelowTheList(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			items := []resource.Object{other}
+			listVersion := "100"
 			informer, err := NewBusInformerWithRecovery(listerTestKind, &reconnectTestBus{}, listerFunc(func(context.Context) ([]resource.Object, string, error) {
-				return items, "100", nil
+				return items, listVersion, nil
 			}), BusInformerOptions{}, BusRecoveryOptions{})
 			require.NoError(t, err)
 			changes := recordRecoveryChanges(t, informer)
@@ -1424,6 +1425,8 @@ func TestBusRecoveryRelistsForUnverifiedIdentityBelowTheList(t *testing.T) {
 
 			if tc.deleted != "" {
 				informer.applyLive(t.Context(), recoveryTestEvent(resourcebus.VerbDeleted, "a", tc.deleted))
+				// This LIST repeats the view from before either write committed.
+				require.NoError(t, informer.relist(t.Context(), busRelistCatchUp))
 			}
 			if tc.followUp != nil {
 				items = []resource.Object{other, tc.followUp}
@@ -1431,6 +1434,12 @@ func TestBusRecoveryRelistsForUnverifiedIdentityBelowTheList(t *testing.T) {
 			require.NoError(t, informer.relist(t.Context(), busRelistOverflow))
 			require.Equal(t, tc.want, changes.added)
 			require.Empty(t, changes.deleted, "an unseen key must not get a Delete callback")
+
+			if tc.deleted != "" {
+				items, listVersion = []resource.Object{other}, "101"
+				require.NoError(t, informer.relist(t.Context(), busRelistCatchUp))
+				require.Empty(t, informer.deleted, "an advancing LIST can clear the delete record")
+			}
 		})
 	}
 }

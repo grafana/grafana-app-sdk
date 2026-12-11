@@ -162,7 +162,13 @@ func (b *BusInformerWithRecovery) applySnapshot(ctx context.Context, trigger bus
 		if deleted > version {
 			continue
 		}
-		if obj := next[id]; obj != nil && numericVersion(obj.GetResourceVersion()) <= deleted {
+		if obj := next[id]; obj != nil {
+			if numericVersion(obj.GetResourceVersion()) <= deleted {
+				continue
+			}
+		} else if version == b.listVersion {
+			// The same LIST version may still reflect the view before the key
+			// was created. Its absence cannot confirm the delete.
 			continue
 		}
 		delete(b.deleted, id)
