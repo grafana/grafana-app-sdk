@@ -75,16 +75,19 @@ func (l *ListMap[K, V]) KeySize(key K) int {
 // `index` is the index within the list of the current item, and `value` is the list item at that index.
 // `value` is safe to use beyond the list iteration as it is not a re-used pointer like in a typical `range` operation.
 func (l *ListMap[K, V]) Range(key K, rangeFunc func(index int, value V)) {
+	for i, value := range l.snapshot(key) {
+		rangeFunc(i, value)
+	}
+}
+
+// snapshot returns the list as it existed when it was read. Callers must leave
+// the elements and their order intact.
+func (l *ListMap[K, V]) snapshot(key K) []V {
 	mux, _ := l.muxes.LoadOrStore(key, &sync.RWMutex{})
 	mux.RLock()
-	list, ok := l.internal.Load(key)
+	list, _ := l.internal.Load(key)
 	mux.RUnlock()
-	if !ok {
-		return
-	}
-	for i := range list {
-		rangeFunc(i, list[i])
-	}
+	return list
 }
 
 // AddItem adds one or more items to the list for a key. If the key does not exist, it will be added.
