@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"go.opentelemetry.io/otel/trace"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/cache"
@@ -781,7 +782,8 @@ func (a *App) RegisterMetricsCollectors(collectors ...prometheus.Collector) {
 	}
 }
 
-// Validate implements app.App and handles Validating Admission Requests
+// Validate implements app.App and handles Validating Admission Requests.
+// Each call that reaches a validator is wrapped in a span, see SetTracer.
 func (a *App) Validate(ctx context.Context, req *app.AdmissionRequest) error {
 	k, ok := a.kinds[gvk(req.Group, req.Version, req.Kind)]
 	if !ok {
@@ -791,6 +793,8 @@ func (a *App) Validate(ctx context.Context, req *app.AdmissionRequest) error {
 	if k.Validator == nil {
 		return app.ErrNotImplemented
 	}
+	var span trace.Span
+	ctx, span = GetTracer().Start(ctx, spanNameValidate, trace.WithAttributes(admissionAttributes(req)...))
 	logger := admissionLoggerFromContext(ctx, req).With("action", "validate")
 	ctx = logging.Context(ctx, logger)
 	inflightLabels := prometheus.Labels{
@@ -801,7 +805,10 @@ func (a *App) Validate(ctx context.Context, req *app.AdmissionRequest) error {
 	}
 	a.admissionInflight.With(inflightLabels).Inc()
 	start := time.Now()
-	err := k.Validator.Validate(ctx, req)
+	err := func() (err error) {
+		defer func() { endSpan(span, err) }()
+		return k.Validator.Validate(ctx, req)
+	}()
 	a.admissionInflight.With(inflightLabels).Dec()
 	status := "success" //nolint:goconst
 	if err != nil {
@@ -825,7 +832,8 @@ func (a *App) Validate(ctx context.Context, req *app.AdmissionRequest) error {
 	return nil
 }
 
-// Mutate implements app.App and handles Mutating Admission Requests
+// Mutate implements app.App and handles Mutating Admission Requests.
+// Each call that reaches a mutator is wrapped in a span, see SetTracer.
 func (a *App) Mutate(ctx context.Context, req *app.AdmissionRequest) (*app.MutatingResponse, error) {
 	k, ok := a.kinds[gvk(req.Group, req.Version, req.Kind)]
 	if !ok {
@@ -835,6 +843,8 @@ func (a *App) Mutate(ctx context.Context, req *app.AdmissionRequest) (*app.Mutat
 	if k.Mutator == nil {
 		return nil, app.ErrNotImplemented
 	}
+	var span trace.Span
+	ctx, span = GetTracer().Start(ctx, spanNameMutate, trace.WithAttributes(admissionAttributes(req)...))
 	logger := admissionLoggerFromContext(ctx, req).With("action", "mutate")
 	ctx = logging.Context(ctx, logger)
 	inflightLabels := prometheus.Labels{
@@ -845,7 +855,12 @@ func (a *App) Mutate(ctx context.Context, req *app.AdmissionRequest) (*app.Mutat
 	}
 	a.admissionInflight.With(inflightLabels).Inc()
 	start := time.Now()
-	resp, err := k.Mutator.Mutate(ctx, req)
+	var resp *app.MutatingResponse
+	err := func() (err error) {
+		defer func() { endSpan(span, err) }()
+		resp, err = k.Mutator.Mutate(ctx, req)
+		return err
+	}()
 	a.admissionInflight.With(inflightLabels).Dec()
 	status := "success" //nolint:goconst
 	if err != nil {
@@ -869,13 +884,21 @@ func (a *App) Mutate(ctx context.Context, req *app.AdmissionRequest) (*app.Mutat
 	return resp, nil
 }
 
-// Convert implements app.App and handles resource conversion requests
+// Convert implements app.App and handles resource conversion requests.
+// Each call that reaches a converter is wrapped in a span, see SetTracer.
 func (a *App) Convert(ctx context.Context, req app.ConversionRequest) (*app.RawObject, error) {
 	converter, ok := a.converters[req.SourceGVK.GroupKind().String()]
 	if !ok {
 		// Default conversion?
 		return nil, app.ErrNotImplemented
 	}
+	var span trace.Span
+	ctx, span = GetTracer().Start(ctx, spanNameConvert, trace.WithAttributes(
+		attrGroup.String(req.SourceGVK.Group),
+		attrKind.String(req.SourceGVK.Kind),
+		attrSourceVersion.String(req.SourceGVK.Version),
+		attrTargetVersion.String(req.TargetGVK.Version),
+	))
 	logger := conversionLoggerFromContext(ctx, req)
 	inflightLabels := prometheus.Labels{
 		"group":          req.SourceGVK.Group,
@@ -887,13 +910,18 @@ func (a *App) Convert(ctx context.Context, req app.ConversionRequest) (*app.RawO
 	start := time.Now()
 	srcAPIVersion, _ := req.SourceGVK.ToAPIVersionAndKind()
 	dstAPIVersion, _ := req.TargetGVK.ToAPIVersionAndKind()
-	converted, err := converter.Convert(k8s.RawKind{
-		Kind:       req.SourceGVK.Kind,
-		APIVersion: srcAPIVersion,
-		Group:      req.SourceGVK.Group,
-		Version:    req.SourceGVK.Version,
-		Raw:        req.Raw.Raw,
-	}, dstAPIVersion)
+	var converted []byte
+	err := func() (err error) {
+		defer func() { endSpan(span, err) }()
+		converted, err = converter.Convert(k8s.RawKind{
+			Kind:       req.SourceGVK.Kind,
+			APIVersion: srcAPIVersion,
+			Group:      req.SourceGVK.Group,
+			Version:    req.SourceGVK.Version,
+			Raw:        req.Raw.Raw,
+		}, dstAPIVersion)
+		return err
+	}()
 	a.conversionInflight.With(inflightLabels).Dec()
 	status := "success" //nolint:goconst
 	if err != nil {
