@@ -1,6 +1,6 @@
 module github.com/grafana/grafana-app-sdk/logging
 
-go 1.27.3
+go 1.27.5
 
 require (
 	go.opentelemetry.io/otel/trace v1.48.0
