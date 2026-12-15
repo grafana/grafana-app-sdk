@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	"github.com/grafana/grafana-app-sdk/app"
+	"github.com/grafana/grafana-app-sdk/k8s"
 	pluginv3 "github.com/grafana/grafana-app-sdk/plugin/genproto/grafana/plugin/v3"
 	"github.com/grafana/grafana-app-sdk/resource"
 )
@@ -285,6 +286,36 @@ func TestAdmissionAdapter_AdmissionReview(t *testing.T) {
 		}
 		if got := details.GetCauses()[0]; got.GetField() != "spec" || got.GetReason() != string(metav1.CauseTypeFieldValueRequired) {
 			t.Fatalf("unexpected cause: %+v", got)
+		}
+	})
+
+	t.Run("denies with the code and reason of an AdmissionError", func(t *testing.T) {
+		a := NewAdmissionAdapter(&admissionFakeApp{
+			managedKinds: []resource.Kind{testKind()},
+			validate: func(context.Context, *app.AdmissionRequest) error {
+				return k8s.NewAdmissionError(
+					errors.New("spec is required"), http.StatusUnprocessableEntity, string(metav1.StatusReasonInvalid))
+			},
+		})
+
+		req := newAdmissionReviewRequest(pluginv3.AdmissionReviewRequest_OPERATION_CREATE, marshalFoo(t, "foo1", "hello"), nil)
+
+		rsp, err := a.AdmissionReview(context.Background(), req)
+		if err != nil {
+			t.Fatalf("AdmissionReview returned error: %v", err)
+		}
+		if rsp.GetAllowed() {
+			t.Fatal("expected allowed=false")
+		}
+		status := rsp.GetError()
+		if status.GetCode() != http.StatusUnprocessableEntity {
+			t.Fatalf("unexpected code: %d", status.GetCode())
+		}
+		if status.GetReason() != string(metav1.StatusReasonInvalid) {
+			t.Fatalf("unexpected reason: %q", status.GetReason())
+		}
+		if status.GetMessage() != "spec is required" {
+			t.Fatalf("unexpected message: %q", status.GetMessage())
 		}
 	})
 

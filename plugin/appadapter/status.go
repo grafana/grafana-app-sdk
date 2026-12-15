@@ -6,12 +6,15 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	pluginv3 "github.com/grafana/grafana-app-sdk/plugin/genproto/grafana/plugin/v3"
+	"github.com/grafana/grafana-app-sdk/resource"
 )
 
 // toStatusResult converts err into a [pluginv3.StatusResult]. Errors which
 // implement [apierrors.APIStatus] (such as those returned by the k8s
 // apimachinery error helpers) keep their reason, code, and details so that
-// callers get a structured failure rather than an opaque message.
+// callers get a structured failure rather than an opaque message. Errors which
+// implement [resource.AdmissionError] keep their code and reason, as they do
+// when the SDK serves admission as a webhook.
 func toStatusResult(err error) *pluginv3.StatusResult {
 	r := &pluginv3.StatusResult{}
 	r.SetStatus("Failure")
@@ -19,6 +22,10 @@ func toStatusResult(err error) *pluginv3.StatusResult {
 	var apiStatus apierrors.APIStatus
 	if !errors.As(err, &apiStatus) {
 		r.SetMessage(err.Error())
+		if admissionErr, ok := errors.AsType[resource.AdmissionError](err); ok {
+			r.SetCode(int32(admissionErr.StatusCode())) //nolint:gosec
+			r.SetReason(admissionErr.Reason())
+		}
 		return r
 	}
 

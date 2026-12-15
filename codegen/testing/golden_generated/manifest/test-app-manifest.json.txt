@@ -256,7 +256,7 @@
                         },
                         "extensions": {
                             "provisioning": {
-                                "enabled": true
+                                "enabled": false
                             },
                             "ui": {
                                 "icon": "apps",
@@ -2163,6 +2163,16 @@
                         "get",
                         "list",
                         "watch"
+                    ]
+                }
+            ],
+            "delegatedAccessKinds": [
+                {
+                    "group": "foo.bar",
+                    "resource": "bars",
+                    "actions": [
+                        "create",
+                        "update"
                     ]
                 }
             ]

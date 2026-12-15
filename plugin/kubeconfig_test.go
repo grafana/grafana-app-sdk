@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -8,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/grafana/authlib/types"
+	"github.com/grafana/grafana-plugin-sdk-go/backend/auth"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/client-go/rest"
@@ -27,6 +30,10 @@ func TestTokenExchangeAudiences(t *testing.T) {
 				{Group: "other.test"},
 				{Group: "example.test"},
 			},
+			DelegatedAccessKinds: []app.KindPermission{
+				{Group: "delegated.test"},
+				{Group: "other.test"},
+			},
 		},
 	}
 	tests := []struct {
@@ -38,19 +45,19 @@ func TestTokenExchangeAudiences(t *testing.T) {
 		{
 			name:     "manifest audiences are preserved",
 			manifest: manifest,
-			want:     []string{"example.test", "grafana", "other.test"},
+			want:     []string{"example.test", "grafana", "other.test", "delegated.test"},
 		},
 		{
 			name:      "additional audience is appended",
 			manifest:  manifest,
 			additions: []string{"router.test"},
-			want:      []string{"example.test", "grafana", "other.test", "router.test"},
+			want:      []string{"example.test", "grafana", "other.test", "delegated.test", "router.test"},
 		},
 		{
 			name:      "duplicate and empty additions are ignored",
 			manifest:  manifest,
-			additions: []string{"other.test", "router.test", "", "router.test"},
-			want:      []string{"example.test", "grafana", "other.test", "router.test"},
+			additions: []string{"other.test", "delegated.test", "router.test", "", "router.test"},
+			want:      []string{"example.test", "grafana", "other.test", "delegated.test", "router.test"},
 		},
 		{
 			name: "empty manifest group retains existing behavior",
@@ -73,12 +80,12 @@ func TestTokenExchangeAudiences(t *testing.T) {
 // legacyAPIAccessEnvVars are the names the API access variables replace,
 // which the plugin SDK still reads when the new names are unset.
 var legacyAPIAccessEnvVars = map[string]string{ //nolint:gosec // variable names, not credentials
-	EnvVarAPIAccessRouterURL:        "API_ACCESS_ROUTER_URL",
-	EnvVarAPIAccessCAFile:           "API_ACCESS_CA_FILE",
-	EnvVarAPIAccessInsecureTLS:      "API_ACCESS_INSECURE_TLS",
-	EnvVarAPIAccessCAPToken:         "API_ACCESS_CAP_TOKEN",
-	EnvVarAPIAccessTokenExchangeURL: "API_ACCESS_TOKEN_EXCHANGE_URL",
-	EnvVarAPIAccessBearerToken:      "API_ACCESS_BEARER_TOKEN",
+	auth.EnvVarAPIAccessRouterURL:        "API_ACCESS_ROUTER_URL",
+	auth.EnvVarAPIAccessCAFile:           "API_ACCESS_CA_FILE",
+	auth.EnvVarAPIAccessInsecureTLS:      "API_ACCESS_INSECURE_TLS",
+	auth.EnvVarAPIAccessCAPToken:         "API_ACCESS_CAP_TOKEN",
+	auth.EnvVarAPIAccessTokenExchangeURL: "API_ACCESS_TOKEN_EXCHANGE_URL",
+	auth.EnvVarAPIAccessBearerToken:      "API_ACCESS_BEARER_TOKEN",
 }
 
 func setKubeConfigEnv(t *testing.T) {
@@ -87,7 +94,7 @@ func setKubeConfigEnv(t *testing.T) {
 		t.Setenv(key, "")
 		t.Setenv(legacy, "")
 	}
-	t.Setenv(EnvVarAPIAccessRouterURL, "https://router.test")
+	t.Setenv(auth.EnvVarAPIAccessRouterURL, "https://router.test")
 }
 
 func TestBuildKubeConfigWithOptions(t *testing.T) {
@@ -99,17 +106,17 @@ func TestBuildKubeConfigWithOptions(t *testing.T) {
 	}{
 		{
 			name: "bearer authentication",
-			env:  map[string]string{EnvVarAPIAccessBearerToken: "test-token"},
+			env:  map[string]string{auth.EnvVarAPIAccessBearerToken: "test-token"},
 			want: &rest.Config{Host: "https://router.test", APIPath: "/apis", BearerToken: "test-token"},
 		},
 		{
 			name: "CA file is preserved",
-			env:  map[string]string{EnvVarAPIAccessBearerToken: "test-token", EnvVarAPIAccessCAFile: "/example/ca.pem"},
+			env:  map[string]string{auth.EnvVarAPIAccessBearerToken: "test-token", auth.EnvVarAPIAccessCAFile: "/example/ca.pem"},
 			want: &rest.Config{Host: "https://router.test", APIPath: "/apis", BearerToken: "test-token", TLSClientConfig: rest.TLSClientConfig{CAFile: "/example/ca.pem"}},
 		},
 		{
 			name: "insecure TLS is preserved",
-			env:  map[string]string{EnvVarAPIAccessBearerToken: "test-token", EnvVarAPIAccessInsecureTLS: "true"},
+			env:  map[string]string{auth.EnvVarAPIAccessBearerToken: "test-token", auth.EnvVarAPIAccessInsecureTLS: "true"},
 			want: &rest.Config{Host: "https://router.test", APIPath: "/apis", BearerToken: "test-token", TLSClientConfig: rest.TLSClientConfig{Insecure: true}},
 		},
 		{
@@ -118,22 +125,22 @@ func TestBuildKubeConfigWithOptions(t *testing.T) {
 		},
 		{
 			name:    "partial exchange credentials do not fall back to bearer",
-			env:     map[string]string{EnvVarAPIAccessCAPToken: "test-cap", EnvVarAPIAccessBearerToken: "test-token"},
-			wantErr: "TokenExchangeURL and Token are required when ExchangerFunc is not set",
+			env:     map[string]string{auth.EnvVarAPIAccessCAPToken: "test-cap", auth.EnvVarAPIAccessBearerToken: "test-token"},
+			wantErr: "token exchange: GF_API_ACCESS_CAP_TOKEN is set but GF_API_ACCESS_TOKEN_EXCHANGE_URL is not",
 		},
 		{
 			name: "legacy names are still read",
-			env:  map[string]string{EnvVarAPIAccessRouterURL: "", "API_ACCESS_ROUTER_URL": "https://legacy.test", "API_ACCESS_BEARER_TOKEN": "test-token", "API_ACCESS_CA_FILE": "/example/ca.pem"},
+			env:  map[string]string{auth.EnvVarAPIAccessRouterURL: "", "API_ACCESS_ROUTER_URL": "https://legacy.test", "API_ACCESS_BEARER_TOKEN": "test-token", "API_ACCESS_CA_FILE": "/example/ca.pem"},
 			want: &rest.Config{Host: "https://legacy.test", APIPath: "/apis", BearerToken: "test-token", TLSClientConfig: rest.TLSClientConfig{CAFile: "/example/ca.pem"}},
 		},
 		{
 			name: "new names take precedence over legacy names",
-			env:  map[string]string{"API_ACCESS_ROUTER_URL": "https://legacy.test", EnvVarAPIAccessBearerToken: "test-token", "API_ACCESS_BEARER_TOKEN": "legacy-token"},
+			env:  map[string]string{"API_ACCESS_ROUTER_URL": "https://legacy.test", auth.EnvVarAPIAccessBearerToken: "test-token", "API_ACCESS_BEARER_TOKEN": "legacy-token"},
 			want: &rest.Config{Host: "https://router.test", APIPath: "/apis", BearerToken: "test-token"},
 		},
 		{
 			name:    "missing URL",
-			env:     map[string]string{EnvVarAPIAccessRouterURL: ""},
+			env:     map[string]string{auth.EnvVarAPIAccessRouterURL: ""},
 			wantErr: "no url provided: set GF_API_ACCESS_ROUTER_URL",
 		},
 	}
@@ -209,9 +216,9 @@ func TestBuildKubeConfigWithOptions_TokenExchange(t *testing.T) {
 				w.WriteHeader(http.StatusOK)
 			}))
 			defer backend.Close()
-			t.Setenv(EnvVarAPIAccessRouterURL, backend.URL)
-			t.Setenv(EnvVarAPIAccessTokenExchangeURL, signer.URL)
-			t.Setenv(EnvVarAPIAccessCAPToken, "test-cap")
+			t.Setenv(auth.EnvVarAPIAccessRouterURL, backend.URL)
+			t.Setenv(auth.EnvVarAPIAccessTokenExchangeURL, signer.URL)
+			t.Setenv(auth.EnvVarAPIAccessCAPToken, "test-cap")
 
 			cfg, err := BuildKubeConfigWithOptions(app.ManifestData{Group: "example.test"}, KubeConfigOptions{AdditionalTokenAudiences: tt.additions})
 			require.NoError(t, err)
@@ -232,49 +239,167 @@ func TestBuildKubeConfigWithOptions_TokenExchange(t *testing.T) {
 	}
 }
 
+// kubeConfigCaller is a caller's AuthInfo, as the plugin SDK gives a handler.
+type kubeConfigCaller struct {
+	types.AuthInfo
+	accessToken, idToken, namespace string
+}
+
+func (c kubeConfigCaller) GetAccessToken() string { return c.accessToken }
+func (c kubeConfigCaller) GetIDToken() string     { return c.idToken }
+func (c kubeConfigCaller) GetNamespace() string   { return c.namespace }
+
 func TestBuildKubeConfigWithOptions_ExchangesOnBehalfOfCaller(t *testing.T) {
+	scopedWildcard, err := auth.WithRequestNamespace(types.WithAuthInfo(context.Background(), kubeConfigCaller{accessToken: "caller-access-token", namespace: "*"}), "stacks-2")
+	require.NoError(t, err)
+	scopedBackground, err := auth.WithRequestNamespace(context.Background(), "stacks-2")
+	require.NoError(t, err)
+	// What the plugin SDK makes of a plugin protocol v2 call that has no token.
+	unauthenticated, err := auth.NewRequestAuthenticator(auth.Settings{}).AuthenticateHeader(context.Background(), "stacks-1", "")
+	require.NoError(t, err)
+	unverified, err := auth.NewRequestAuthenticator(auth.Settings{}).AuthenticateHeader(context.Background(), "stacks-1", "unverified-access-token")
+	require.NoError(t, err)
+
 	tests := []struct {
 		name             string
-		idToken          string
+		ctx              context.Context
 		wantSubjectToken string
+		wantNamespace    string
+		wantErr          string
+		denyExchange     bool
 	}{
-		{name: "with caller", idToken: "caller-id-token", wantSubjectToken: "caller-id-token"},
-		{name: "without caller"},
+		{
+			name:             "with caller",
+			ctx:              types.WithAuthInfo(context.Background(), kubeConfigCaller{accessToken: "caller-access-token", namespace: "stacks-1"}),
+			wantSubjectToken: "caller-access-token",
+			wantNamespace:    "stacks-1",
+		},
+		{
+			name:             "caller access token takes precedence over ID tokens",
+			ctx:              k8s.ContextWithIDToken(types.WithAuthInfo(context.Background(), kubeConfigCaller{accessToken: "caller-access-token", idToken: "auth-info-id-token", namespace: "stacks-1"}), "legacy-id-token"),
+			wantSubjectToken: "caller-access-token",
+			wantNamespace:    "stacks-1",
+		},
+		{
+			name:             "caller AuthInfo can supply an ID token",
+			ctx:              types.WithAuthInfo(context.Background(), kubeConfigCaller{idToken: "caller-id-token", namespace: "stacks-1"}),
+			wantSubjectToken: "caller-id-token",
+			wantNamespace:    "stacks-1",
+		},
+		{
+			name:          "without caller, as the plugin's own work, acts as the plugin",
+			ctx:           context.Background(),
+			wantNamespace: "*",
+		},
+		{
+			name:          "background work preserves an explicit namespace",
+			ctx:           scopedBackground,
+			wantNamespace: "stacks-2",
+		},
+		{
+			name:          "a plugin request without caller acts as the plugin",
+			ctx:           unauthenticated,
+			wantNamespace: "stacks-1",
+		},
+		{
+			name:    "a caller without a usable token never falls back to the plugin",
+			ctx:     types.WithAuthInfo(context.Background(), kubeConfigCaller{namespace: "stacks-1"}),
+			wantErr: auth.ErrNoCaller.Error(),
+		},
+		{
+			name:    "an unverified caller token never falls back to the plugin",
+			ctx:     unverified,
+			wantErr: auth.ErrNoCaller.Error(),
+		},
+		{
+			name:    "request namespace must be covered by the caller",
+			ctx:     types.WithAuthInfo(scopedBackground, kubeConfigCaller{accessToken: "caller-access-token", namespace: "stacks-1"}),
+			wantErr: auth.ErrNamespace.Error(),
+		},
+		{
+			name:             "a denied caller exchange never retries as the plugin",
+			ctx:              types.WithAuthInfo(context.Background(), kubeConfigCaller{accessToken: "caller-access-token", namespace: "stacks-1"}),
+			wantSubjectToken: "caller-access-token",
+			wantNamespace:    "stacks-1",
+			wantErr:          "caller exchange denied",
+			denyExchange:     true,
+		},
+		{
+			name:    "a legacy ID token is refused, not dropped",
+			ctx:     k8s.ContextWithIDToken(context.Background(), "caller-id-token"),
+			wantErr: errLegacyIDToken.Error(),
+		},
+		{
+			name:             "a scoped wildcard caller retains its identity",
+			ctx:              scopedWildcard,
+			wantSubjectToken: "caller-access-token",
+			wantNamespace:    "stacks-2",
+		},
+		{
+			// k8s.NewTokenExchangeRestConfig exchanges for "*" here.
+			name:    "a caller for every namespace needs a request namespace",
+			ctx:     types.WithAuthInfo(context.Background(), kubeConfigCaller{accessToken: "caller-access-token", namespace: "*"}),
+			wantErr: auth.ErrNamespace.Error(),
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			setKubeConfigEnv(t)
-			var gotSubjectToken string
+			var exchanges atomic.Int32
+			var gotSubjectToken, gotNamespace string
 			signer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				exchanges.Add(1)
 				var body struct {
 					SubjectToken string `json:"subjectToken"`
+					Namespace    string `json:"namespace"`
 				}
 				assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-				gotSubjectToken = body.SubjectToken
+				gotSubjectToken, gotNamespace = body.SubjectToken, body.Namespace
+				if tt.denyExchange {
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = io.WriteString(w, `{"error":"caller exchange denied"}`)
+					return
+				}
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = io.WriteString(w, `{"data":{"token":"test-access-token"}}`)
 			}))
 			defer signer.Close()
+			var resourceCalls atomic.Int32
 			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				resourceCalls.Add(1)
 				w.WriteHeader(http.StatusOK)
 			}))
 			defer backend.Close()
-			t.Setenv(EnvVarAPIAccessRouterURL, backend.URL)
-			t.Setenv(EnvVarAPIAccessTokenExchangeURL, signer.URL)
-			t.Setenv(EnvVarAPIAccessCAPToken, "test-cap")
+			t.Setenv(auth.EnvVarAPIAccessRouterURL, backend.URL)
+			t.Setenv(auth.EnvVarAPIAccessTokenExchangeURL, signer.URL)
+			t.Setenv(auth.EnvVarAPIAccessCAPToken, "test-cap")
 
 			cfg, err := BuildKubeConfigWithOptions(app.ManifestData{Group: "example.test"}, KubeConfigOptions{})
 			require.NoError(t, err)
 			client, err := rest.HTTPClientFor(cfg)
 			require.NoError(t, err)
-			ctx := k8s.ContextWithIDToken(t.Context(), tt.idToken)
-			request, err := http.NewRequestWithContext(ctx, http.MethodGet, backend.URL+"/apis/example.test/v1/examples", nil)
+			request, err := http.NewRequestWithContext(tt.ctx, http.MethodGet, backend.URL+"/apis/example.test/v1/examples", nil)
 			require.NoError(t, err)
 			response, err := client.Do(request)
+			assert.True(t, request.Context() == tt.ctx, "the original request context is unchanged")
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				if tt.denyExchange {
+					assert.Equal(t, int32(1), exchanges.Load(), "no retry with the plugin's identity")
+					assert.Equal(t, tt.wantSubjectToken, gotSubjectToken)
+					assert.Equal(t, tt.wantNamespace, gotNamespace)
+				} else {
+					assert.Zero(t, exchanges.Load(), "no token is asked for")
+				}
+				assert.Zero(t, resourceCalls.Load(), "and nothing is sent")
+				return
+			}
 			require.NoError(t, err)
 			defer func() { _ = response.Body.Close() }()
 
 			assert.Equal(t, tt.wantSubjectToken, gotSubjectToken)
+			assert.Equal(t, tt.wantNamespace, gotNamespace)
+			assert.Equal(t, int32(1), resourceCalls.Load())
 		})
 	}
 }

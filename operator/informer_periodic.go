@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"sync"
 	"time"
 
@@ -27,7 +28,28 @@ type PeriodicListOptions struct {
 }
 
 // NewPeriodicList offers scheduled delivery of full objects from a paginated LIST.
+// When built for plain handlers through BuildInformer, it applies
+// WatchResyncOptions.Ignore to the current object. Objects being deleted still
+// reach the handler.
 func NewPeriodicList(defaults PeriodicListOptions) InformerMechanism {
+	return newPeriodicList(defaults, func(lister *clientLister) periodicListDelivery {
+		return completeListDelivery(lister)
+	})
+}
+
+// NewStreamingPeriodicList offers scheduled full-object delivery one page at a
+// time. It dispatches each page through Add before requesting the next and
+// reports synced once the first complete sweep has been dispatched. A failure
+// on a later page leaves earlier deliveries in place. A retry starts at the
+// first page, so handlers may receive the same objects again.
+// It applies WatchResyncOptions.Ignore the same way as NewPeriodicList.
+func NewStreamingPeriodicList(defaults PeriodicListOptions) InformerMechanism {
+	return newPeriodicList(defaults, func(lister *clientLister) periodicListDelivery {
+		return lister.stream
+	})
+}
+
+func newPeriodicList(defaults PeriodicListOptions, deliveryFor func(*clientLister) periodicListDelivery) InformerMechanism {
 	return NewInformerMechanism(periodicWatchOptions(WatchDetailFullObject), func(
 		kind resource.Kind, clients resource.ClientGenerator, opts InformerOptions,
 	) (Informer, error) {
@@ -35,7 +57,14 @@ func NewPeriodicList(defaults PeriodicListOptions) InformerMechanism {
 		if err != nil {
 			return nil, err
 		}
-		return NewPeriodicInformer(kind, lister, periodicOptions(opts, defaults))
+		informer, err := newPeriodicInformer(kind, deliveryFor(lister), periodicOptions(opts, defaults), WatchDetailFullObject)
+		if err != nil {
+			return nil, err
+		}
+		if resync := opts.WatchNeeds.Resync; resync != nil && opts.handlerMode == plainInformerHandler && !opts.DisableResyncIgnore {
+			informer.ignore = resync.Ignore
+		}
+		return informer, nil
 	})
 }
 
@@ -64,13 +93,16 @@ type PeriodicInformerOptions struct {
 	ErrorHandler   func(context.Context, error)
 }
 
-// PeriodicInformer performs one complete LIST at a time and dispatches every
-// object through Add. Objects removed between sweeps generate no delete event.
+type periodicListDelivery func(context.Context, func([]resource.Object) error) error
+
+// PeriodicInformer runs one LIST sweep at a time and dispatches objects
+// through Add. Objects removed between sweeps generate no delete event.
 type PeriodicInformer struct {
 	kind   resource.Kind
-	lister ResourceLister
+	list   periodicListDelivery
 	opts   PeriodicInformerOptions
 	detail WatchDetail
+	ignore WatchIgnoreFunc
 
 	mu       sync.Mutex
 	handlers []ResourceWatcher
@@ -81,16 +113,16 @@ type PeriodicInformer struct {
 
 // NewPeriodicInformer creates an informer whose lister returns full objects.
 func NewPeriodicInformer(kind resource.Kind, lister ResourceLister, opts PeriodicInformerOptions) (*PeriodicInformer, error) {
-	return newPeriodicInformer(kind, lister, opts, WatchDetailFullObject)
+	return newPeriodicInformer(kind, completeListDelivery(lister), opts, WatchDetailFullObject)
 }
 
 // NewIdentityPeriodicInformer delivers identities from a complete scheduled LIST.
 func NewIdentityPeriodicInformer(kind resource.Kind, lister ResourceLister, opts PeriodicInformerOptions) (*PeriodicInformer, error) {
-	return newPeriodicInformer(kind, lister, opts, WatchDetailIdentity)
+	return newPeriodicInformer(kind, completeListDelivery(lister), opts, WatchDetailIdentity)
 }
 
-func newPeriodicInformer(kind resource.Kind, lister ResourceLister, opts PeriodicInformerOptions, detail WatchDetail) (*PeriodicInformer, error) {
-	if kind.Schema == nil || lister == nil {
+func newPeriodicInformer(kind resource.Kind, list periodicListDelivery, opts PeriodicInformerOptions, detail WatchDetail) (*PeriodicInformer, error) {
+	if kind.Schema == nil || list == nil {
 		return nil, errors.New("periodic informer requires a kind and lister")
 	}
 	if opts.ResyncInterval <= 0 {
@@ -102,8 +134,21 @@ func newPeriodicInformer(kind resource.Kind, lister ResourceLister, opts Periodi
 	if opts.ErrorHandler == nil {
 		opts.ErrorHandler = DefaultErrorHandler
 	}
-	return &PeriodicInformer{kind: kind, lister: lister, opts: opts, detail: detail,
+	return &PeriodicInformer{kind: kind, list: list, opts: opts, detail: detail,
 		synced: make(chan struct{}), stopped: make(chan struct{})}, nil
+}
+
+func completeListDelivery(lister ResourceLister) periodicListDelivery {
+	if lister == nil {
+		return nil
+	}
+	return func(ctx context.Context, deliver func([]resource.Object) error) error {
+		objects, _, err := lister.List(ctx)
+		if err != nil {
+			return err
+		}
+		return deliver(objects)
+	}
 }
 
 func (p *PeriodicInformer) WatchOptions() WatchOptions { return periodicWatchOptions(p.detail) }
@@ -187,15 +232,32 @@ func (p *PeriodicInformer) Run(ctx context.Context) error {
 }
 
 func (p *PeriodicInformer) sweep(ctx context.Context) error {
-	objects, _, err := p.lister.List(ctx)
+	deliveryCtx := ContextWithDelivery(ctx, DeliveryRelist)
+	if !p.HasSynced() {
+		deliveryCtx = contextWithInitialList(deliveryCtx)
+	}
+	err := p.list(ctx, func(objects []resource.Object) error {
+		return p.dispatch(deliveryCtx, objects)
+	})
 	if err != nil {
 		return fmt.Errorf("periodic LIST: %w", err)
 	}
-	ctx = ContextWithDelivery(ctx, DeliveryRelist)
-	if !p.HasSynced() {
-		ctx = contextWithInitialList(ctx)
-	}
+	return nil
+}
+
+func (p *PeriodicInformer) dispatch(ctx context.Context, objects []resource.Object) error {
 	for _, obj := range objects {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		value := reflect.ValueOf(obj)
+		if obj == nil || (value.Kind() == reflect.Pointer && value.IsNil()) {
+			p.opts.ErrorHandler(ctx, ErrNilObject)
+			continue
+		}
+		if p.ignore.Ignores(obj) {
+			continue
+		}
 		for _, handler := range p.handlers {
 			if err := ctx.Err(); err != nil {
 				return err

@@ -68,7 +68,7 @@ func (a *deprecatedRouteAdapter) CallRoute(req *pluginv3.CallRouteRequest, strea
 		FullIdentifier: customReq.ResourceIdentifier,
 	}
 
-	if parent := req.GetParent(); parent != nil {
+	if parent := req.GetResource(); parent != nil {
 		customReq.Parent = &app.RawObject{
 			Raw: parent.GetRaw(),
 		}
@@ -115,14 +115,8 @@ func (a *routeAdapter) CallRoute(req *pluginv3.CallRouteRequest, stream grpc.Ser
 	if err != nil {
 		return sendError(stream, int32(http.StatusBadRequest), err.Error())
 	}
-	info := &resource.RouteRequestInfo{FullIdentifier: resource.FullIdentifier{
-		Group:     req.GetGroup(),
-		Version:   req.GetVersion(),
-		Namespace: req.GetNamespace(),
-	}}
-	if parent := req.GetParent(); parent != nil {
-		info.Plural = parent.GetResource()
-		info.Name = parent.GetName()
+	info := &resource.RouteRequestInfo{FullIdentifier: routeResourceIdentifier(req)}
+	if parent := req.GetResource(); parent != nil {
 		info.ResourceVersion = parent.GetRv()
 		info.Parent = parent.GetRaw()
 		if values := parent.GetDecryptedSecureValues(); len(values) > 0 {
@@ -154,7 +148,8 @@ func routeResourceIdentifier(req *pluginv3.CallRouteRequest) resource.FullIdenti
 		Version:   req.GetVersion(),
 		Namespace: req.GetNamespace(),
 	}
-	if parent := req.GetParent(); parent != nil {
+	if parent := req.GetResource(); parent != nil {
+		id.Kind = parent.GetKind()
 		id.Plural = parent.GetResource()
 		id.Name = parent.GetName()
 	}

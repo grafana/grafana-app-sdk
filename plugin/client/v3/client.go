@@ -1,8 +1,7 @@
 // Package v3 defines the clients a host uses to call plugin protocol v3
 // services. grpcplugin.NewClientV3 and grpcplugin.WithAuthentication return
-// implementations that authenticate each request as its caller, so the
-// methods take no gRPC call options. NewLazyClient resolves a plugin's client
-// from a ClientLoader on each request.
+// implementations that authenticate resource requests as their caller, so the
+// methods take no gRPC call options. CollectMetrics requires no authentication.
 //
 // Unlike protocol v2, v3 requests carry no plugin context (the plugin's
 // instance settings), and plugins serve every tenant from one process, so
@@ -44,6 +43,24 @@ type RouteClient interface {
 	CallRoute(ctx context.Context, in *pluginv3.CallRouteRequest) (grpc.ServerStreamingClient[pluginv3.CallRouteResponse], error)
 }
 
+// DataClient streams query results from a plugin's data service.
+//
+// Experimental: Plugin protocol v3 is a work in progress and may change or be
+// removed without notice.
+type DataClient interface {
+	QueryChunkedData(ctx context.Context, in *pluginv3.QueryChunkedDataRequest) (grpc.ServerStreamingClient[pluginv3.QueryChunkedDataResponse], error)
+}
+
+// DiagnosticsClient calls a plugin's health and process-wide metrics services.
+// CollectMetrics requires no caller identity or token exchange.
+//
+// Experimental: Plugin protocol v3 is a work in progress and may change or be
+// removed without notice.
+type DiagnosticsClient interface {
+	CheckHealth(ctx context.Context, in *pluginv3.CheckHealthRequest) (*pluginv3.CheckHealthResponse, error)
+	CollectMetrics(ctx context.Context, in *pluginv3.CollectMetricsRequest) (*pluginv3.CollectMetricsResponse, error)
+}
+
 // Client calls all of a plugin's v3 services.
 //
 // Experimental: Plugin protocol v3 is a work in progress and may change or be
@@ -52,4 +69,6 @@ type Client interface {
 	AdmissionClient
 	ConversionClient
 	RouteClient
+	DataClient
+	DiagnosticsClient
 }

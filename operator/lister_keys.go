@@ -41,7 +41,7 @@ func NewPeriodicKeysList(factory KeyListerFactory, defaults PeriodicListOptions)
 		if err != nil {
 			return nil, err
 		}
-		return newPeriodicInformer(kind, lister, periodicOptions(opts, defaults), WatchDetailIdentity)
+		return NewIdentityPeriodicInformer(kind, lister, periodicOptions(opts, defaults))
 	})
 }
 

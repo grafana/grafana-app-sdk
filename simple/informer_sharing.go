@@ -33,15 +33,25 @@ type sharedWatch struct {
 func (s *sharedWatches) register(
 	key string, req operator.InformerRequest, add func(operator.Informer, string) error,
 ) error {
-	informer, err := operator.BuildInformer(req)
+	choice, err := operator.BuildInformerWithSelection(req)
 	if err != nil {
 		return err
 	}
 	// Snapshot both sides: callers may reuse and mutate the channel pointers for a later registration.
 	entry := sharedWatch{needs: req.Options.WatchNeeds.WithDefaults()}
-	entry.provided, entry.stated = operator.InformerWatchOptions(informer)
+	entry.provided, entry.stated = operator.InformerWatchOptions(choice.Informer)
 	entry.provided = entry.provided.WithDefaults()
 
+	if err := s.addInformer(key, entry, choice.Informer, add); err != nil {
+		return err
+	}
+	choice.ReportSelection(req.Kind, req.OnInformerSelected)
+	return nil
+}
+
+func (s *sharedWatches) addInformer(
+	key string, entry sharedWatch, informer operator.Informer, add func(operator.Informer, string) error,
+) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, existing := range s.byKey[key] {

@@ -207,7 +207,9 @@ func (b *BusInformerWithRecovery) run(parent context.Context) error {
 }
 
 func (b *BusInformerWithRecovery) startSubscription(ctx context.Context, cancel context.CancelCauseFunc, workers *sync.WaitGroup) (resourcebus.Subscription, error) {
-	hooks := busSubscriptionHooks{onReconnect: b.requestRelist, onOverflow: b.requestRateLimitedRelist}
+	hooks := busSubscriptionHooks{
+		onReconnect: b.requestRelist, onOverflow: b.requestRateLimitedRelist, onTerminalError: cancel,
+	}
 	if !b.opts.AllowDegradedStart {
 		return b.subscribe(ctx, hooks)
 	}
@@ -247,8 +249,6 @@ func (b *BusInformerWithRecovery) initialList(ctx context.Context) error {
 			}
 			close(b.synced)
 			return nil
-		case subscriptionRejected(err):
-			return err
 		case ctx.Err() != nil:
 			return ctx.Err()
 		}
@@ -277,8 +277,6 @@ func (b *BusInformerWithRecovery) watch(ctx context.Context) error {
 		switch {
 		case ctx.Err() != nil:
 			return ctx.Err()
-		case subscriptionRejected(err):
-			return err
 		case err != nil:
 			b.reportError(ctx, err)
 			delay = busRetryInterval
