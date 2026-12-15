@@ -256,6 +256,9 @@ type CustomRoute struct {
 	Authz *CustomRouteAuthz `json:"authz,omitempty"`
 	// AllowMissingParent serves the route of an object even when no object is stored under its name.
 	AllowMissingParent bool `json:"allowMissingParent,omitempty"`
+	// LongRunning declares that the route's requests may last as long as a watch, so the host's
+	// request timeout does not end them.
+	LongRunning bool `json:"longRunning,omitempty"`
 }
 
 // ID is the identifier of the route: its operationId, or else its deprecated name.

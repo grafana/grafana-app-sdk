@@ -289,7 +289,7 @@ func TestApp_WatchOptions(t *testing.T) {
 		assert.Nil(t, needs["Hourly"].Live)
 	})
 
-	// Mirrors the worked example in docs/writing-a-reconciler.md, so the walk-through there cannot drift.
+	// Mirrors the worked example in https://github.com/grafana/grafana-app-sdk/blob/v0.63.7/docs/writing-a-reconciler.md#how-a-mechanism-is-chosen.
 	t.Run("the documented example selects as documented", func(t *testing.T) {
 		served := map[string]string{}
 		record := func(mechanism string) InformerSupplier {

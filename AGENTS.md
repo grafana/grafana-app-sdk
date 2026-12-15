@@ -899,7 +899,7 @@ The codebase is actively being optimized for production scale (10k-50k resources
 
 **Breaking changes**: May occur in minor versions
 
-**Migration guides**: `/docs/migrations/README.md`
+**Migration guides**: `/docs/migrations/README.md` (the only docs kept in this repo; add a guide here for each breaking release)
 
 **Retracted versions**:
 - v0.20.0 (binary build errors)
@@ -915,11 +915,13 @@ The codebase is actively being optimized for production scale (10k-50k resources
 ### Additional Resources
 
 **Essential Documentation**:
-- Tutorial: `/docs/tutorials/issue-tracker/README.md` (start here!)
-- Reconcilers: `/docs/writing-a-reconciler.md`
-- Admission control: `/docs/admission-control.md`
-- CUE kinds: `/docs/custom-kinds/writing-kinds.md`
-- Code generation: `/docs/code-generation.md`
+- Developer guide (current docs, start here): https://github.com/grafana/deployment_tools/blob/master/docs/grafana-app-platform/developer-guide/index.md
+- Previous SDK docs (no longer maintained, may be out of date): https://github.com/grafana/grafana-app-sdk/tree/v0.63.7/docs
+  - Tutorial: `tutorials/issue-tracker/README.md`
+  - Reconcilers: `writing-a-reconciler.md`
+  - Admission control: `admission-control.md`
+  - CUE kinds: `custom-kinds/writing-kinds.md`
+  - Code generation: `code-generation.md`
 
 **Community**:
 - GitHub: https://github.com/grafana/grafana-app-sdk

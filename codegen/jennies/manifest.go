@@ -904,7 +904,7 @@ func toKindPermissionActions(actions []string) []app.KindPermissionAction {
 // explicitly-declared extensions plus any extensions derived from the route's authz section.
 // It returns nil if the route has no extensions.
 func customRouteExtensions(route codegen.CustomRoute) spec.Extensions {
-	if len(route.Extensions) == 0 && route.Authz == nil && !route.AllowMissingParent {
+	if len(route.Extensions) == 0 && route.Authz == nil && !route.AllowMissingParent && !route.LongRunning {
 		return nil
 	}
 	extensions := make(spec.Extensions, len(route.Extensions))
@@ -920,6 +920,9 @@ func customRouteExtensions(route codegen.CustomRoute) spec.Extensions {
 	}
 	if route.AllowMissingParent {
 		extensions[sdkroutes.ExtensionAllowMissingParent] = true
+	}
+	if route.LongRunning {
+		extensions[sdkroutes.ExtensionLongRunning] = true
 	}
 	return extensions
 }

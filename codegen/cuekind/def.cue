@@ -212,6 +212,12 @@ SchemaWithOperatorState: Schema & {
 	// the app answers itself, or whose object only exists once it is written. It is emitted as
 	// the openAPI extension x-grafana-allow-missing-parent.
 	allowMissingParent?: bool
+	// longRunning declares that the route's requests may last as long as a watch, so the host's
+	// request timeout does not end them. It is for a route that streams its response or waits for
+	// longer than the timeout, which is 60 seconds in Grafana. Such a route should send its response
+	// headers as soon as it starts, since a proxy in front of the host may bound how long it waits
+	// for them. It is emitted as the openAPI extension x-grafana-long-running.
+	longRunning?: bool
 }
 #ProxyTarget: {
 	// The path and method come from the operation, not the proxy target.

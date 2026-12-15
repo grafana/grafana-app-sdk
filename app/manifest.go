@@ -36,6 +36,10 @@ const (
 	// route is served even when no object is stored under the name in its path.
 	OpenAPIExtensionAllowMissingParent = "x-grafana-allow-missing-parent"
 
+	// OpenAPIExtensionLongRunning declares, on a route operation, that its requests may last as
+	// long as a watch, so the host's request timeout does not end them. Its value is a boolean.
+	OpenAPIExtensionLongRunning = "x-grafana-long-running"
+
 	// OpenAPIExtensionProxy declares the plugin proxy target of an operation.
 	OpenAPIExtensionProxy = "x-grafana-proxy"
 
