@@ -593,8 +593,8 @@ func TestWatchMetadataRoundTrips(t *testing.T) {
 			Scope: "Namespaced",
 			Watch: &app.ManifestVersionKindWatch{
 				Metadata: &app.ManifestVersionKindWatchMetadata{
-					Labels:            []string{"app"},
-					Annotations:       []string{"watchapp.grafana.app/paused"},
+					Labels:      []string{"app"},
+					Annotations: []string{"watchapp.grafana.app/paused"},
 					Finalizers:  []string{"watchapp.grafana.app/finalizer"},
 				},
 			},
