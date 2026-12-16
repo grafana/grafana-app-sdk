@@ -1223,11 +1223,8 @@
                                                                                 "type": "array"
                                                                             },
                                                                             "finalizers": {
-                                                                                "description": "finalizers are the metadata.finalizers values to announce.",
-                                                                                "items": {
-                                                                                    "type": "string"
-                                                                                },
-                                                                                "type": "array"
+                                                                                "description": "finalizers announces the object's whole finalizer list.",
+                                                                                "type": "boolean"
                                                                             },
                                                                             "labels": {
                                                                                 "description": "labels are the metadata.labels keys to announce.",

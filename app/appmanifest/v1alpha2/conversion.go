@@ -61,7 +61,7 @@ func (s *AppManifestSpec) ToManifestData() (app.ManifestData, error) {
 					k.Watch.Metadata = &app.ManifestVersionKindWatchMetadata{
 						Labels:      md.Labels,
 						Annotations: md.Annotations,
-						Finalizers:  md.Finalizers,
+						Finalizers:  md.Finalizers != nil && *md.Finalizers,
 					}
 				}
 			}
@@ -432,7 +432,9 @@ func SpecFromManifestData(data app.ManifestData) (*AppManifestSpec, error) {
 					k.Watch.Metadata = &AppManifestManifestVersionKindWatchMetadata{
 						Labels:      md.Labels,
 						Annotations: md.Annotations,
-						Finalizers:  md.Finalizers,
+					}
+					if md.Finalizers {
+						k.Watch.Metadata.Finalizers = new(true)
 					}
 				}
 			}

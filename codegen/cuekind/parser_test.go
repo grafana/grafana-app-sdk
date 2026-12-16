@@ -465,7 +465,7 @@ func TestParseManifestWatchMetadata(t *testing.T) {
 				metadata: {
 					labels: ["app", "tier"]
 					annotations: ["watch-app.grafana.app/paused"]
-					finalizers: ["watch-app.grafana.app/finalizer"]
+					finalizers: true
 				}
 			}
 		}]
@@ -482,7 +482,7 @@ func TestParseManifestWatchMetadata(t *testing.T) {
 	require.NotNil(t, kinds[0].Watch.Metadata)
 	assert.Equal(t, []string{"app", "tier"}, kinds[0].Watch.Metadata.Labels)
 	assert.Equal(t, []string{"watch-app.grafana.app/paused"}, kinds[0].Watch.Metadata.Annotations)
-	assert.Equal(t, []string{"watch-app.grafana.app/finalizer"}, kinds[0].Watch.Metadata.Finalizers)
+	assert.True(t, kinds[0].Watch.Metadata.Finalizers)
 }
 
 // Baseline fields are always sent, so the allowlist cannot name them.

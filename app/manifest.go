@@ -690,9 +690,10 @@ type ManifestVersionKindWatch struct {
 	Metadata *ManifestVersionKindWatchMetadata `json:"metadata,omitempty" yaml:"metadata,omitempty"`
 }
 
-// ManifestVersionKindWatchMetadata is the allowlist of extra metadata keys announced with a kind's changes, on top of
-// the baseline every kind sends (identity, resourceVersion, generation, creation and deletion timestamps). Every key
-// costs payload size on every notification, so list only what handlers read.
+// ManifestVersionKindWatchMetadata is the allowlist of extra metadata announced with a kind's changes. Every kind
+// already sends a baseline: namespace, name, resourceVersion, generation, creation and deletion timestamps, and the
+// grafana.app/folder, grafana.app/managedBy and grafana.app/managerId annotations. List only extra keys that
+// handlers read, since each one costs payload size on every notification.
 //
 // List the most important keys first: a platform that must crop a notification to fit its size limit drops keys
 // from the end, and a consumer reads a cropped key as unknown.
@@ -701,9 +702,9 @@ type ManifestVersionKindWatchMetadata struct {
 	Labels []string `json:"labels,omitempty" yaml:"labels,omitempty"`
 	// Annotations are the metadata.annotations keys to announce.
 	Annotations []string `json:"annotations,omitempty" yaml:"annotations,omitempty"`
-	// Finalizers are the metadata.finalizers values to announce. An app whose reconciler is opinionated announces
-	// its own finalizer here, so that a delete in progress can be told from a fresh object without a read.
-	Finalizers []string `json:"finalizers,omitempty" yaml:"finalizers,omitempty"`
+	// Finalizers announces the object's whole finalizer list. The deletion timestamp in the baseline already shows
+	// that a delete is in progress, so most kinds leave this off.
+	Finalizers bool `json:"finalizers,omitempty" yaml:"finalizers,omitempty"`
 }
 
 // WatchMetadata returns the metadata each of the app's resources declares its change notifications should carry,
@@ -723,7 +724,7 @@ func (m ManifestData) WatchMetadata() map[schema.GroupResource]ManifestVersionKi
 			merged := out[gr]
 			merged.Labels = appendUnique(merged.Labels, kind.Watch.Metadata.Labels)
 			merged.Annotations = appendUnique(merged.Annotations, kind.Watch.Metadata.Annotations)
-			merged.Finalizers = appendUnique(merged.Finalizers, kind.Watch.Metadata.Finalizers)
+			merged.Finalizers = merged.Finalizers || kind.Watch.Metadata.Finalizers
 			out[gr] = merged
 		}
 	}

@@ -149,8 +149,8 @@ appManifestv1alpha2: appManifestKind & {
 			labels?: [...string]
 			// annotations are the metadata.annotations keys to announce.
 			annotations?: [...string]
-			// finalizers are the metadata.finalizers values to announce.
-			finalizers?: [...string]
+			// finalizers announces the object's whole finalizer list.
+			finalizers?: bool
 		}
 		// #ManifestVersionKindNamingStrategy declares what the name of an object of a kind means.
 		#ManifestVersionKindNamingStrategy: {

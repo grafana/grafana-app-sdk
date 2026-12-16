@@ -163,8 +163,8 @@ type WatchMetadata struct {
 	Labels []string `json:"labels,omitempty"`
 	// Annotations are the metadata.annotations keys to announce.
 	Annotations []string `json:"annotations,omitempty"`
-	// Finalizers are the metadata.finalizers values to announce.
-	Finalizers []string `json:"finalizers,omitempty"`
+	// Finalizers announces the object's whole finalizer list.
+	Finalizers bool `json:"finalizers,omitempty"`
 }
 
 // EmbedField supplies text for the embedding document without exposing a search field.

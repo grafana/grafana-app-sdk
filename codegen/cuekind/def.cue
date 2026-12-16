@@ -378,17 +378,18 @@ SchemaWithOperatorState: Schema & {
 	metadata?: #WatchMetadata
 }
 
-// #WatchMetadata lists the extra metadata keys a kind's change notifications carry. The baseline (identity,
-// resourceVersion, generation, creation and deletion timestamps) is always sent and is not listed here.
+// #WatchMetadata lists the extra metadata a kind's change notifications carry. The baseline is always sent and is
+// not listed here: namespace, name, resourceVersion, generation, creation and deletion timestamps, and the
+// grafana.app/folder, grafana.app/managedBy and grafana.app/managerId annotations.
 // List the most important keys first: a notification cropped to fit its size limit drops keys from the end.
 #WatchMetadata: {
 	// labels are the metadata.labels keys to announce.
 	labels?: [...string]
 	// annotations are the metadata.annotations keys to announce.
 	annotations?: [...string]
-	// finalizers are the metadata.finalizers values to announce. A kind whose reconciler is opinionated announces
-	// its app's finalizer here, so a delete in progress is visible without a read.
-	finalizers?: [...string]
+	// finalizers announces the object's whole finalizer list. The deletion timestamp already shows that a delete is
+	// in progress, so most kinds leave this off.
+	finalizers?: bool
 }
 
 // #KindEmbed defines the embedding document independently of search fields.
