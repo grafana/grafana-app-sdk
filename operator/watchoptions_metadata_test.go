@@ -6,113 +6,71 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestWatchOptions_SatisfiedBy_Metadata(t *testing.T) {
-	needs := func(detail WatchDetail, metadata MetadataSet) WatchOptions {
+func TestWatchOptions_MissingMetadata(t *testing.T) {
+	live := func(detail WatchDetail, metadata MetadataSet) WatchOptions {
 		return WatchOptions{Live: &WatchLiveOptions{Detail: detail, Metadata: metadata}}
 	}
-	paused := MetadataSet{Annotations: []string{"myapp/paused", "myapp/owner"}}
+	paused := MetadataSet{Annotations: []string{"myapp/paused"}, Finalizers: true}
 
 	tests := []struct {
 		name     string
 		need     WatchOptions
 		provided WatchOptions
-		want     bool
+		want     []string
 	}{
 		{
-			name:     "an identity mechanism announcing what the predicate reads satisfies it",
-			need:     needs(WatchDetailIdentity, paused),
-			provided: needs(WatchDetailIdentity, MetadataSet{Annotations: []string{"myapp/paused", "myapp/owner", "x"}}),
-			want:     true,
+			name:     "an identity mechanism announcing what the kind reads has no gap",
+			need:     live(WatchDetailIdentity, paused),
+			provided: live(WatchDetailIdentity, MetadataSet{Annotations: []string{"myapp/paused", "x"}, Finalizers: true}),
 		},
 		{
-			name:     "an identity mechanism announcing nothing does not",
-			need:     needs(WatchDetailIdentity, paused),
-			provided: needs(WatchDetailIdentity, MetadataSet{}),
-			want:     false,
+			name:     "an identity mechanism announcing part of it names the rest",
+			need:     live(WatchDetailIdentity, paused),
+			provided: live(WatchDetailIdentity, MetadataSet{Finalizers: true}),
+			want:     []string{"Live: annotations.myapp/paused"},
 		},
 		{
-			name:     "an identity mechanism announcing only part of it does not",
-			need:     needs(WatchDetailIdentity, paused),
-			provided: needs(WatchDetailIdentity, MetadataSet{Annotations: []string{"myapp/paused"}}),
-			want:     false,
+			name:     "default metadata needs no announcement",
+			need:     live(WatchDetailIdentity, MetadataSet{Annotations: []string{"grafana.app/folder"}}),
+			provided: live(WatchDetailIdentity, MetadataSet{}),
 		},
 		{
-			name:     "whole metadata carries every key without announcing any",
-			need:     needs(WatchDetailIdentity, paused),
-			provided: needs(WatchDetailMetadata, MetadataSet{}),
-			want:     true,
+			name:     "whole metadata carries everything",
+			need:     live(WatchDetailIdentity, paused),
+			provided: live(WatchDetailMetadata, MetadataSet{}),
 		},
 		{
-			name:     "a whole object carries every key without announcing any",
-			need:     needs(WatchDetailIdentity, paused),
+			name:     "a whole object carries everything",
+			need:     live(WatchDetailIdentity, paused),
 			provided: WatchOptions{},
-			want:     true,
 		},
 		{
-			name:     "a need which reads no metadata is satisfied by an identity mechanism",
-			need:     needs(WatchDetailIdentity, MetadataSet{}),
-			provided: needs(WatchDetailIdentity, MetadataSet{}),
-			want:     true,
+			name: "an identity resync is held to what the live channel declared",
+			need: live(WatchDetailIdentity, paused),
+			provided: WatchOptions{
+				Live:   &WatchLiveOptions{},
+				Resync: &WatchResyncOptions{Detail: WatchDetailIdentity},
+			},
+			want: []string{"Resync: annotations.myapp/paused, finalizers"},
 		},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, tt.need.SatisfiedBy(tt.provided))
+			assert.Equal(t, tt.want, tt.need.MissingMetadata(tt.provided))
 		})
 	}
 }
 
-func TestWatchOptions_RefusedDeliveries_Metadata(t *testing.T) {
+// A gap is a warning, not a refusal: deliveries still arrive and handlers fetch what they need.
+func TestWatchOptions_MetadataGapDoesNotRefuse(t *testing.T) {
 	need := WatchOptions{Live: &WatchLiveOptions{
 		Detail:   WatchDetailIdentity,
-		Metadata: MetadataSet{Annotations: []string{"myapp/paused"}, Finalizers: []string{"myapp/finalizer"}},
+		Metadata: MetadataSet{Annotations: []string{"myapp/paused"}},
 	}}
+	provided := WatchOptions{Live: &WatchLiveOptions{Detail: WatchDetailIdentity}}
 
-	t.Run("a shared identity mechanism announcing less is refused, naming the keys", func(t *testing.T) {
-		refused := need.RefusedDeliveries(WatchOptions{Live: &WatchLiveOptions{
-			Detail:   WatchDetailIdentity,
-			Metadata: MetadataSet{Finalizers: []string{"myapp/finalizer"}},
-		}})
-		assert.Equal(t, []string{"Live deliveries which do not announce annotations.myapp/paused"}, refused)
-	})
-
-	t.Run("a mechanism carrying whole objects is not refused", func(t *testing.T) {
-		assert.Empty(t, need.RefusedDeliveries(WatchOptions{}))
-	})
-
-	t.Run("a resync carrying whole objects is not refused", func(t *testing.T) {
-		assert.Empty(t, need.RefusedDeliveries(WatchOptions{Resync: &WatchResyncOptions{}}))
-	})
-
-	t.Run("an identity resync announcing nothing is held to what the live channel declared", func(t *testing.T) {
-		refused := need.RefusedDeliveries(WatchOptions{Resync: &WatchResyncOptions{Detail: WatchDetailIdentity}})
-		assert.Equal(t,
-			[]string{"Resync deliveries which do not announce annotations.myapp/paused, finalizers.myapp/finalizer"},
-			refused)
-	})
-}
-
-func TestWatchOptions_SatisfiedBy_ResyncMetadata(t *testing.T) {
-	need := WatchOptions{Resync: &WatchResyncOptions{
-		Detail:   WatchDetailIdentity,
-		Metadata: MetadataSet{Labels: []string{"app"}},
-	}}
-
-	t.Run("an identity resync announcing the key satisfies it", func(t *testing.T) {
-		assert.True(t, need.SatisfiedBy(WatchOptions{Resync: &WatchResyncOptions{
-			Detail:   WatchDetailIdentity,
-			Metadata: MetadataSet{Labels: []string{"app"}},
-		}}))
-	})
-
-	t.Run("an identity resync announcing nothing does not", func(t *testing.T) {
-		assert.False(t, need.SatisfiedBy(WatchOptions{Resync: &WatchResyncOptions{Detail: WatchDetailIdentity}}))
-	})
-
-	t.Run("a resync listing whole objects does", func(t *testing.T) {
-		assert.True(t, need.SatisfiedBy(WatchOptions{Resync: &WatchResyncOptions{}}))
-	})
+	assert.True(t, need.SatisfiedBy(provided))
+	assert.Empty(t, need.RefusedDeliveries(provided))
 }
 
 func TestWatchOptions_WithDefaults_Metadata(t *testing.T) {

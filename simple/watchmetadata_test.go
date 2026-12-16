@@ -27,8 +27,7 @@ func TestWatchMetadataFromManifests_UnionsVersionsAndManifests(t *testing.T) {
 		Group: "test.ext.grafana.app",
 		Versions: []app.ManifestVersion{
 			{Name: "v1", Kinds: []app.ManifestVersionKind{watchKind("tests", app.ManifestVersionKindWatchMetadata{
-				Labels:     []string{"app"},
-				Finalizers: []string{"owner/finalizer"},
+				Labels: []string{"app"},
 			})}},
 			{Name: "v2", Kinds: []app.ManifestVersionKind{watchKind("tests", app.ManifestVersionKindWatchMetadata{
 				Annotations: []string{"owner/paused"},
@@ -40,7 +39,7 @@ func TestWatchMetadataFromManifests_UnionsVersionsAndManifests(t *testing.T) {
 		Versions: []app.ManifestVersion{{Name: "v1", Kinds: []app.ManifestVersionKind{
 			watchKind("tests", app.ManifestVersionKindWatchMetadata{
 				Labels:     []string{"app"},
-				Finalizers: []string{"other/finalizer"},
+				Finalizers: true,
 			}),
 		}}},
 	}
@@ -49,7 +48,7 @@ func TestWatchMetadataFromManifests_UnionsVersionsAndManifests(t *testing.T) {
 		{Group: "test.ext.grafana.app", Resource: "tests"}: {
 			Labels:      []string{"app"},
 			Annotations: []string{"owner/paused"},
-			Finalizers:  []string{"owner/finalizer", "other/finalizer"},
+			Finalizers:  true,
 		},
 	}, WatchMetadataFromManifests(owner, other))
 }

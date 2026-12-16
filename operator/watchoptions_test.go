@@ -727,6 +727,26 @@ func TestBuildInformerReportsOnlyTheOuterBuild(t *testing.T) {
 	}
 }
 
+func TestBuildInformerReportsMissingMetadata(t *testing.T) {
+	inner := &optionedInformer{options: WatchOptions{Live: &WatchLiveOptions{Detail: WatchDetailIdentity}}}
+	var selections []InformerSelection
+	built, err := BuildInformer(InformerRequest{
+		Kind: untypedKind,
+		Supplier: func(resource.Kind, resource.ClientGenerator, InformerOptions) (Informer, error) {
+			return inner, nil
+		},
+		Options: InformerOptions{WatchNeeds: WatchOptions{Live: &WatchLiveOptions{
+			Detail:   WatchDetailIdentity,
+			Metadata: MetadataSet{Annotations: []string{"myapp/paused"}},
+		}}},
+		OnInformerSelected: func(selection InformerSelection) { selections = append(selections, selection) },
+	})
+	require.NoError(t, err, "a metadata gap warns rather than fails")
+	assert.Same(t, inner, built)
+	require.Len(t, selections, 1)
+	assert.Equal(t, []string{"Live: annotations.myapp/paused"}, selections[0].MissingMetadata)
+}
+
 func TestInformerWithWatchOptions_wrappingAStockInformer(t *testing.T) {
 	// A mechanism which builds on top of a stock informer: the one underneath says it carries whole objects, the
 	// mechanism says its own deliveries carry identities. The mechanism is what was selected on, so it wins.
