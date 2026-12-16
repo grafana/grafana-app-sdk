@@ -8,9 +8,8 @@ import (
 	"net/url"
 	"strings"
 
+	pluginproto "github.com/grafana/grafana-plugin-sdk-go/v3/genproto/v3/plugin"
 	"google.golang.org/grpc"
-
-	pluginv3 "github.com/grafana/grafana-app-sdk/plugin/genproto/grafana/plugin/v3"
 )
 
 // NewServer creates a RouteServiceServer adapter that handles route calls using an
@@ -19,7 +18,7 @@ import (
 //
 // Experimental: Plugin protocol v3 is a work in progress and may change or be
 // removed without notice.
-func NewServer(handler http.Handler) pluginv3.RouteServiceServer {
+func NewServer(handler http.Handler) pluginproto.RouteServiceServer {
 	return &httpRouteHandler{
 		handler: handler,
 	}
@@ -29,7 +28,7 @@ type httpRouteHandler struct {
 	handler http.Handler
 }
 
-func (h *httpRouteHandler) CallRoute(req *pluginv3.CallRouteRequest, sender grpc.ServerStreamingServer[pluginv3.CallRouteResponse]) error {
+func (h *httpRouteHandler) CallRoute(req *pluginproto.CallRouteRequest, sender grpc.ServerStreamingServer[pluginproto.CallRouteResponse]) error {
 	body := req.GetBody()
 	var reqBodyReader io.Reader
 	if len(body) > 0 {
@@ -89,7 +88,7 @@ type RouteInfo struct {
 	// name, raw object, and any decrypted secure values. HandlerFunc fills absent
 	// group, version, and namespace from this RouteInfo, and absent kind, name,
 	// and resource version from the raw object's metadata when available.
-	Resource *pluginv3.ResourceObject
+	Resource *pluginproto.ResourceObject
 }
 
 // WithRouteInfo returns a context carrying info. Hosts should add route
@@ -107,7 +106,7 @@ func RouteInfoFromContext(ctx context.Context) (RouteInfo, bool) {
 
 // ResourceFromContext returns the resource associated with a subresource route.
 // It returns nil when the route request has no parent resource.
-func ResourceFromContext(ctx context.Context) *pluginv3.ResourceObject {
+func ResourceFromContext(ctx context.Context) *pluginproto.ResourceObject {
 	info, ok := RouteInfoFromContext(ctx)
 	if !ok {
 		return nil

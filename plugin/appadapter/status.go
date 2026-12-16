@@ -3,20 +3,20 @@ package appadapter
 import (
 	"errors"
 
+	pluginproto "github.com/grafana/grafana-plugin-sdk-go/v3/genproto/v3/plugin"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
-	pluginv3 "github.com/grafana/grafana-app-sdk/plugin/genproto/grafana/plugin/v3"
 	"github.com/grafana/grafana-app-sdk/resource"
 )
 
-// toStatusResult converts err into a [pluginv3.StatusResult]. Errors which
+// toStatusResult converts err into a [pluginproto.StatusResult]. Errors which
 // implement [apierrors.APIStatus] (such as those returned by the k8s
 // apimachinery error helpers) keep their reason, code, and details so that
 // callers get a structured failure rather than an opaque message. Errors which
 // implement [resource.AdmissionError] keep their code and reason, as they do
 // when the SDK serves admission as a webhook.
-func toStatusResult(err error) *pluginv3.StatusResult {
-	r := &pluginv3.StatusResult{}
+func toStatusResult(err error) *pluginproto.StatusResult {
+	r := &pluginproto.StatusResult{}
 	r.SetStatus("Failure")
 
 	var apiStatus apierrors.APIStatus
@@ -35,16 +35,16 @@ func toStatusResult(err error) *pluginv3.StatusResult {
 	r.SetReason(string(status.Reason))
 	r.SetCode(status.Code)
 	if status.Details != nil {
-		details := &pluginv3.StatusDetails{}
+		details := &pluginproto.StatusDetails{}
 		details.SetName(status.Details.Name)
 		details.SetGroup(status.Details.Group)
 		details.SetKind(status.Details.Kind)
 		details.SetUid(string(status.Details.UID))
 		details.SetRetryAfterSeconds(status.Details.RetryAfterSeconds)
 
-		causes := make([]*pluginv3.StatusCause, len(status.Details.Causes))
+		causes := make([]*pluginproto.StatusCause, len(status.Details.Causes))
 		for i, statusCause := range status.Details.Causes {
-			cause := &pluginv3.StatusCause{}
+			cause := &pluginproto.StatusCause{}
 			cause.SetReason(string(statusCause.Type))
 			cause.SetMessage(statusCause.Message)
 			cause.SetField(statusCause.Field)

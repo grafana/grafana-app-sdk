@@ -6,13 +6,13 @@ import (
 	"net/http"
 	"testing"
 
+	pluginproto "github.com/grafana/grafana-plugin-sdk-go/v3/genproto/v3/plugin"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/grafana/grafana-app-sdk/app"
-	pluginv3 "github.com/grafana/grafana-app-sdk/plugin/genproto/grafana/plugin/v3"
 	"github.com/grafana/grafana-app-sdk/resource"
 )
 
@@ -26,8 +26,8 @@ func (a *conversionFakeApp) Convert(ctx context.Context, req app.ConversionReque
 	return a.convert(ctx, req)
 }
 
-func newConvertGVK(group, version, kind string) *pluginv3.GroupVersionKind {
-	gvk := &pluginv3.GroupVersionKind{}
+func newConvertGVK(group, version, kind string) *pluginproto.GroupVersionKind {
+	gvk := &pluginproto.GroupVersionKind{}
 	gvk.SetGroup(group)
 	gvk.SetVersion(version)
 	gvk.SetKind(kind)
@@ -44,7 +44,7 @@ func TestConversionAdapter_ConvertObjects(t *testing.T) {
 			},
 		})
 
-		req := &pluginv3.ConvertObjectsRequest{}
+		req := &pluginproto.ConvertObjectsRequest{}
 		req.SetUid("uid-1")
 		req.SetTarget(newConvertGVK("test.grafana.app", "v2", "Foo"))
 
@@ -105,7 +105,7 @@ func TestConversionAdapter_ConvertObjects(t *testing.T) {
 			},
 		})
 
-		req := &pluginv3.ConvertObjectsRequest{}
+		req := &pluginproto.ConvertObjectsRequest{}
 		req.SetUid("uid-2")
 		req.SetTarget(newConvertGVK("test.grafana.app", "v2", "Foo"))
 		req.SetObjects([][]byte{good, bad, good})
@@ -132,7 +132,7 @@ func TestConversionAdapter_ConvertObjects(t *testing.T) {
 			},
 		})
 
-		req := &pluginv3.ConvertObjectsRequest{}
+		req := &pluginproto.ConvertObjectsRequest{}
 		req.SetTarget(newConvertGVK("test.grafana.app", "v2", "Foo"))
 		req.SetObjects([][]byte{[]byte(`{"apiVersion":"test.grafana.app/v1","kind":"Foo","metadata":{"name":"a"}}`)})
 
@@ -154,7 +154,7 @@ func TestConversionAdapter_ConvertObjects(t *testing.T) {
 				return &req.Raw, nil
 			},
 		})
-		req := &pluginv3.ConvertObjectsRequest{}
+		req := &pluginproto.ConvertObjectsRequest{}
 		req.SetTarget(newConvertGVK("test.grafana.app", "v2", "Foo"))
 		req.SetObjects([][]byte{raw})
 		rsp, err := a.ConvertObjects(context.Background(), req)
@@ -180,7 +180,7 @@ func TestConversionAdapter_ConvertObjects(t *testing.T) {
 				},
 			})
 			good := []byte(`{"apiVersion":"test.grafana.app/v1","kind":"Foo"}`)
-			req := &pluginv3.ConvertObjectsRequest{}
+			req := &pluginproto.ConvertObjectsRequest{}
 			req.SetUid("parse-error")
 			req.SetTarget(newConvertGVK("test.grafana.app", "v2", "Foo"))
 			req.SetObjects([][]byte{good, tt.raw, good})
@@ -204,7 +204,7 @@ func TestConversionAdapter_ConvertObjects(t *testing.T) {
 			},
 		})
 
-		req := &pluginv3.ConvertObjectsRequest{}
+		req := &pluginproto.ConvertObjectsRequest{}
 		req.SetUid("uid-3")
 
 		rsp, err := a.ConvertObjects(context.Background(), req)

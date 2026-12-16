@@ -13,6 +13,7 @@ import (
 	"testing"
 	"testing/iotest"
 
+	pluginproto "github.com/grafana/grafana-plugin-sdk-go/v3/genproto/v3/plugin"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -20,19 +21,17 @@ import (
 	"google.golang.org/protobuf/proto"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
-	pluginv3 "github.com/grafana/grafana-app-sdk/plugin/genproto/grafana/plugin/v3"
 )
 
 func TestHandlerFunc(t *testing.T) {
-	parent := &pluginv3.ResourceObject{}
+	parent := &pluginproto.ResourceObject{}
 	parent.SetResource("widgets")
 	parent.SetRaw([]byte(`{"apiVersion":"example.grafana.app/v1alpha1","kind":"Widget","metadata":{"name":"widget-1","namespace":"tenant-1","resourceVersion":"42"},"spec":{}}`))
 	parent.SetDecryptedSecureValues(map[string]string{"token": "secret"})
 	original := proto.CloneOf(parent)
 
 	grpcClient := &testRouteServiceClient{
-		stream: &testCallRouteResponseReceiver{responses: []*pluginv3.CallRouteResponse{
+		stream: &testCallRouteResponseReceiver{responses: []*pluginproto.CallRouteResponse{
 			callRouteResponse(http.StatusCreated, map[string][]string{
 				"X-Response": {"one", "two"},
 			}, []byte("hello ")),
@@ -99,7 +98,7 @@ func TestHandlerFuncResponseHeaders(t *testing.T) {
 	serve := func(t *testing.T, code int, headers map[string][]string) http.Header {
 		t.Helper()
 		handler := HandlerFunc(&testRouteServiceClient{
-			stream: &testCallRouteResponseReceiver{responses: []*pluginv3.CallRouteResponse{
+			stream: &testCallRouteResponseReceiver{responses: []*pluginproto.CallRouteResponse{
 				callRouteResponse(code, headers, nil),
 			}},
 		})
@@ -175,36 +174,36 @@ func TestRequestFromHTTPEmptyRouteInfo(t *testing.T) {
 func TestRequestFromHTTPResourceMetadata(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
-		resource *pluginv3.ResourceObject
-		want     *pluginv3.ResourceObject
+		resource *pluginproto.ResourceObject
+		want     *pluginproto.ResourceObject
 		wantErr  bool
 	}{
 		{
 			name: "explicit metadata preserves empty core group and cluster namespace",
-			resource: pluginv3.ResourceObject_builder{
+			resource: pluginproto.ResourceObject_builder{
 				Group: new(""), Version: new("v1"), Namespace: new(""),
 				Kind: new("Node"), Resource: new("nodes"), Name: new("node-1"), Rv: new("7"),
 			}.Build(),
-			want: pluginv3.ResourceObject_builder{
+			want: pluginproto.ResourceObject_builder{
 				Group: new(""), Version: new("v1"), Namespace: new(""),
 				Kind: new("Node"), Resource: new("nodes"), Name: new("node-1"), Rv: new("7"),
 			}.Build(),
 		},
 		{
 			name:     "missing kind is not guessed from the plural",
-			resource: pluginv3.ResourceObject_builder{Resource: new("people"), Name: new("someone")}.Build(),
-			want: pluginv3.ResourceObject_builder{
+			resource: pluginproto.ResourceObject_builder{Resource: new("people"), Name: new("someone")}.Build(),
+			want: pluginproto.ResourceObject_builder{
 				Group: new("example.grafana.app"), Version: new("v2"), Namespace: new("tenant-1"),
 				Resource: new("people"), Name: new("someone"),
 			}.Build(),
 		},
 		{
 			name: "explicit fields survive metadata completion",
-			resource: pluginv3.ResourceObject_builder{
+			resource: pluginproto.ResourceObject_builder{
 				Resource: new("widgets"), Name: new("widget-1"), Rv: new("42"),
 				Raw: []byte(`{"kind":"Widget","metadata":{"name":"ignored","resourceVersion":"ignored"}}`),
 			}.Build(),
-			want: pluginv3.ResourceObject_builder{
+			want: pluginproto.ResourceObject_builder{
 				Group: new("example.grafana.app"), Version: new("v2"), Namespace: new("tenant-1"),
 				Kind: new("Widget"), Resource: new("widgets"), Name: new("widget-1"), Rv: new("42"),
 				Raw: []byte(`{"kind":"Widget","metadata":{"name":"ignored","resourceVersion":"ignored"}}`),
@@ -212,7 +211,7 @@ func TestRequestFromHTTPResourceMetadata(t *testing.T) {
 		},
 		{
 			name:     "invalid raw metadata fails before forwarding",
-			resource: pluginv3.ResourceObject_builder{Resource: new("widgets"), Raw: []byte(`{"kind":`)}.Build(),
+			resource: pluginproto.ResourceObject_builder{Resource: new("widgets"), Raw: []byte(`{"kind":`)}.Build(),
 			wantErr:  true,
 		},
 	} {
@@ -456,7 +455,7 @@ func TestHandlerFuncErrors(t *testing.T) {
 	t.Run("response cannot be received after headers", func(t *testing.T) {
 		grpcClient := &testRouteServiceClient{
 			stream: &testCallRouteResponseReceiver{
-				responses: []*pluginv3.CallRouteResponse{callRouteResponse(http.StatusOK, nil, []byte("partial"))},
+				responses: []*pluginproto.CallRouteResponse{callRouteResponse(http.StatusOK, nil, []byte("partial"))},
 				err:       errors.New("receive failed"),
 			},
 		}
@@ -471,7 +470,7 @@ func TestHandlerFuncErrors(t *testing.T) {
 	t.Run("response has invalid status", func(t *testing.T) {
 		grpcClient := &testRouteServiceClient{
 			stream: &testCallRouteResponseReceiver{
-				responses: []*pluginv3.CallRouteResponse{callRouteResponse(1000, nil, nil)},
+				responses: []*pluginproto.CallRouteResponse{callRouteResponse(1000, nil, nil)},
 			},
 		}
 		recorder := httptest.NewRecorder()
@@ -487,7 +486,7 @@ func TestHandlerFuncResponseWriterVariants(t *testing.T) {
 	t.Run("defaults status and supports a writer without flush", func(t *testing.T) {
 		grpcClient := &testRouteServiceClient{
 			stream: &testCallRouteResponseReceiver{
-				responses: []*pluginv3.CallRouteResponse{callRouteResponse(0, nil, []byte("response"))},
+				responses: []*pluginproto.CallRouteResponse{callRouteResponse(0, nil, []byte("response"))},
 			},
 		}
 		writer := newTestHTTPResponseWriter(nil)
@@ -501,7 +500,7 @@ func TestHandlerFuncResponseWriterVariants(t *testing.T) {
 	t.Run("flushes through a wrapper that only implements Unwrap", func(t *testing.T) {
 		grpcClient := &testRouteServiceClient{
 			stream: &testCallRouteResponseReceiver{
-				responses: []*pluginv3.CallRouteResponse{callRouteResponse(http.StatusOK, nil, []byte("response"))},
+				responses: []*pluginproto.CallRouteResponse{callRouteResponse(http.StatusOK, nil, []byte("response"))},
 			},
 		}
 		recorder := httptest.NewRecorder()
@@ -516,7 +515,7 @@ func TestHandlerFuncResponseWriterVariants(t *testing.T) {
 		writeErr := errors.New("write failed")
 		grpcClient := &testRouteServiceClient{
 			stream: &testCallRouteResponseReceiver{
-				responses: []*pluginv3.CallRouteResponse{callRouteResponse(http.StatusOK, nil, []byte("response"))},
+				responses: []*pluginproto.CallRouteResponse{callRouteResponse(http.StatusOK, nil, []byte("response"))},
 			},
 		}
 		writer := newTestHTTPResponseWriter(writeErr)
@@ -530,12 +529,12 @@ func TestHandlerFuncResponseWriterVariants(t *testing.T) {
 
 type testRouteServiceClient struct {
 	ctx    context.Context
-	req    *pluginv3.CallRouteRequest
-	stream grpc.ServerStreamingClient[pluginv3.CallRouteResponse]
+	req    *pluginproto.CallRouteRequest
+	stream grpc.ServerStreamingClient[pluginproto.CallRouteResponse]
 	err    error
 }
 
-func (c *testRouteServiceClient) CallRoute(ctx context.Context, req *pluginv3.CallRouteRequest) (grpc.ServerStreamingClient[pluginv3.CallRouteResponse], error) {
+func (c *testRouteServiceClient) CallRoute(ctx context.Context, req *pluginproto.CallRouteRequest) (grpc.ServerStreamingClient[pluginproto.CallRouteResponse], error) {
 	c.ctx = ctx
 	c.req = req
 	return c.stream, c.err
@@ -543,11 +542,11 @@ func (c *testRouteServiceClient) CallRoute(ctx context.Context, req *pluginv3.Ca
 
 type testCallRouteResponseReceiver struct {
 	grpc.ClientStream
-	responses []*pluginv3.CallRouteResponse
+	responses []*pluginproto.CallRouteResponse
 	err       error
 }
 
-func (r *testCallRouteResponseReceiver) Recv() (*pluginv3.CallRouteResponse, error) {
+func (r *testCallRouteResponseReceiver) Recv() (*pluginproto.CallRouteResponse, error) {
 	if len(r.responses) == 0 {
 		if r.err != nil {
 			return nil, r.err
@@ -608,15 +607,15 @@ func (w *testUnwrappingResponseWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
 }
 
-func callRouteResponse(code int, headers map[string][]string, body []byte) *pluginv3.CallRouteResponse {
-	response := &pluginv3.CallRouteResponse{}
+func callRouteResponse(code int, headers map[string][]string, body []byte) *pluginproto.CallRouteResponse {
+	response := &pluginproto.CallRouteResponse{}
 	if code != 0 {
 		response.SetCode(int32(code)) //nolint:gosec // Test status codes are constants in the valid HTTP range.
 	}
 	if headers != nil {
-		protoHeaders := make(map[string]*pluginv3.StringList, len(headers))
+		protoHeaders := make(map[string]*pluginproto.StringList, len(headers))
 		for key, values := range headers {
-			protoHeaders[key] = pluginv3.StringList_builder{Values: values}.Build()
+			protoHeaders[key] = pluginproto.StringList_builder{Values: values}.Build()
 		}
 		response.SetHeaders(protoHeaders)
 	}

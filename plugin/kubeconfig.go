@@ -5,7 +5,8 @@ import (
 	"net/http"
 
 	"github.com/grafana/authlib/types"
-	"github.com/grafana/grafana-plugin-sdk-go/backend/auth"
+	"github.com/grafana/grafana-plugin-sdk-go/v3/auth"
+	"github.com/grafana/grafana-plugin-sdk-go/v3/env"
 	"k8s.io/client-go/rest"
 
 	"github.com/grafana/grafana-app-sdk/app"
@@ -57,19 +58,19 @@ func BuildKubeConfig(manifestData app.ManifestData) (*rest.Config, error) {
 // BuildKubeConfigWithOptions builds the same environment-based configuration as
 // BuildKubeConfig, with optional additional token-exchange audiences.
 func BuildKubeConfigWithOptions(manifestData app.ManifestData, options KubeConfigOptions) (*rest.Config, error) {
-	routerURL := getEnv(auth.EnvVarAPIAccessRouterURL)
+	routerURL := getEnv(env.APIAccessRouterURL)
 	if routerURL == "" {
-		return nil, errors.New("no url provided: set " + auth.EnvVarAPIAccessRouterURL)
+		return nil, errors.New("no url provided: set " + env.APIAccessRouterURL)
 	}
 
-	bearerToken := getEnv(auth.EnvVarAPIAccessBearerToken) //nolint:staticcheck // the deprecated name is still read
+	bearerToken := getEnv(env.APIAccessBearerToken)
 	if bearerToken != "" {
-		logging.DefaultLogger.Warn(auth.EnvVarAPIAccessBearerToken + " is deprecated: set " + auth.EnvVarAPIAccessTokenExchangeURL + " and " + auth.EnvVarAPIAccessCAPToken + " instead") //nolint:staticcheck // the deprecated name is still read
+		logging.DefaultLogger.Warn(env.APIAccessBearerToken + " is deprecated: set " + env.APIAccessTokenExchangeURL + " and " + env.APIAccessCAPToken + " instead")
 	}
 
 	// Check if token exchange is configured.
-	tokenExchangeURL := getEnv(auth.EnvVarAPIAccessTokenExchangeURL)
-	capToken := getEnv(auth.EnvVarAPIAccessCAPToken)
+	tokenExchangeURL := getEnv(env.APIAccessTokenExchangeURL)
+	capToken := getEnv(env.APIAccessCAPToken)
 	if tokenExchangeURL != "" || capToken != "" {
 		wrap, err := auth.NewTransportWrapper(auth.TransportConfig{
 			Audiences: TokenExchangeAudiences(manifestData, options.AdditionalTokenAudiences...),
@@ -81,8 +82,8 @@ func BuildKubeConfigWithOptions(manifestData app.ManifestData, options KubeConfi
 			Host:    routerURL,
 			APIPath: "/apis",
 			TLSClientConfig: rest.TLSClientConfig{
-				Insecure: getEnv(auth.EnvVarAPIAccessInsecureTLS) == "true",
-				CAFile:   getEnv(auth.EnvVarAPIAccessCAFile),
+				Insecure: getEnv(env.APIAccessInsecureTLS) == "true",
+				CAFile:   getEnv(env.APIAccessCAFile),
 			},
 			WrapTransport: func(rt http.RoundTripper) http.RoundTripper {
 				return kubeConfigTransport{next: wrap(rt)}
@@ -97,13 +98,13 @@ func BuildKubeConfigWithOptions(manifestData app.ManifestData, options KubeConfi
 			APIPath:     "/apis",
 			BearerToken: bearerToken,
 			TLSClientConfig: rest.TLSClientConfig{
-				Insecure: getEnv(auth.EnvVarAPIAccessInsecureTLS) == "true",
-				CAFile:   getEnv(auth.EnvVarAPIAccessCAFile),
+				Insecure: getEnv(env.APIAccessInsecureTLS) == "true",
+				CAFile:   getEnv(env.APIAccessCAFile),
 			},
 		}, nil
 	}
 
-	return nil, errors.New("no credentials provided: set " + auth.EnvVarAPIAccessTokenExchangeURL + "+" + auth.EnvVarAPIAccessCAPToken + " or " + auth.EnvVarAPIAccessBearerToken) //nolint:staticcheck // the deprecated name is still read
+	return nil, errors.New("no credentials provided: set " + env.APIAccessTokenExchangeURL + "+" + env.APIAccessCAPToken + " or " + env.APIAccessBearerToken)
 }
 
 // TokenExchangeAudiences returns the manifest's API-group audiences followed by

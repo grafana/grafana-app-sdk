@@ -9,9 +9,8 @@ import (
 	"strconv"
 	"testing"
 
+	pluginproto "github.com/grafana/grafana-plugin-sdk-go/v3/genproto/v3/plugin"
 	"google.golang.org/grpc"
-
-	pluginv3 "github.com/grafana/grafana-app-sdk/plugin/genproto/grafana/plugin/v3"
 )
 
 // benchmarkRequest is a request as a host forwards it: the headers a browser
@@ -109,10 +108,10 @@ func BenchmarkReadBody(b *testing.B) {
 
 // benchmarkClient answers every call with the same responses.
 type benchmarkClient struct {
-	responses []*pluginv3.CallRouteResponse
+	responses []*pluginproto.CallRouteResponse
 }
 
-func (c *benchmarkClient) CallRoute(context.Context, *pluginv3.CallRouteRequest) (grpc.ServerStreamingClient[pluginv3.CallRouteResponse], error) {
+func (c *benchmarkClient) CallRoute(context.Context, *pluginproto.CallRouteRequest) (grpc.ServerStreamingClient[pluginproto.CallRouteResponse], error) {
 	return &testCallRouteResponseReceiver{responses: c.responses}, nil
 }
 
@@ -134,15 +133,15 @@ func BenchmarkHandlerFunc(b *testing.B) {
 		"X-Request-Id":  {"2f0b8e6c-6a1e-4b8f-9c55-1d2e3f4a5b6c"},
 	}
 	chunk := bytes.Repeat([]byte("x"), 1024)
-	streamed := []*pluginv3.CallRouteResponse{callRouteResponse(http.StatusOK, headers, chunk)}
+	streamed := []*pluginproto.CallRouteResponse{callRouteResponse(http.StatusOK, headers, chunk)}
 	for range 99 {
 		streamed = append(streamed, callRouteResponse(0, nil, chunk))
 	}
 	for _, bc := range []struct {
 		name      string
-		responses []*pluginv3.CallRouteResponse
+		responses []*pluginproto.CallRouteResponse
 	}{
-		{"one response", []*pluginv3.CallRouteResponse{callRouteResponse(http.StatusOK, headers, chunk)}},
+		{"one response", []*pluginproto.CallRouteResponse{callRouteResponse(http.StatusOK, headers, chunk)}},
 		{"stream of " + strconv.Itoa(len(streamed)), streamed},
 	} {
 		b.Run(bc.name, func(b *testing.B) {

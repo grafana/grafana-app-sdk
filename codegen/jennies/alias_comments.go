@@ -75,11 +75,11 @@ groupsLoop:
 	var out bytes.Buffer
 	last := 0
 	for _, edit := range edits {
-		out.Write(data[last:edit.start])
-		out.WriteString(edit.text)
+		_, _ = out.Write(data[last:edit.start])
+		_, _ = out.WriteString(edit.text)
 		last = edit.end
 	}
-	out.Write(data[last:])
+	_, _ = out.Write(data[last:])
 	return out.Bytes(), nil
 }
 

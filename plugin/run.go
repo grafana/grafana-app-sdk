@@ -18,6 +18,7 @@ import (
 	"github.com/grafana/grafana-plugin-sdk-go/backend/instancemgmt"
 	backendlog "github.com/grafana/grafana-plugin-sdk-go/backend/log"
 	"github.com/grafana/grafana-plugin-sdk-go/build/buildinfo"
+	sdkauth "github.com/grafana/grafana-plugin-sdk-go/v3/auth"
 
 	"github.com/grafana/grafana-app-sdk/app"
 	"github.com/grafana/grafana-app-sdk/logging"
@@ -31,8 +32,7 @@ import (
 // backend.Manage) with the authenticator from WithAuthenticator or, without
 // one, from GF_JWKS_URL or GF_JWKS. Tokens must have the plugin ID or the manifest's
 // API group as an audience. If neither is available, plugin protocol v3 requests
-// other than CollectMetrics are rejected, unless authentication is skipped
-// for local development
+// are rejected, unless authentication is skipped for local development
 // with WithInsecureSkipAuthentication or GF_PLUGIN_INSECURE_SKIP_AUTHENTICATION=true,
 // which Grafana sets from insecure_skip_authentication = true in the plugin's
 // [plugin.<id>] settings. The plugin still starts, so a host that sends it no
@@ -73,9 +73,8 @@ import (
 //	GF_APP_TARGET=none ./my-plugin       # serves the API only
 //	GF_APP_TARGET=informers ./my-plugin  # also runs the informers (reconcilers and watchers)
 //
-// Apps implementing the protocol v3 DataServiceServer or DiagnosticsServiceServer
-// interfaces are registered automatically. Data queries and health checks are
-// authenticated; process-wide CollectMetrics calls require no authentication.
+// Apps implementing the protocol v3 DataServiceServer interface are registered
+// automatically. Data queries are authenticated.
 //
 // simple.App registers its informers as "informers". Any other name is one the
 // App registered itself, for example with AddNamedRunnable("my-task", runnable),
@@ -404,8 +403,10 @@ func newStubAppInstance(_ context.Context, _ backend.AppInstanceSettings) (insta
 
 // serve sets the manage options that serve a: ExtraPlugins for the plugin v3
 // interfaces, the resolved authentication, with which the plugin SDK
-// authenticates plugin v2 and v3 requests alike, and a middleware that gives
-// resource handlers the app instance settings as RouteRequestInfo.
+// authenticates plugin v2 and v3 requests alike, a middleware that gives v2
+// handlers the caller as plugin SDK v3 records it (see newCallerMiddleware),
+// and one that gives resource handlers the app instance settings as
+// RouteRequestInfo.
 func (cfg *runConfig) serve(a app.App) error {
 	if len(cfg.manageOpts.ExtraPlugins) > 0 {
 		return errors.New("ExtraPlugins cannot be overridden")
@@ -416,6 +417,15 @@ func (cfg *runConfig) serve(a app.App) error {
 	serveOpts.InsecureSkipAuthentication = cfg.authentication.InsecureSkipAuthentication
 	cfg.manageOpts.ExtraPlugins = serveOpts.PluginSet()
 	cfg.manageOpts.Authentication = cfg.authentication
-	cfg.manageOpts.HandlerMiddlewares = append(cfg.manageOpts.HandlerMiddlewares, newSettingsMiddleware())
+	caller := newCallerMiddleware(sdkauth.NewRequestAuthenticator(sdkauth.Settings{
+		Authenticator:              cfg.authentication.Authenticator,
+		InsecureSkipAuthentication: cfg.authentication.InsecureSkipAuthentication,
+		RequireAccessToken:         cfg.authentication.RequireAccessToken,
+	}))
+	middlewares := make([]backend.HandlerMiddleware, 0, len(cfg.manageOpts.HandlerMiddlewares)+2)
+	middlewares = append(middlewares, caller)
+	middlewares = append(middlewares, cfg.manageOpts.HandlerMiddlewares...)
+	middlewares = append(middlewares, newSettingsMiddleware())
+	cfg.manageOpts.HandlerMiddlewares = middlewares
 	return nil
 }
