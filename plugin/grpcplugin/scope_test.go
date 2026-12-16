@@ -184,6 +184,66 @@ func TestServerAdmissionObjectNamespaces(t *testing.T) {
 	}
 }
 
+func TestAdmissionExplicitNamespace(t *testing.T) {
+	object := func(ns string) []byte { return fmt.Appendf(nil, `{"metadata":{"namespace":%q}}`, ns) }
+	caller := &testCallerInfo{
+		AuthInfo: authn.NewAccessTokenAuthInfo(authn.Claims[authn.AccessTokenClaims]{
+			Claims: jwt.Claims{Audience: jwt.Audience{delegationGroup}},
+			Rest:   authn.AccessTokenClaims{Namespace: "*"},
+		}),
+		access: "caller-token",
+	}
+	ctx := types.WithAuthInfo(context.Background(), caller)
+	for _, tc := range []struct {
+		name              string
+		namespace         *string
+		object, oldObject []byte
+		wantInvalid       bool
+	}{
+		{name: "matching namespace", namespace: new("stacks-1"), object: object("stacks-1")},
+		{name: "delete", namespace: new("stacks-1"), oldObject: object("stacks-1")},
+		{name: "cluster scoped", namespace: new(""), object: object("")},
+		{name: "omitted namespace keeps legacy behavior", object: object("stacks-1"), oldObject: object("stacks-2")},
+		{name: "new object mismatch", namespace: new("stacks-1"), object: object("stacks-2"), wantInvalid: true},
+		{name: "old object mismatch", namespace: new("stacks-1"), object: object("stacks-1"), oldObject: object("stacks-2"), wantInvalid: true},
+		{name: "explicit empty namespace mismatch", namespace: new(""), object: object("stacks-1"), wantInvalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := pluginv3.AdmissionReviewRequest_builder{
+				Kind:      pluginv3.GroupVersionKind_builder{Group: new(delegationGroup)}.Build(),
+				Namespace: tc.namespace, ObjectBytes: tc.object, OldObjectBytes: tc.oldObject,
+			}.Build()
+			called := false
+			server := &authenticatedAdmissionServer{
+				AdmissionServiceServer: &authenticationTestServer{check: func(context.Context) error { called = true; return nil }},
+				auth:                   serverAuth{verifies: true},
+			}
+			_, err := server.AdmissionReview(ctx, req)
+			if tc.wantInvalid {
+				require.Equal(t, codes.InvalidArgument, status.Code(err))
+				require.False(t, called)
+			} else {
+				require.NoError(t, err)
+				require.True(t, called)
+			}
+
+			exchanged := false
+			client := &authenticatedClientV3{groups: []string{delegationGroup}, tokenExchange: tokenExchangerFunc(func(context.Context, authn.TokenExchangeRequest) (*authn.TokenExchangeResponse, error) {
+				exchanged = true
+				return nil, errStopAfterExchange
+			})}
+			_, err = client.AdmissionReview(ctx, req)
+			if tc.wantInvalid {
+				require.ErrorContains(t, err, "does not match request namespace")
+				require.False(t, exchanged)
+			} else {
+				require.ErrorIs(t, err, errStopAfterExchange)
+				require.True(t, exchanged)
+			}
+		})
+	}
+}
+
 func TestServerConversionNamespaces(t *testing.T) {
 	for _, tt := range []struct {
 		name, tokenNamespace, requestNamespace string

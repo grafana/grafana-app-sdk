@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -122,7 +123,7 @@ type ManifestData struct {
 	// PreferredVersion is the preferred version for API use. If empty, it will use the latest from versions.
 	// For CRDs, this also dictates which version is used for storage.
 	PreferredVersion string `json:"preferredVersion" yaml:"preferredVersion"`
-	// Permissions is the extra permissions for non-owned kinds this app needs to operate its backend.
+	// ExtraPermissions is the extra permissions for non-owned kinds this app needs to operate its backend.
 	// It may be nil if no extra permissions are required.
 	ExtraPermissions *Permissions `json:"extraPermissions,omitempty" yaml:"extraPermissions,omitempty"`
 	// Operator has information about the operator being run for the app, if there is one.
@@ -689,11 +690,12 @@ type ManifestVersionKindWatch struct {
 	Metadata *ManifestVersionKindWatchMetadata `json:"metadata,omitempty" yaml:"metadata,omitempty"`
 }
 
-// ManifestVersionKindWatchMetadata is the allowlist of object metadata announced with a kind's changes, for a platform
-// which can announce changes out of band of the watch. The kind's owner sets it: the default is nothing, and every key
-// costs payload size on every notification, so it names what the handlers read rather than the whole object.
+// ManifestVersionKindWatchMetadata is the allowlist of extra metadata keys announced with a kind's changes, on top of
+// the baseline every kind sends (identity, resourceVersion, generation, creation and deletion timestamps). Every key
+// costs payload size on every notification, so list only what handlers read.
 //
-// It is a request, not a guarantee: a platform which announces no metadata ignores it.
+// List the most important keys first: a platform that must crop a notification to fit its size limit drops keys
+// from the end, and a consumer reads a cropped key as unknown.
 type ManifestVersionKindWatchMetadata struct {
 	// Labels are the metadata.labels keys to announce.
 	Labels []string `json:"labels,omitempty" yaml:"labels,omitempty"`
@@ -702,12 +704,6 @@ type ManifestVersionKindWatchMetadata struct {
 	// Finalizers are the metadata.finalizers values to announce. An app whose reconciler is opinionated announces
 	// its own finalizer here, so that a delete in progress can be told from a fresh object without a read.
 	Finalizers []string `json:"finalizers,omitempty" yaml:"finalizers,omitempty"`
-	// Generation announces metadata.generation, which tells a spec change from a subresource one.
-	Generation bool `json:"generation,omitempty" yaml:"generation,omitempty"`
-	// CreationTimestamp announces metadata.creationTimestamp.
-	CreationTimestamp bool `json:"creationTimestamp,omitempty" yaml:"creationTimestamp,omitempty"`
-	// DeletionTimestamp announces metadata.deletionTimestamp, which makes a delete in progress visible.
-	DeletionTimestamp bool `json:"deletionTimestamp,omitempty" yaml:"deletionTimestamp,omitempty"`
 }
 
 // WatchMetadata returns the metadata each of the app's resources declares its change notifications should carry,
@@ -728,9 +724,6 @@ func (m ManifestData) WatchMetadata() map[schema.GroupResource]ManifestVersionKi
 			merged.Labels = appendUnique(merged.Labels, kind.Watch.Metadata.Labels)
 			merged.Annotations = appendUnique(merged.Annotations, kind.Watch.Metadata.Annotations)
 			merged.Finalizers = appendUnique(merged.Finalizers, kind.Watch.Metadata.Finalizers)
-			merged.Generation = merged.Generation || kind.Watch.Metadata.Generation
-			merged.CreationTimestamp = merged.CreationTimestamp || kind.Watch.Metadata.CreationTimestamp
-			merged.DeletionTimestamp = merged.DeletionTimestamp || kind.Watch.Metadata.DeletionTimestamp
 			out[gr] = merged
 		}
 	}
@@ -799,7 +792,7 @@ type ManifestVersionKindExtensions struct {
 
 // ManifestVersionKindProvisioning declares whether provisioning (Git Sync) manages a kind.
 type ManifestVersionKindProvisioning struct {
-	// Enabled declares whether provisioning manages resources of this kind. A nil value defaults to false.
+	// Enabled declares whether provisioning manages resources of this kind. A nil value defaults to true.
 	Enabled *bool `json:"enabled,omitempty" yaml:"enabled,omitempty"`
 }
 
@@ -886,10 +879,10 @@ func (m *ManifestVersionKind) InGlobalSearchIndex() bool {
 }
 
 // IsProvisionable reports whether provisioning (Git Sync) manages the kind.
-// Kinds are not provisionable unless they explicitly opt in.
+// Kinds are provisionable unless they explicitly opt out.
 func (m *ManifestVersionKind) IsProvisionable() bool {
-	return m.Extensions != nil && m.Extensions.Provisioning != nil &&
-		m.Extensions.Provisioning.Enabled != nil && *m.Extensions.Provisioning.Enabled
+	return m.Extensions == nil || m.Extensions.Provisioning == nil ||
+		m.Extensions.Provisioning.Enabled == nil || *m.Extensions.Provisioning.Enabled
 }
 
 // isFolderScoped returns the effective folderScoped value for a kind, treating a nil pointer
@@ -1029,8 +1022,14 @@ const (
 	AdmissionOperationConnect AdmissionOperation = "CONNECT"
 )
 
+// Permissions are the permissions an app needs on kinds it does not own.
 type Permissions struct {
+	// AccessKinds are granted to the app's own identity, and delegated on tokens
+	// issued on behalf of a caller.
 	AccessKinds []KindPermission `json:"accessKinds,omitempty" yaml:"accessKinds,omitempty"`
+	// DelegatedAccessKinds are delegated on tokens issued on behalf of a caller only,
+	// where they narrow what the caller may do. They are never granted to the app's own identity.
+	DelegatedAccessKinds []KindPermission `json:"delegatedAccessKinds,omitempty" yaml:"delegatedAccessKinds,omitempty"`
 }
 
 type KindPermissionAction string
@@ -1343,6 +1342,12 @@ func KubeOpenAPIReferenceReplacerFunc(pkgPrefix string, gvk schema.GroupVersionK
 // Definitions are included in the returned map as types, but are not included as fields (alongside "spec","status", etc.) in the kind object.
 // When secureValues are provided, a secure object property is added with an optional InlineSecureValue property for each key.
 //
+// Open maps declared with additionalProperties: true, {}, or {"type":"object"}
+// also get x-kubernetes-preserve-unknown-fields, and keep their additionalProperties.
+// Constrained value schemas are retained.
+// Vendor x- extensions are preserved as metadata. Kubernetes and Grafana
+// extensions are handled individually because they can affect server behavior.
+//
 // It will error if the underlying schema cannot be parsed as valid openAPI.
 //
 //nolint:funlen
@@ -1430,6 +1435,7 @@ func (v *VersionSchema) AsKubeOpenAPI(gvk schema.GroupVersionKind, ref common.Re
 		Dependencies: make([]string, 0),
 	}
 	kind.Dependencies = append(kind.Dependencies, metav1.ObjectMeta{}.OpenAPIModelName())
+	copySchemaVendorExtensions(&kind.Schema, kindSchema.Value.Extensions)
 	// Add the non-metadata properties
 	for k, v := range kindSchema.Value.Properties {
 		if k == "metadata" || k == "apiVersion" || k == "kind" {
@@ -1540,31 +1546,8 @@ func oapi3SchemaToKubeSchema(sch *openapi3.SchemaRef, ref common.ReferenceCallba
 			Nullable:    sch.Value.Nullable,
 		},
 	}
-	// Differing types between k8s and openapi3
-	if sch.Value.MinLength != 0 {
-		ml := convertUint64(sch.Value.MinLength)
-		resSchema.MinLength = &ml
-	}
-	if sch.Value.MaxLength != nil {
-		ml := convertUint64(*sch.Value.MaxLength)
-		resSchema.MaxLength = &ml
-	}
-	if sch.Value.MinItems != 0 {
-		mi := convertUint64(sch.Value.MinItems)
-		resSchema.MinItems = &mi
-	}
-	if sch.Value.MaxItems != nil {
-		mi := convertUint64(*sch.Value.MaxItems)
-		resSchema.MaxItems = &mi
-	}
-	if sch.Value.MinProps != 0 {
-		mp := convertUint64(sch.Value.MinProps)
-		resSchema.MinProperties = &mp
-	}
-	if sch.Value.MaxProps != nil {
-		mp := convertUint64(*sch.Value.MaxProps)
-		resSchema.MaxProperties = &mp
-	}
+	applySchemaLimits(&resSchema, sch.Value)
+	copySchemaVendorExtensions(&resSchema, sch.Value.Extensions)
 	// AdditionalProperties
 	if sch.Value.AdditionalProperties.Has != nil {
 		resSchema.AdditionalProperties = &spec.SchemaOrBool{
@@ -1579,15 +1562,17 @@ func oapi3SchemaToKubeSchema(sch *openapi3.SchemaRef, ref common.ReferenceCallba
 		}
 		dependencies = updateDependencies(dependencies, deps)
 	}
-	// Handle special case of `x-kubernetes-preserve-unknown-fields: true` to make AdditionalProperties an empty object
-	if sch.Value.Extensions != nil {
-		if val, ok := sch.Value.Extensions["x-kubernetes-preserve-unknown-fields"]; ok {
-			if conv, ok := val.(bool); ok && conv {
-				resSchema.AdditionalProperties = &spec.SchemaOrBool{
-					Allows: true,
-				}
-			}
-		}
+	// Publish open objects with the same extension as AsCRDMap, and keep
+	// additionalProperties alongside it: the extension is what keeps unknown
+	// fields when pruning, while consumers that read the OpenAPI document, such as
+	// client generators, only look at additionalProperties. Inspect the input so
+	// that rewriting an inner map does not make its parent look empty.
+	if isOpenAdditionalProperties(sch.Value.AdditionalProperties) {
+		resSchema.AddExtension(extKubernetesPreserveUnknownFields, true)
+	}
+	// Explicit preservation does not replace a schema for known map values.
+	if preserve, ok := sch.Value.Extensions[extKubernetesPreserveUnknownFields].(bool); ok && preserve {
+		resSchema.AddExtension(extKubernetesPreserveUnknownFields, true)
 	}
 
 	// AllOf, AnyOf, OneOf, Not
@@ -1644,6 +1629,82 @@ func oapi3SchemaToKubeSchema(sch *openapi3.SchemaRef, ref common.ReferenceCallba
 		dependencies = nil
 	}
 	return resSchema, dependencies
+}
+
+// applySchemaLimits copies the min/max length, item, and property limits from an openapi3 schema to a kube schema,
+// converting between the differing integer types.
+func applySchemaLimits(dst *spec.Schema, src *openapi3.Schema) {
+	if src.MinLength != 0 {
+		ml := convertUint64(src.MinLength)
+		dst.MinLength = &ml
+	}
+	if src.MaxLength != nil {
+		ml := convertUint64(*src.MaxLength)
+		dst.MaxLength = &ml
+	}
+	if src.MinItems != 0 {
+		mi := convertUint64(src.MinItems)
+		dst.MinItems = &mi
+	}
+	if src.MaxItems != nil {
+		mi := convertUint64(*src.MaxItems)
+		dst.MaxItems = &mi
+	}
+	if src.MinProps != 0 {
+		mp := convertUint64(src.MinProps)
+		dst.MinProperties = &mp
+	}
+	if src.MaxProps != nil {
+		mp := convertUint64(*src.MaxProps)
+		dst.MaxProperties = &mp
+	}
+}
+
+func copySchemaVendorExtensions(dst *spec.Schema, extensions map[string]any) {
+	for name, value := range extensions {
+		if isSchemaVendorExtension(name) {
+			if dst.Extensions == nil {
+				dst.Extensions = make(spec.Extensions)
+			}
+			// AddExtension drops nil, but null is a valid metadata value.
+			dst.Extensions[name] = value
+		}
+	}
+}
+
+func isSchemaVendorExtension(name string) bool {
+	return len(name) > len("x-") && strings.HasPrefix(name, "x-") &&
+		!strings.HasPrefix(name, "x-kubernetes-") && !strings.HasPrefix(name, "x-grafana-")
+}
+
+// isOpenAdditionalProperties recognizes true, {}, and {"type":"object"}.
+// Schemas with constraints, defaults, or non-vendor metadata must be retained.
+func isOpenAdditionalProperties(ap openapi3.AdditionalProperties) bool {
+	if ap.Schema == nil {
+		return ap.Has != nil && *ap.Has
+	}
+	if ap.Schema.Ref != "" || ap.Schema.Value == nil {
+		return false
+	}
+	sub := ap.Schema.Value
+	if len(sub.Type.Slice()) > 0 && !sub.Type.Is(openapi3.TypeObject) {
+		return false
+	}
+	// Only the optional object type and opaque vendor metadata may be set.
+	// Check a copy so the input schema remains unchanged.
+	remainder := *sub
+	remainder.Type = nil
+	// Opaque metadata must not change whether unknown map values are preserved.
+	remainder.Extensions = maps.Clone(remainder.Extensions)
+	for name := range remainder.Extensions {
+		if isSchemaVendorExtension(name) {
+			delete(remainder.Extensions, name)
+		}
+	}
+	if len(remainder.Extensions) == 0 {
+		remainder.Extensions = nil
+	}
+	return reflect.ValueOf(remainder).IsZero()
 }
 
 // updateDependencies adds each entry in toAdd to the dependencies slice if absent, and returns the updated slice

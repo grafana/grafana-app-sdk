@@ -2,7 +2,10 @@ package plugin
 
 import (
 	"errors"
+	"net/http"
 
+	"github.com/grafana/authlib/types"
+	"github.com/grafana/grafana-plugin-sdk-go/backend/auth"
 	"k8s.io/client-go/rest"
 
 	"github.com/grafana/grafana-app-sdk/app"
@@ -34,12 +37,14 @@ type KubeConfigOptions struct {
 // - GF_API_ACCESS_CAP_TOKEN
 // - GF_API_ACCESS_TOKEN_EXCHANGE_URL
 //
-// With token exchange, a request whose context carries verified AuthInfo or a
-// legacy ID token (see k8s.ContextWithIDToken) is made as that caller, limited to
-// the permissions the access policy delegates. Plugin protocol v3 handlers, such as admission,
-// conversion and custom route handlers, get this by passing on the context
-// they were called with, provided the plugin authenticates requests (see
-// grpcplugin.ServeOpts.Authenticator). Other requests act as the plugin.
+// API calls use the incoming context's caller when present, or the plugin's
+// identity for work without a caller. Pass the handler's context to preserve
+// its identity and namespace; the SDK manages authentication internally.
+// Verified v3 handlers receive the concrete request namespace when available.
+// Calls with neither a caller nor a request namespace request all namespaces allowed
+// by the plugin's CAP credentials. An explicit request namespace takes precedence.
+// Authentication failures never fall back to the plugin's identity.
+// k8s.ContextWithIDToken is unsupported and is rejected when no caller exists.
 //
 // Otherwise falls back to standard auth, using:
 // - GF_API_ACCESS_BEARER_TOKEN (deprecated, logs a warning when set)
@@ -52,32 +57,37 @@ func BuildKubeConfig(manifestData app.ManifestData) (*rest.Config, error) {
 // BuildKubeConfigWithOptions builds the same environment-based configuration as
 // BuildKubeConfig, with optional additional token-exchange audiences.
 func BuildKubeConfigWithOptions(manifestData app.ManifestData, options KubeConfigOptions) (*rest.Config, error) {
-	routerURL := getEnv(EnvVarAPIAccessRouterURL)
+	routerURL := getEnv(auth.EnvVarAPIAccessRouterURL)
 	if routerURL == "" {
-		return nil, errors.New("no url provided: set " + EnvVarAPIAccessRouterURL)
+		return nil, errors.New("no url provided: set " + auth.EnvVarAPIAccessRouterURL)
 	}
 
-	bearerToken := getEnv(EnvVarAPIAccessBearerToken)
+	bearerToken := getEnv(auth.EnvVarAPIAccessBearerToken) //nolint:staticcheck // the deprecated name is still read
 	if bearerToken != "" {
-		logging.DefaultLogger.Warn(EnvVarAPIAccessBearerToken + " is deprecated: set " + EnvVarAPIAccessTokenExchangeURL + " and " + EnvVarAPIAccessCAPToken + " instead")
+		logging.DefaultLogger.Warn(auth.EnvVarAPIAccessBearerToken + " is deprecated: set " + auth.EnvVarAPIAccessTokenExchangeURL + " and " + auth.EnvVarAPIAccessCAPToken + " instead") //nolint:staticcheck // the deprecated name is still read
 	}
 
 	// Check if token exchange is configured.
-	tokenExchangeURL := getEnv(EnvVarAPIAccessTokenExchangeURL)
-	capToken := getEnv(EnvVarAPIAccessCAPToken)
+	tokenExchangeURL := getEnv(auth.EnvVarAPIAccessTokenExchangeURL)
+	capToken := getEnv(auth.EnvVarAPIAccessCAPToken)
 	if tokenExchangeURL != "" || capToken != "" {
-		return k8s.NewTokenExchangeRestConfig(
-			k8s.TokenExchangeCredentials{
-				Token:            capToken,
-				TokenExchangeURL: tokenExchangeURL,
+		wrap, err := auth.NewTransportWrapper(auth.TransportConfig{
+			Audiences: TokenExchangeAudiences(manifestData, options.AdditionalTokenAudiences...),
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &rest.Config{
+			Host:    routerURL,
+			APIPath: "/apis",
+			TLSClientConfig: rest.TLSClientConfig{
+				Insecure: getEnv(auth.EnvVarAPIAccessInsecureTLS) == "true",
+				CAFile:   getEnv(auth.EnvVarAPIAccessCAFile),
 			},
-			k8s.RemoteServiceTarget{
-				Host:        routerURL,
-				Audiences:   TokenExchangeAudiences(manifestData, options.AdditionalTokenAudiences...),
-				InsecureTLS: getEnv(EnvVarAPIAccessInsecureTLS) == "true",
-				CAFile:      getEnv(EnvVarAPIAccessCAFile),
+			WrapTransport: func(rt http.RoundTripper) http.RoundTripper {
+				return kubeConfigTransport{next: wrap(rt)}
 			},
-		)
+		}, nil
 	}
 
 	// Fall back to auth without token exchange: a bearer token.
@@ -87,13 +97,13 @@ func BuildKubeConfigWithOptions(manifestData app.ManifestData, options KubeConfi
 			APIPath:     "/apis",
 			BearerToken: bearerToken,
 			TLSClientConfig: rest.TLSClientConfig{
-				Insecure: getEnv(EnvVarAPIAccessInsecureTLS) == "true",
-				CAFile:   getEnv(EnvVarAPIAccessCAFile),
+				Insecure: getEnv(auth.EnvVarAPIAccessInsecureTLS) == "true",
+				CAFile:   getEnv(auth.EnvVarAPIAccessCAFile),
 			},
 		}, nil
 	}
 
-	return nil, errors.New("no credentials provided: set " + EnvVarAPIAccessTokenExchangeURL + "+" + EnvVarAPIAccessCAPToken + " or " + EnvVarAPIAccessBearerToken)
+	return nil, errors.New("no credentials provided: set " + auth.EnvVarAPIAccessTokenExchangeURL + "+" + auth.EnvVarAPIAccessCAPToken + " or " + auth.EnvVarAPIAccessBearerToken) //nolint:staticcheck // the deprecated name is still read
 }
 
 // TokenExchangeAudiences returns the manifest's API-group audiences followed by
@@ -110,10 +120,13 @@ func TokenExchangeAudiences(manifestData app.ManifestData, additionalAudiences .
 	audiences = append(audiences, grafanaAudience)
 
 	if manifestData.ExtraPermissions != nil {
-		for _, accessKind := range manifestData.ExtraPermissions.AccessKinds {
-			if !seen[accessKind.Group] {
-				seen[accessKind.Group] = true
-				audiences = append(audiences, accessKind.Group)
+		// Delegated access kinds need their groups as audiences too, for tokens on behalf of a caller.
+		for _, kinds := range [][]app.KindPermission{manifestData.ExtraPermissions.AccessKinds, manifestData.ExtraPermissions.DelegatedAccessKinds} {
+			for _, accessKind := range kinds {
+				if !seen[accessKind.Group] {
+					seen[accessKind.Group] = true
+					audiences = append(audiences, accessKind.Group)
+				}
 			}
 		}
 	}
@@ -125,4 +138,28 @@ func TokenExchangeAudiences(manifestData app.ManifestData, additionalAudiences .
 		audiences = append(audiences, audience)
 	}
 	return audiences
+}
+
+// errLegacyIDToken is returned for a request whose context has a legacy ID
+// token but no caller, which would otherwise act as the plugin.
+var errLegacyIDToken = errors.New("k8s.ContextWithIDToken is not supported by BuildKubeConfig: pass on the plugin request's context, which carries its caller")
+
+// kubeConfigTransport preserves background access to all namespaces and rejects
+// legacy ID tokens that the plugin SDK would otherwise silently drop.
+type kubeConfigTransport struct {
+	next http.RoundTripper
+}
+
+func (g kubeConfigTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if _, ok := k8s.IDTokenFromContext(req.Context()); ok {
+		if info, ok := types.AuthInfoFrom(req.Context()); !ok || info == nil {
+			if req.Body != nil {
+				_ = req.Body.Close()
+			}
+			return nil, errLegacyIDToken
+		}
+	}
+	// Keep the historical scope of background calls. The plugin SDK still gives
+	// concrete namespaces precedence and checks the identity of any caller.
+	return g.next.RoundTrip(req.Clone(auth.WithAllNamespaces(req.Context())))
 }

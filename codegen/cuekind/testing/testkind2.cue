@@ -15,7 +15,7 @@ testKind2: {
 	}
 	search: trash: false
 	extensions: {
-		provisioning: enabled: true
+		provisioning: enabled: false
 		ui: {
 			icon:        "apps"
 			route:       "/a/test-app/testkind2s/{name}"
@@ -31,8 +31,6 @@ testKind2: {
 					labels: ["app"]
 					annotations: ["testapp.ext.grafana.app/paused"]
 					finalizers: ["testapp.ext.grafana.app/finalizer"]
-					generation: true
-					deletionTimestamp: true
 				}
 			}
 			schema: {

@@ -77,6 +77,10 @@ func TestParseManifestTestApp(t *testing.T) {
 	assert.Equal(t, "foo.bar", props.ExtraPermissions.AccessKinds[0].Group)
 	assert.Equal(t, "foos", props.ExtraPermissions.AccessKinds[0].Resource)
 	assert.Equal(t, []string{"get", "list", "watch"}, props.ExtraPermissions.AccessKinds[0].Actions)
+	require.Len(t, props.ExtraPermissions.DelegatedAccessKinds, 1)
+	assert.Equal(t, "foo.bar", props.ExtraPermissions.DelegatedAccessKinds[0].Group)
+	assert.Equal(t, "bars", props.ExtraPermissions.DelegatedAccessKinds[0].Resource)
+	assert.Equal(t, []string{"create", "update"}, props.ExtraPermissions.DelegatedAccessKinds[0].Actions)
 
 	require.Contains(t, props.Roles, "test-app:reader")
 	role := props.Roles["test-app:reader"]
@@ -462,8 +466,6 @@ func TestParseManifestWatchMetadata(t *testing.T) {
 					labels: ["app", "tier"]
 					annotations: ["watch-app.grafana.app/paused"]
 					finalizers: ["watch-app.grafana.app/finalizer"]
-					generation: true
-					deletionTimestamp: true
 				}
 			}
 		}]
@@ -481,9 +483,24 @@ func TestParseManifestWatchMetadata(t *testing.T) {
 	assert.Equal(t, []string{"app", "tier"}, kinds[0].Watch.Metadata.Labels)
 	assert.Equal(t, []string{"watch-app.grafana.app/paused"}, kinds[0].Watch.Metadata.Annotations)
 	assert.Equal(t, []string{"watch-app.grafana.app/finalizer"}, kinds[0].Watch.Metadata.Finalizers)
-	assert.True(t, kinds[0].Watch.Metadata.Generation)
-	assert.True(t, kinds[0].Watch.Metadata.DeletionTimestamp)
-	assert.False(t, kinds[0].Watch.Metadata.CreationTimestamp, "not declared, so not announced")
+}
+
+// Baseline fields are always sent, so the allowlist cannot name them.
+func TestParseManifestWatchMetadataRejectsBaselineFields(t *testing.T) {
+	c := testingCue(t)
+	c.Root = c.Root.Context().CompileString(`manifest: {
+		appName: "watch-app"
+		versions: v1: kinds: [{
+			kind: "Foo"
+			schema: spec: title: string
+			watch: metadata: generation: true
+		}]
+	}`)
+	parser, err := NewParser(c, false)
+	require.NoError(t, err)
+
+	_, err = parser.ParseManifest("manifest")
+	assert.Error(t, err)
 }
 
 // A kind which declares nothing leaves it unset, so the platform registers nothing for it.

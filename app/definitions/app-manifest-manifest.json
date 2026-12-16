@@ -520,7 +520,14 @@
                                         "description": "ExtraPermissions contains additional permissions needed for an app's backend component to operate.\nApps implicitly have all permissions for kinds they managed (defined in `kinds`).",
                                         "properties": {
                                             "accessKinds": {
-                                                "description": "accessKinds is a list of KindPermission objects for accessing additional kinds provided by other apps",
+                                                "description": "accessKinds is a list of KindPermission objects for accessing additional kinds provided by other apps.\nThey are granted to the app's own identity, and delegated on tokens issued on behalf of a caller.",
+                                                "items": {
+                                                    "$ref": "#/components/schemas/KindPermission"
+                                                },
+                                                "type": "array"
+                                            },
+                                            "delegatedAccessKinds": {
+                                                "description": "delegatedAccessKinds is a list of KindPermission objects delegated on tokens issued on behalf of a caller only,\nwhere they narrow what the caller may do. They are never granted to the app's own identity.",
                                                 "items": {
                                                     "$ref": "#/components/schemas/KindPermission"
                                                 },
@@ -1040,7 +1047,7 @@
                                 "additionalProperties": false,
                                 "properties": {
                                     "enabled": {
-                                        "default": false,
+                                        "default": true,
                                         "description": "enabled declares whether provisioning manages resources of this kind.",
                                         "type": "boolean"
                                     }
@@ -1123,7 +1130,7 @@
                             },
                             "ManifestVersionKindWatchMetadata": {
                                 "additionalProperties": false,
-                                "description": "#ManifestVersionKindWatchMetadata declares which parts of an object's metadata a kind's change\nnotifications should carry, for a platform which can announce changes out of band of the watch.",
+                                "description": "#ManifestVersionKindWatchMetadata lists the extra metadata keys a kind's change notifications carry on top\nof the baseline every kind sends. List the most important keys first: cropping drops keys from the end.",
                                 "properties": {
                                     "annotations": {
                                         "description": "annotations are the metadata.annotations keys to announce.",
@@ -1132,24 +1139,12 @@
                                         },
                                         "type": "array"
                                     },
-                                    "creationTimestamp": {
-                                        "description": "creationTimestamp announces metadata.creationTimestamp.",
-                                        "type": "boolean"
-                                    },
-                                    "deletionTimestamp": {
-                                        "description": "deletionTimestamp announces metadata.deletionTimestamp.",
-                                        "type": "boolean"
-                                    },
                                     "finalizers": {
                                         "description": "finalizers are the metadata.finalizers values to announce.",
                                         "items": {
                                             "type": "string"
                                         },
                                         "type": "array"
-                                    },
-                                    "generation": {
-                                        "description": "generation announces metadata.generation.",
-                                        "type": "boolean"
                                     },
                                     "labels": {
                                         "description": "labels are the metadata.labels keys to announce.",
@@ -1513,7 +1508,14 @@
                                         "description": "ExtraPermissions contains additional permissions needed for an app's backend component to operate.\nApps implicitly have all permissions for kinds they managed (defined in `kinds`).",
                                         "properties": {
                                             "accessKinds": {
-                                                "description": "accessKinds is a list of KindPermission objects for accessing additional kinds provided by other apps",
+                                                "description": "accessKinds is a list of KindPermission objects for accessing additional kinds provided by other apps.\nThey are granted to the app's own identity, and delegated on tokens issued on behalf of a caller.",
+                                                "items": {
+                                                    "$ref": "#/components/schemas/KindPermission"
+                                                },
+                                                "type": "array"
+                                            },
+                                            "delegatedAccessKinds": {
+                                                "description": "delegatedAccessKinds is a list of KindPermission objects delegated on tokens issued on behalf of a caller only,\nwhere they narrow what the caller may do. They are never granted to the app's own identity.",
                                                 "items": {
                                                     "$ref": "#/components/schemas/KindPermission"
                                                 },

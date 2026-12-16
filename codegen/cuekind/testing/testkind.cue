@@ -19,6 +19,11 @@ testManifest: {
 			resource: "foos"
 			actions: ["get","list","watch"]
 		}]
+		delegatedAccessKinds: [{
+			group: "foo.bar"
+			resource: "bars"
+			actions: ["create","update"]
+		}]
 	}
 	operator: {
 		url: "https://foo.bar:8443"

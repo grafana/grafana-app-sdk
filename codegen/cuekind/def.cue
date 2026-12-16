@@ -351,7 +351,7 @@ SchemaWithOperatorState: Schema & {
 // #KindProvisioning declares whether provisioning (Git Sync) manages a kind.
 #KindProvisioning: {
 	// enabled declares whether provisioning manages resources of this kind.
-	enabled: bool | *false
+	enabled: bool | *true
 }
 
 // #KindUI declares how user interfaces display a kind.
@@ -373,12 +373,14 @@ SchemaWithOperatorState: Schema & {
 // #Watch declares what a kind's change notifications should carry.
 // Experimental: this section may change in a minor release.
 #Watch: {
-	// metadata is the allowlist of object metadata announced with this kind's changes. Every key costs payload size
-	// on every notification, so it names what the handlers read rather than the whole object.
+	// metadata is the allowlist of extra metadata keys announced with this kind's changes, on top of the baseline
+	// every kind sends. Every key costs payload size on every notification, so list only what handlers read.
 	metadata?: #WatchMetadata
 }
 
-// #WatchMetadata declares which parts of an object's metadata a kind's change notifications carry.
+// #WatchMetadata lists the extra metadata keys a kind's change notifications carry. The baseline (identity,
+// resourceVersion, generation, creation and deletion timestamps) is always sent and is not listed here.
+// List the most important keys first: a notification cropped to fit its size limit drops keys from the end.
 #WatchMetadata: {
 	// labels are the metadata.labels keys to announce.
 	labels?: [...string]
@@ -387,12 +389,6 @@ SchemaWithOperatorState: Schema & {
 	// finalizers are the metadata.finalizers values to announce. A kind whose reconciler is opinionated announces
 	// its app's finalizer here, so a delete in progress is visible without a read.
 	finalizers?: [...string]
-	// generation announces metadata.generation, which tells a spec change from a subresource one.
-	generation?: bool
-	// creationTimestamp announces metadata.creationTimestamp.
-	creationTimestamp?: bool
-	// deletionTimestamp announces metadata.deletionTimestamp, which makes a delete in progress visible.
-	deletionTimestamp?: bool
 }
 
 // #KindEmbed defines the embedding document independently of search fields.
@@ -645,7 +641,11 @@ Manifest: S={
 	_allVersions: [for key, _ in S.versions {key}]
 	preferredVersion: string | *(list.Sort(S._allVersions, list.Descending)[0])
 	extraPermissions: {
+		// accessKinds are granted to the app's own identity, and delegated on tokens issued on behalf of a caller.
 		accessKinds: [...#AccessKind]
+		// delegatedAccessKinds are delegated on tokens issued on behalf of a caller only,
+		// where they narrow what the caller may do. They are never granted to the app's own identity.
+		delegatedAccessKinds: [...#AccessKind]
 	}
 
 	// operatorURL is the HTTPS URL of your operator, including port if non-standard (443).

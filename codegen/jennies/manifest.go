@@ -303,17 +303,10 @@ func buildManifestData(m codegen.AppManifest, includeSchemas bool) (*app.Manifes
 		manifest.Versions = append(manifest.Versions, ver)
 	}
 
-	if len(m.Properties().ExtraPermissions.AccessKinds) > 0 {
-		perms := make([]app.KindPermission, len(m.Properties().ExtraPermissions.AccessKinds))
-		for i, p := range m.Properties().ExtraPermissions.AccessKinds {
-			perms[i] = app.KindPermission{
-				Group:    p.Group,
-				Resource: p.Resource,
-				Actions:  toKindPermissionActions(p.Actions),
-			}
-		}
+	if extra := m.Properties().ExtraPermissions; len(extra.AccessKinds) > 0 || len(extra.DelegatedAccessKinds) > 0 {
 		manifest.ExtraPermissions = &app.Permissions{
-			AccessKinds: perms,
+			AccessKinds:          toKindPermissions(extra.AccessKinds),
+			DelegatedAccessKinds: toKindPermissions(extra.DelegatedAccessKinds),
 		}
 	}
 
@@ -644,7 +637,7 @@ func manifestKindUI(ui *codegen.KindUI) *app.ManifestVersionKindUI {
 }
 
 func manifestKindProvisioning(provisioning *codegen.KindProvisioning) *app.ManifestVersionKindProvisioning {
-	if provisioning == nil || !provisioning.Enabled {
+	if provisioning == nil || provisioning.Enabled {
 		return nil
 	}
 	return &app.ManifestVersionKindProvisioning{Enabled: &provisioning.Enabled}
@@ -683,12 +676,9 @@ func processKindVersion(vk codegen.VersionedKind, version string, includeSchema 
 		mver.Watch = &app.ManifestVersionKindWatch{}
 		if md := vk.Watch.Metadata; md != nil {
 			mver.Watch.Metadata = &app.ManifestVersionKindWatchMetadata{
-				Labels:            md.Labels,
-				Annotations:       md.Annotations,
-				Finalizers:        md.Finalizers,
-				Generation:        md.Generation,
-				CreationTimestamp: md.CreationTimestamp,
-				DeletionTimestamp: md.DeletionTimestamp,
+				Labels:      md.Labels,
+				Annotations: md.Annotations,
+				Finalizers:  md.Finalizers,
 			}
 		}
 	}
@@ -890,6 +880,21 @@ func sanitizeAdmissionOperations(operations []codegen.KindAdmissionCapabilityOpe
 		sanitized = append(sanitized, translated)
 	}
 	return sanitized, nil
+}
+
+func toKindPermissions(kinds []codegen.AppManifestKindPermission) []app.KindPermission {
+	if len(kinds) == 0 {
+		return nil
+	}
+	perms := make([]app.KindPermission, len(kinds))
+	for i, p := range kinds {
+		perms[i] = app.KindPermission{
+			Group:    p.Group,
+			Resource: p.Resource,
+			Actions:  toKindPermissionActions(p.Actions),
+		}
+	}
+	return perms
 }
 
 func toKindPermissionActions(actions []string) []app.KindPermissionAction {

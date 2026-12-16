@@ -70,11 +70,33 @@ func (s *authenticatedAdmissionServer) AdmissionReview(ctx context.Context, req 
 		if err := s.auth.checkAudience(ctx, req.GetKind().GetGroup()); err != nil {
 			return nil, err
 		}
-		if err := checkObjectNamespaces(ctx, req.GetObjectBytes(), req.GetOldObjectBytes()); err != nil {
+		if err := validateAdmissionNamespace(req); err != nil {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
+		ctx, err = withObjectNamespaces(ctx, req.GetObjectBytes(), req.GetOldObjectBytes())
+		if err != nil {
 			return nil, err
 		}
 	}
 	return s.AdmissionServiceServer.AdmissionReview(ctx, req)
+}
+
+// validateAdmissionNamespace binds an explicit namespace to both objects.
+// Older hosts omit the field; their scope is still derived from the objects.
+func validateAdmissionNamespace(req *pluginv3.AdmissionReviewRequest) error {
+	if !req.HasNamespace() {
+		return nil
+	}
+	namespaces, err := objectNamespaces(req.GetObjectBytes(), req.GetOldObjectBytes())
+	if err != nil {
+		return err
+	}
+	for _, namespace := range namespaces {
+		if namespace != req.GetNamespace() {
+			return fmt.Errorf("admission object namespace %q does not match request namespace %q", namespace, req.GetNamespace())
+		}
+	}
+	return nil
 }
 
 type authenticatedConversionServer struct {
@@ -96,6 +118,10 @@ func (s *authenticatedConversionServer) ConvertObjects(ctx context.Context, req 
 		if err := checkNamespace(ctx, req.GetNamespace()); err != nil {
 			return nil, err
 		}
+		ctx, err = withRequestNamespace(ctx, req.GetNamespace())
+		if err != nil {
+			return nil, err
+		}
 	}
 	return s.ConversionServiceServer.ConvertObjects(ctx, req)
 }
@@ -104,6 +130,58 @@ type authenticatedRouteServer struct {
 	pluginv3.RouteServiceServer
 	auth serverAuth
 }
+
+type authenticatedDataServer struct {
+	pluginv3.DataServiceServer
+	auth serverAuth
+}
+
+func (s *authenticatedDataServer) QueryChunkedData(req *pluginv3.QueryChunkedDataRequest, stream grpc.ServerStreamingServer[pluginv3.QueryChunkedDataResponse]) error {
+	ctx, err := s.auth.withResource(stream.Context(), req.GetResource())
+	if err != nil {
+		return err
+	}
+	return s.DataServiceServer.QueryChunkedData(req, &dataRequestNamespaceStream{ServerStreamingServer: stream, ctx: ctx})
+}
+
+type authenticatedDiagnosticsServer struct {
+	// CollectMetrics is inherited without an authentication wrapper: metrics
+	// describe the process, not a tenant or resource.
+	pluginv3.DiagnosticsServiceServer
+	auth serverAuth
+}
+
+func (s *authenticatedDiagnosticsServer) CheckHealth(ctx context.Context, req *pluginv3.CheckHealthRequest) (*pluginv3.CheckHealthResponse, error) {
+	ctx, err := s.auth.withResource(ctx, req.GetResource())
+	if err != nil {
+		return nil, err
+	}
+	return s.DiagnosticsServiceServer.CheckHealth(ctx, req)
+}
+
+func (a serverAuth) withResource(ctx context.Context, obj *pluginv3.ResourceObject) (context.Context, error) {
+	verified, err := a.authenticated(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !verified {
+		return ctx, nil
+	}
+	if err := a.checkAudience(ctx, obj.GetGroup()); err != nil {
+		return nil, err
+	}
+	if err := checkNamespace(ctx, obj.GetNamespace()); err != nil {
+		return nil, err
+	}
+	return withRequestNamespace(ctx, obj.GetNamespace())
+}
+
+type dataRequestNamespaceStream struct {
+	grpc.ServerStreamingServer[pluginv3.QueryChunkedDataResponse]
+	ctx context.Context
+}
+
+func (s *dataRequestNamespaceStream) Context() context.Context { return s.ctx }
 
 func (s *authenticatedRouteServer) CallRoute(req *pluginv3.CallRouteRequest, stream grpc.ServerStreamingServer[pluginv3.CallRouteResponse]) error {
 	ctx := stream.Context()
@@ -118,8 +196,12 @@ func (s *authenticatedRouteServer) CallRoute(req *pluginv3.CallRouteRequest, str
 		if err := checkRouteNamespace(ctx, req.GetNamespace()); err != nil {
 			return err
 		}
+		ctx, err = withRequestNamespace(ctx, req.GetNamespace())
+		if err != nil {
+			return err
+		}
 	}
-	return s.RouteServiceServer.CallRoute(req, stream)
+	return s.RouteServiceServer.CallRoute(req, &requestNamespaceStream{ServerStreamingServer: stream, ctx: ctx})
 }
 
 // The verifier checks the service's configured audiences. Also bind the token
@@ -163,23 +245,48 @@ func checkRouteNamespace(ctx context.Context, namespace string) error {
 	return checkNamespace(ctx, namespace)
 }
 
-// checkObjectNamespaces requires at least one object and a token that covers
-// the namespace of every object, as these are what the handler acts on.
-func checkObjectNamespaces(ctx context.Context, raws ...[]byte) error {
+// withObjectNamespaces checks every object's namespace before scoping the
+// handler's outgoing calls. Mixed-namespace requests have no single scope;
+// their handlers must scope individual calls explicitly.
+func withObjectNamespaces(ctx context.Context, raws ...[]byte) (context.Context, error) {
 	namespaces, err := objectNamespaces(raws...)
 	if err != nil {
-		return status.Error(codes.InvalidArgument, err.Error())
+		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 	if len(namespaces) == 0 {
-		return status.Error(codes.InvalidArgument, "request carries no objects")
+		return nil, status.Error(codes.InvalidArgument, "request carries no objects")
 	}
+	common := namespaces[0]
 	for _, ns := range namespaces {
 		if err := checkNamespace(ctx, ns); err != nil {
-			return err
+			return nil, err
+		}
+		if ns != common {
+			common = ""
 		}
 	}
-	return nil
+	return withRequestNamespace(ctx, common)
 }
+
+// Keep cluster-wide requests unscoped. The SDK can derive a concrete scope
+// from the caller, or require the handler to choose one for outgoing work.
+func withRequestNamespace(ctx context.Context, namespace string) (context.Context, error) {
+	if namespace == "" || namespace == "*" {
+		return ctx, nil
+	}
+	ctx, err := auth.WithRequestNamespace(ctx, namespace)
+	if err != nil {
+		return nil, status.Error(codes.PermissionDenied, err.Error())
+	}
+	return ctx, nil
+}
+
+type requestNamespaceStream struct {
+	grpc.ServerStreamingServer[pluginv3.CallRouteResponse]
+	ctx context.Context
+}
+
+func (s *requestNamespaceStream) Context() context.Context { return s.ctx }
 
 // objectNamespaces returns metadata.namespace of each non-empty JSON object.
 func objectNamespaces(raws ...[]byte) ([]string, error) {

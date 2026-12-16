@@ -104,7 +104,7 @@ var appManifestData = app.ManifestData{
 					},
 					Extensions: &app.ManifestVersionKindExtensions{
 						Provisioning: &app.ManifestVersionKindProvisioning{
-							Enabled: new(true),
+							Enabled: new(false),
 						},
 						UI: &app.ManifestVersionKindUI{
 							Icon:        "apps",
@@ -1163,6 +1163,16 @@ var appManifestData = app.ManifestData{
 					"get",
 					"list",
 					"watch",
+				},
+			},
+		},
+		DelegatedAccessKinds: []app.KindPermission{
+			{
+				Group:    "foo.bar",
+				Resource: "bars",
+				Actions: []app.KindPermissionAction{
+					"create",
+					"update",
 				},
 			},
 		},

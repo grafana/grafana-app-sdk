@@ -233,10 +233,9 @@ func TestDiscoveryClient_PreferredVersion_SkipsSubresources(t *testing.T) {
 	require.Equal(t, "Widget", list.APIResources[0].Kind)
 }
 
-// TestDiscoveryClient_PreferredVersion_PartialErrorWithResults verifies that when
-// ServerPreferredResources reports an ErrGroupDiscoveryFailed but still produced usable
-// resources for the requested group, PreferredVersion returns the resources with no error
-// (so DynamicPatcher.updatePreferred can proceed on a partial failure).
+// TestDiscoveryClient_PreferredVersion_PartialErrorWithResults verifies that a broken
+// unrelated group doesn't fail the lookup for the requested group, so
+// DynamicPatcher.updatePreferred can proceed. Only the requested group's versions are fetched.
 func TestDiscoveryClient_PreferredVersion_PartialErrorWithResults(t *testing.T) {
 	const (
 		wantGroup, wantVersion = "alpha.example.com", "v1"

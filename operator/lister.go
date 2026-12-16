@@ -37,6 +37,14 @@ type ClientListerOptions struct {
 //
 // Experimental: this API may change in a minor release.
 func NewClientLister(client ListWatchClient, kind resource.Kind, opts ClientListerOptions) (ResourceLister, error) {
+	lister, err := newClientLister(client, kind, opts)
+	if err != nil {
+		return nil, err
+	}
+	return lister, nil
+}
+
+func newClientLister(client ListWatchClient, kind resource.Kind, opts ClientListerOptions) (*clientLister, error) {
 	if client == nil {
 		return nil, errors.New("client cannot be nil")
 	}
@@ -49,12 +57,12 @@ func NewClientLister(client ListWatchClient, kind resource.Kind, opts ClientList
 	return &clientLister{client: client, kind: kind, opts: opts}, nil
 }
 
-func clientListerFor(kind resource.Kind, clients resource.ClientGenerator, opts ClientListerOptions) (ResourceLister, error) {
+func clientListerFor(kind resource.Kind, clients resource.ClientGenerator, opts ClientListerOptions) (*clientLister, error) {
 	client, err := clientForList(kind, clients)
 	if err != nil {
 		return nil, err
 	}
-	return NewClientLister(client, kind, opts)
+	return newClientLister(client, kind, opts)
 }
 
 func clientForList(kind resource.Kind, clients resource.ClientGenerator) (resource.Client, error) {
@@ -84,19 +92,28 @@ type clientLister struct {
 var _ ResourceLister = (*clientLister)(nil)
 
 func (l *clientLister) List(ctx context.Context) ([]resource.Object, string, error) {
-	return collectListPages(ctx, func(ctx context.Context, token string) (listPage, error) {
-		page := l.kind.ZeroListValue()
-		err := l.client.ListInto(ctx, l.opts.ListWatchOptions.Namespace, resource.ListOptions{
-			LabelFilters:   l.opts.ListWatchOptions.LabelFilters,
-			FieldSelectors: l.opts.ListWatchOptions.FieldSelectors,
-			Limit:          int(l.opts.PageSize),
-			Continue:       token,
-		}, page)
-		if err != nil {
-			return listPage{}, fmt.Errorf("failed to list %s: %w", l.kind.GroupVersionKind().String(), err)
-		}
-		return listPage{objects: page.GetItems(), version: page.GetResourceVersion(), next: page.GetContinue()}, nil
+	return collectListPages(ctx, l.readPage)
+}
+
+func (l *clientLister) stream(ctx context.Context, deliver func([]resource.Object) error) error {
+	_, err := walkListPages(ctx, l.readPage, func(page listPage) error {
+		return deliver(page.objects)
 	})
+	return err
+}
+
+func (l *clientLister) readPage(ctx context.Context, token string) (listPage, error) {
+	page := l.kind.ZeroListValue()
+	err := l.client.ListInto(ctx, l.opts.ListWatchOptions.Namespace, resource.ListOptions{
+		LabelFilters:   l.opts.ListWatchOptions.LabelFilters,
+		FieldSelectors: l.opts.ListWatchOptions.FieldSelectors,
+		Limit:          int(l.opts.PageSize),
+		Continue:       token,
+	}, page)
+	if err != nil {
+		return listPage{}, fmt.Errorf("failed to list %s: %w", l.kind.GroupVersionKind().String(), err)
+	}
+	return listPage{objects: page.GetItems(), version: page.GetResourceVersion(), next: page.GetContinue()}, nil
 }
 
 type listPage struct {
@@ -107,21 +124,34 @@ type listPage struct {
 
 func collectListPages(ctx context.Context, read func(context.Context, string) (listPage, error)) ([]resource.Object, string, error) {
 	var out []resource.Object
+	version, err := walkListPages(ctx, read, func(page listPage) error {
+		out = append(out, page.objects...)
+		return nil
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	return out, version, nil
+}
+
+func walkListPages(ctx context.Context, read func(context.Context, string) (listPage, error), visit func(listPage) error) (string, error) {
 	var version, token string
 	for {
 		if err := ctx.Err(); err != nil {
-			return nil, "", err
+			return "", err
 		}
 		page, err := read(ctx, token)
 		if err != nil {
-			return nil, "", err
+			return "", err
 		}
 		if token == "" {
 			version = page.version
 		}
-		out = append(out, page.objects...)
+		if err := visit(page); err != nil {
+			return "", err
+		}
 		if page.next == "" {
-			return out, version, nil
+			return version, nil
 		}
 		token = page.next
 	}

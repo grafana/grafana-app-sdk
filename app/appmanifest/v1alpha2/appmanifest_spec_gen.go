@@ -431,8 +431,8 @@ func (AppManifestManifestVersionKindWatch) OpenAPIModelName() string {
 	return "com.github.grafana.grafana-app-sdk.app.appmanifest.v1alpha2.AppManifestManifestVersionKindWatch"
 }
 
-// #ManifestVersionKindWatchMetadata declares which parts of an object's metadata a kind's change
-// notifications should carry, for a platform which can announce changes out of band of the watch.
+// #ManifestVersionKindWatchMetadata lists the extra metadata keys a kind's change notifications carry on top
+// of the baseline every kind sends. List the most important keys first: cropping drops keys from the end.
 // +k8s:openapi-gen=true
 type AppManifestManifestVersionKindWatchMetadata struct {
 	// labels are the metadata.labels keys to announce.
@@ -441,12 +441,6 @@ type AppManifestManifestVersionKindWatchMetadata struct {
 	Annotations []string `json:"annotations,omitempty"`
 	// finalizers are the metadata.finalizers values to announce.
 	Finalizers []string `json:"finalizers,omitempty"`
-	// generation announces metadata.generation.
-	Generation *bool `json:"generation,omitempty"`
-	// creationTimestamp announces metadata.creationTimestamp.
-	CreationTimestamp *bool `json:"creationTimestamp,omitempty"`
-	// deletionTimestamp announces metadata.deletionTimestamp.
-	DeletionTimestamp *bool `json:"deletionTimestamp,omitempty"`
 }
 
 // NewAppManifestManifestVersionKindWatchMetadata creates a new AppManifestManifestVersionKindWatchMetadata object.
@@ -487,7 +481,7 @@ type AppManifestManifestVersionKindProvisioning struct {
 // NewAppManifestManifestVersionKindProvisioning creates a new AppManifestManifestVersionKindProvisioning object.
 func NewAppManifestManifestVersionKindProvisioning() *AppManifestManifestVersionKindProvisioning {
 	return &AppManifestManifestVersionKindProvisioning{
-		Enabled: (func(input bool) *bool { return &input })(false),
+		Enabled: (func(input bool) *bool { return &input })(true),
 	}
 }
 
@@ -757,8 +751,12 @@ func (AppManifestV1alpha2ManifestVersionOpenAPIComponents) OpenAPIModelName() st
 
 // +k8s:openapi-gen=true
 type AppManifestV1alpha2SpecExtraPermissions struct {
-	// accessKinds is a list of KindPermission objects for accessing additional kinds provided by other apps
+	// accessKinds is a list of KindPermission objects for accessing additional kinds provided by other apps.
+	// They are granted to the app's own identity, and delegated on tokens issued on behalf of a caller.
 	AccessKinds []AppManifestKindPermission `json:"accessKinds"`
+	// delegatedAccessKinds is a list of KindPermission objects delegated on tokens issued on behalf of a caller only,
+	// where they narrow what the caller may do. They are never granted to the app's own identity.
+	DelegatedAccessKinds []AppManifestKindPermission `json:"delegatedAccessKinds,omitempty"`
 }
 
 // NewAppManifestV1alpha2SpecExtraPermissions creates a new AppManifestV1alpha2SpecExtraPermissions object.

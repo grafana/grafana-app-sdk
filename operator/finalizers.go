@@ -111,7 +111,7 @@ func (o *finalizerUpdater) doReplaceFinalizer(ctx context.Context, object resour
 	}
 	if !slices.Contains(finalizers, toReplace) {
 		// toReplace already removed, just add replaceWith
-		return o.doAddFinalizer(ctx, object, toReplace)
+		return o.doAddFinalizer(ctx, object, replaceWith)
 	}
 
 	req := resource.PatchRequest{

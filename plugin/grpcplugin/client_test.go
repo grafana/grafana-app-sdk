@@ -14,9 +14,11 @@ import (
 
 func TestNewClientV3(t *testing.T) {
 	protocol := &testClientProtocol{plugins: map[string]any{
-		pluginKeyAdmission:  pluginv3.NewAdmissionServiceClient(nil),
-		pluginKeyConversion: pluginv3.NewConversionServiceClient(nil),
-		pluginKeyRouter:     pluginv3.NewRouteServiceClient(nil),
+		pluginKeyAdmission:   pluginv3.NewAdmissionServiceClient(nil),
+		pluginKeyConversion:  pluginv3.NewConversionServiceClient(nil),
+		pluginKeyRouter:      pluginv3.NewRouteServiceClient(nil),
+		pluginKeyData:        pluginv3.NewDataServiceClient(nil),
+		pluginKeyDiagnostics: pluginv3.NewDiagnosticsServiceClient(nil),
 	}}
 
 	client, err := NewClientV3(protocol, ClientV3Options{})
@@ -27,6 +29,8 @@ func TestNewClientV3(t *testing.T) {
 	require.NotNil(t, impl.admission)
 	require.NotNil(t, impl.conversion)
 	require.NotNil(t, impl.route)
+	require.NotNil(t, impl.data)
+	require.NotNil(t, impl.diagnostics)
 }
 
 func TestNewClientV3ReturnsDispenseError(t *testing.T) {
@@ -52,8 +56,27 @@ func TestNewClientV3RejectsUnexpectedClientType(t *testing.T) {
 	require.ErrorContains(t, err, "unexpected client type string")
 }
 
+func TestNewClientV3RequiresDataAndDiagnostics(t *testing.T) {
+	for _, key := range []string{pluginKeyData, pluginKeyDiagnostics} {
+		t.Run(key, func(t *testing.T) {
+			protocol := &testClientProtocol{plugins: map[string]any{
+				pluginKeyAdmission:   pluginv3.NewAdmissionServiceClient(nil),
+				pluginKeyConversion:  pluginv3.NewConversionServiceClient(nil),
+				pluginKeyRouter:      pluginv3.NewRouteServiceClient(nil),
+				pluginKeyData:        pluginv3.NewDataServiceClient(nil),
+				pluginKeyDiagnostics: pluginv3.NewDiagnosticsServiceClient(nil),
+			}}
+			delete(protocol.plugins, key)
+			client, err := NewClientV3(protocol, ClientV3Options{})
+			require.Nil(t, client)
+			require.ErrorContains(t, err, key)
+		})
+	}
+}
+
 type testClientProtocol struct {
 	plugins     map[string]any
+	conn        *grpc.ClientConn
 	dispenseErr error
 }
 

@@ -595,9 +595,7 @@ func TestWatchMetadataRoundTrips(t *testing.T) {
 				Metadata: &app.ManifestVersionKindWatchMetadata{
 					Labels:            []string{"app"},
 					Annotations:       []string{"watchapp.grafana.app/paused"},
-					Finalizers:        []string{"watchapp.grafana.app/finalizer"},
-					Generation:        true,
-					DeletionTimestamp: true,
+					Finalizers:  []string{"watchapp.grafana.app/finalizer"},
 				},
 			},
 		}}}},
@@ -610,17 +608,10 @@ func TestWatchMetadataRoundTrips(t *testing.T) {
 	assert.Equal(t, []string{"app"}, spec.Versions[0].Kinds[0].Watch.Metadata.Labels)
 	assert.Equal(t, []string{"watchapp.grafana.app/paused"}, spec.Versions[0].Kinds[0].Watch.Metadata.Annotations)
 	assert.Equal(t, []string{"watchapp.grafana.app/finalizer"}, spec.Versions[0].Kinds[0].Watch.Metadata.Finalizers)
-	require.NotNil(t, spec.Versions[0].Kinds[0].Watch.Metadata.Generation)
-	assert.True(t, *spec.Versions[0].Kinds[0].Watch.Metadata.Generation)
-	require.NotNil(t, spec.Versions[0].Kinds[0].Watch.Metadata.DeletionTimestamp)
-	assert.True(t, *spec.Versions[0].Kinds[0].Watch.Metadata.DeletionTimestamp)
 
 	back, err := spec.ToManifestData()
 	require.NoError(t, err)
 	assert.Equal(t, data.Versions[0].Kinds[0].Watch, back.Versions[0].Kinds[0].Watch)
-
-	// A flag left unset must not come back as an explicit opt-out.
-	assert.Nil(t, spec.Versions[0].Kinds[0].Watch.Metadata.CreationTimestamp)
 }
 
 func TestFixedNamesConversion(t *testing.T) {
@@ -685,6 +676,58 @@ func TestNamingStrategyConversion(t *testing.T) {
 			roundTrip, err := decoded.ToManifestData()
 			require.NoError(t, err)
 			assert.Equal(t, tc.strategy, roundTrip.Versions[0].Kinds[0].NamingStrategy)
+		})
+	}
+}
+
+func TestExtraPermissionsConversion(t *testing.T) {
+	kind := func(group, resource string, actions ...app.KindPermissionAction) app.KindPermission {
+		return app.KindPermission{Group: group, Resource: resource, Actions: actions}
+	}
+	tests := []struct {
+		name     string
+		perms    *app.Permissions
+		wantSpec bool
+	}{
+		{name: "nil", perms: nil},
+		{name: "empty lists", perms: &app.Permissions{}},
+		{
+			name:     "access kinds only",
+			perms:    &app.Permissions{AccessKinds: []app.KindPermission{kind("foo.test", "foos", "get", "list")}},
+			wantSpec: true,
+		},
+		{
+			name:     "delegated access kinds only",
+			perms:    &app.Permissions{DelegatedAccessKinds: []app.KindPermission{kind("bar.test", "bars", "create")}},
+			wantSpec: true,
+		},
+		{
+			name: "both",
+			perms: &app.Permissions{
+				AccessKinds:          []app.KindPermission{kind("foo.test", "foos", "get")},
+				DelegatedAccessKinds: []app.KindPermission{kind("bar.test", "bars", "create", "update")},
+			},
+			wantSpec: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			data := app.ManifestData{AppName: "test", Group: "test.ext.grafana.app", ExtraPermissions: tt.perms}
+			spec, err := SpecFromManifestData(data)
+			require.NoError(t, err)
+			if !tt.wantSpec {
+				assert.Nil(t, spec.ExtraPermissions)
+				return
+			}
+			require.NotNil(t, spec.ExtraPermissions)
+			// accessKinds is required by the schema, so it must never be null.
+			assert.NotNil(t, spec.ExtraPermissions.AccessKinds)
+
+			got, err := spec.ToManifestData()
+			require.NoError(t, err)
+			require.NotNil(t, got.ExtraPermissions)
+			assert.ElementsMatch(t, tt.perms.AccessKinds, got.ExtraPermissions.AccessKinds)
+			assert.Equal(t, tt.perms.DelegatedAccessKinds, got.ExtraPermissions.DelegatedAccessKinds)
 		})
 	}
 }
