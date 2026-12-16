@@ -156,56 +156,145 @@ func TestPeriodicListHonorsResyncIgnore(t *testing.T) {
 		{name: "streaming LIST", build: NewStreamingPeriodicList(PeriodicListOptions{})},
 	} {
 		t.Run(mechanism.name, func(t *testing.T) {
-			for _, handler := range []struct {
-				name          string
-				opinionated   bool
-				disableIgnore bool
-				want          []string
-			}{
-				{name: "plain", want: []string{"deleting", "pending"}},
-				{name: "opinionated", opinionated: true, want: []string{"observed", "deleting", "pending"}},
-				{name: "filter disabled", disableIgnore: true, want: []string{"observed", "deleting", "pending"}},
-			} {
-				t.Run(handler.name, func(t *testing.T) {
-					informer, err := BuildInformer(InformerRequest{
-						Kind:        listerTestKind,
-						Clients:     keyListerClientGenerator{Client: client},
-						Selector:    NewInformerSelector(nil, mechanism.build),
-						Opinionated: handler.opinionated,
-						Options: InformerOptions{
-							DisableResyncIgnore: handler.disableIgnore,
-							WatchNeeds: WatchOptions{Resync: &WatchResyncOptions{
-								Ignore: AlreadyObserved(func(resource.Object) (int64, bool) { return 2, true }),
-							}},
-						},
-					})
-					require.NoError(t, err)
-					periodic, ok := informer.(*PeriodicInformer)
-					require.True(t, ok, "expected a periodic informer, got %T", informer)
-					watcher := &addRecordingWatcher{}
-					require.NoError(t, informer.AddEventHandler(watcher))
-					require.NoError(t, periodic.sweep(t.Context()))
-					require.Equal(t, handler.want, watcher.addedNames())
-				})
-			}
+			ignore := AlreadyObserved(func(resource.Object) (int64, bool) { return 2, true })
+			informer, err := BuildInformer(InformerRequest{
+				Kind:     listerTestKind,
+				Clients:  keyListerClientGenerator{Client: client},
+				Selector: NewInformerSelector(nil, mechanism.build),
+				Options:  InformerOptions{WatchNeeds: WatchOptions{Resync: &WatchResyncOptions{Ignore: ignore}}},
+			})
+			require.NoError(t, err)
+			periodic := informer.(*PeriodicInformer)
+			filtered, all := &addRecordingWatcher{}, &addRecordingWatcher{}
+			require.NoError(t, periodic.AddEventHandlerWithResyncOptions(filtered, &WatchResyncOptions{Ignore: ignore}))
+			require.NoError(t, periodic.AddEventHandler(all))
+			require.NoError(t, periodic.sweep(t.Context()))
+			assert.Equal(t, []string{"deleting", "pending"}, filtered.addedNames())
+			assert.Equal(t, []string{"observed", "deleting", "pending"}, all.addedNames())
 		})
 	}
 }
 
-func TestPeriodicListDirectConstructionLeavesIgnoreDisabled(t *testing.T) {
+// A registration keeps the options it was given, so a caller reusing them for a later registration changes nothing.
+func TestPeriodicListRegistrationCopiesResyncOptions(t *testing.T) {
+	const key = "widgets"
 	client := keyListerFallbackClient{list: func(_ context.Context, _ string, _ resource.ListOptions, into resource.ListObject) error {
-		into.SetItems([]resource.Object{listerObj("needs-finalizer")})
+		into.SetItems([]resource.Object{listerObj("observed")})
 		return nil
 	}}
-	informer, err := NewPeriodicList(PeriodicListOptions{}).NewInformer(listerTestKind,
-		keyListerClientGenerator{Client: client}, InformerOptions{WatchNeeds: WatchOptions{Resync: &WatchResyncOptions{
-			Ignore: func(resource.Object) bool { return true },
-		}}})
+	informer, err := BuildInformer(InformerRequest{
+		Kind:     listerTestKind,
+		Clients:  keyListerClientGenerator{Client: client},
+		Selector: NewInformerSelector(nil, NewPeriodicList(PeriodicListOptions{})),
+		Options:  InformerOptions{WatchNeeds: WatchOptions{Resync: &WatchResyncOptions{}}},
+	})
 	require.NoError(t, err)
-	watcher := &addRecordingWatcher{}
-	require.NoError(t, informer.AddEventHandler(watcher))
-	require.NoError(t, informer.(*PeriodicInformer).sweep(t.Context()))
-	require.Equal(t, []string{"needs-finalizer"}, watcher.addedNames())
+	periodic, ok := informer.(*PeriodicInformer)
+	require.True(t, ok, "expected a periodic informer, got %T", informer)
+	controller := NewInformerController(InformerControllerConfig{})
+	require.NoError(t, controller.AddInformer(periodic, key))
+
+	resync := &WatchResyncOptions{Ignore: func(resource.Object) bool { return true }}
+	watcher, direct := &addRecordingWatcher{}, &addRecordingWatcher{}
+	require.NoError(t, controller.AddWatcherWithResyncOptions(watcher, key, resync))
+	require.NoError(t, periodic.AddEventHandlerWithResyncOptions(direct, resync))
+	resync.Ignore = nil
+	require.NoError(t, periodic.sweep(t.Context()))
+	assert.Empty(t, watcher.addedNames())
+	assert.Empty(t, direct.addedNames())
+}
+
+func TestPeriodicListIgnoreBelongsToTheControllerRegistration(t *testing.T) {
+	for _, opinionated := range []bool{false, true} {
+		name := "second plain handler"
+		if opinionated {
+			name = "opinionated reconciler"
+		}
+		t.Run(name, func(t *testing.T) {
+			const key = "widgets"
+			obj := listerObj("already-observed")
+			client := keyListerFallbackClient{list: func(_ context.Context, _ string, _ resource.ListOptions, into resource.ListObject) error {
+				into.SetItems([]resource.Object{obj})
+				return nil
+			}}
+			informer, err := BuildInformer(InformerRequest{
+				Kind:     listerTestKind,
+				Clients:  keyListerClientGenerator{Client: client},
+				Selector: NewInformerSelector(nil, NewPeriodicList(PeriodicListOptions{})),
+				Options: InformerOptions{WatchNeeds: WatchOptions{Resync: &WatchResyncOptions{
+					Ignore: func(resource.Object) bool { return true },
+				}}},
+			})
+			require.NoError(t, err)
+			controller := NewInformerController(InformerControllerConfig{})
+			require.NoError(t, controller.AddInformer(&wrappingPeriodicInformer{informer.(*PeriodicInformer)}, key))
+			first := &addRecordingWatcher{}
+			require.NoError(t, controller.AddWatcherWithResyncOptions(first, key, &WatchResyncOptions{Ignore: func(resource.Object) bool { return true }}))
+			sweep := informer.(*PeriodicInformer).sweep
+			require.NoError(t, sweep(t.Context()))
+			require.Empty(t, first.addedNames(), "a single plain handler can use Ignore")
+
+			var reconciled []string
+			plain := &SimpleReconciler{ReconcileFunc: func(_ context.Context, req ReconcileRequest) (ReconcileResult, error) {
+				reconciled = append(reconciled, req.Object.GetName())
+				return ReconcileResult{}, nil
+			}}
+			var recipient Reconciler = plain
+			patches := 0
+			if opinionated {
+				reconciler, err := NewOpinionatedReconciler(&mockPatchClient{
+					PatchIntoFunc: func(_ context.Context, _ resource.Identifier, _ resource.PatchRequest, _ resource.PatchOptions, _ resource.Object) error {
+						patches++
+						return nil
+					},
+				}, "example.grafana.app/widget")
+				require.NoError(t, err)
+				reconciler.Wrap(plain)
+				recipient = &struct{ *OpinionatedReconciler }{reconciler}
+			}
+			require.NoError(t, controller.AddReconciler(recipient, key))
+			require.NoError(t, sweep(t.Context()))
+			require.Empty(t, first.addedNames(), "the opt-in applies only to the first handler")
+			require.Equal(t, []string{"already-observed"}, reconciled)
+
+			if opinionated {
+				require.Equal(t, 1, patches, "the late reconciler can install its finalizer")
+			}
+			controller.RemoveWatcher(first, key)
+			require.NoError(t, sweep(t.Context()))
+			require.Len(t, reconciled, 2, "the removed handler's filter does not follow the object")
+		})
+	}
+}
+
+type wrappingPeriodicInformer struct{ *PeriodicInformer }
+
+func (i *wrappingPeriodicInformer) AddEventHandler(watcher ResourceWatcher) error {
+	return i.PeriodicInformer.AddEventHandler(&SimpleWatcher{AddFunc: watcher.Add})
+}
+
+func TestPeriodicListEvaluatesAllPredicatesBeforeCallingHandlers(t *testing.T) {
+	obj := listerObj("item")
+	informer, err := NewPeriodicInformer(listerTestKind, staticLister(obj), PeriodicInformerOptions{})
+	require.NoError(t, err)
+	controller := NewInformerController(InformerControllerConfig{})
+	const key = "widgets"
+	require.NoError(t, controller.AddInformer(informer, key))
+	require.NoError(t, controller.AddWatcher(&SimpleWatcher{AddFunc: func(_ context.Context, obj resource.Object) error {
+		obj.SetAnnotations(map[string]string{"observed": "true"})
+		return nil
+	}}, key))
+
+	calls := 0
+	reconciler := &SimpleReconciler{ReconcileFunc: func(context.Context, ReconcileRequest) (ReconcileResult, error) {
+		calls++
+		return ReconcileResult{}, nil
+	}}
+	require.NoError(t, controller.AddReconcilerWithResyncOptions(reconciler, key, &WatchResyncOptions{Ignore: func(obj resource.Object) bool {
+		return obj.GetAnnotations()["observed"] == "true"
+	}}))
+	require.NoError(t, informer.sweep(t.Context()))
+	assert.Equal(t, 1, calls, "the predicate uses the LIST object before the watcher changes it")
 }
 
 func TestStreamingPeriodicListReportsNilItemsAndContinues(t *testing.T) {
@@ -220,17 +309,24 @@ func TestStreamingPeriodicListReportsNilItemsAndContinues(t *testing.T) {
 		Clients:  keyListerClientGenerator{Client: client},
 		Selector: NewInformerSelector(nil, NewStreamingPeriodicList(PeriodicListOptions{})),
 		Options: InformerOptions{
-			WatchNeeds: WatchOptions{Resync: &WatchResyncOptions{Ignore: func(resource.Object) bool { return false }}},
+			WatchNeeds: WatchOptions{Resync: &WatchResyncOptions{}},
 			ErrorHandler: func(_ context.Context, err error) {
 				reported = append(reported, err)
 			},
 		},
 	})
 	require.NoError(t, err)
+	periodic, ok := informer.(*PeriodicInformer)
+	require.True(t, ok, "expected a periodic informer, got %T", informer)
+	var judged []string
 	watcher := &addRecordingWatcher{}
-	require.NoError(t, informer.AddEventHandler(watcher))
-	require.NotPanics(t, func() { assert.NoError(t, informer.(*PeriodicInformer).sweep(t.Context())) })
+	require.NoError(t, periodic.AddEventHandlerWithResyncOptions(watcher, &WatchResyncOptions{Ignore: func(obj resource.Object) bool {
+		judged = append(judged, obj.GetName())
+		return false
+	}}))
+	require.NotPanics(t, func() { assert.NoError(t, periodic.sweep(t.Context())) })
 	require.Equal(t, []error{ErrNilObject, ErrNilObject}, reported)
+	require.Equal(t, []string{"valid"}, judged, "the predicate never sees a nil item")
 	require.Equal(t, []string{"valid"}, watcher.addedNames())
 }
 
@@ -880,4 +976,551 @@ func (f *periodicKeysFixture) listKeys(_ context.Context) (string, iter.Seq2[Res
 			yield(ResourceKey{}, err)
 		}
 	}
+}
+
+// A custom informer can mark an update as a full-object periodic LIST delivery. Each handler's Ignore then applies to
+// the new object, as it does to an add.
+func TestPeriodicListIgnoreAppliesToMarkedUpdates(t *testing.T) {
+	const key = "widgets"
+	var deliver ResourceWatcher
+	controller := NewInformerController(InformerControllerConfig{})
+	require.NoError(t, controller.AddInformer(&mockInformer{AddEventHandlerFunc: func(handler ResourceWatcher) {
+		deliver = handler
+	}}, key))
+	skip := &WatchResyncOptions{Ignore: func(resource.Object) bool { return true }}
+
+	var calls []string
+	record := func(name string) {
+		calls = append(calls, name)
+	}
+	require.NoError(t, controller.AddWatcherWithResyncOptions(&SimpleWatcher{UpdateFunc: func(context.Context, resource.Object, resource.Object) error {
+		record("ignoring watcher")
+		return nil
+	}}, key, skip))
+	require.NoError(t, controller.AddWatcher(&SimpleWatcher{UpdateFunc: func(context.Context, resource.Object, resource.Object) error {
+		record("watcher")
+		return nil
+	}}, key))
+	require.NoError(t, controller.AddReconcilerWithResyncOptions(&SimpleReconciler{ReconcileFunc: func(context.Context, ReconcileRequest) (ReconcileResult, error) {
+		record("ignoring reconciler")
+		return ReconcileResult{}, nil
+	}}, key, skip))
+	require.NoError(t, controller.AddReconciler(&SimpleReconciler{ReconcileFunc: func(context.Context, ReconcileRequest) (ReconcileResult, error) {
+		record("reconciler")
+		return ReconcileResult{}, nil
+	}}, key))
+	require.NotNil(t, deliver)
+
+	old, current := listerObj("widget"), listerObj("widget")
+	current.SetResourceVersion("2")
+	require.NoError(t, deliver.Update(ContextWithPeriodicList(t.Context(), true), old, current))
+	assert.Equal(t, []string{"watcher", "reconciler"}, calls)
+
+	calls = nil
+	require.NoError(t, deliver.Update(t.Context(), old, current))
+	assert.Equal(t, []string{"ignoring watcher", "watcher", "ignoring reconciler", "reconciler"}, calls,
+		"an unmarked update reaches every handler")
+
+	calls = nil
+	deleting := current.Copy()
+	now := metav1.Now()
+	deleting.SetDeletionTimestamp(&now)
+	require.NoError(t, deliver.Update(ContextWithPeriodicList(t.Context(), true), current, deleting))
+	assert.Equal(t, []string{"ignoring watcher", "watcher", "ignoring reconciler", "reconciler"}, calls,
+		"an object being deleted reaches every handler")
+}
+
+// An ordinary update reads the reconcilers after the watchers run, so a reconciler a watcher removes does not
+// process it. Only a marked periodic LIST update reads them early, to judge every handler on the unmodified object.
+func TestOrdinaryUpdateReadsReconcilersAfterWatchers(t *testing.T) {
+	const key = "widgets"
+	var deliver ResourceWatcher
+	controller := NewInformerController(InformerControllerConfig{})
+	require.NoError(t, controller.AddInformer(&mockInformer{AddEventHandlerFunc: func(handler ResourceWatcher) {
+		deliver = handler
+	}}, key))
+	reconciled := 0
+	removed := &SimpleReconciler{ReconcileFunc: func(context.Context, ReconcileRequest) (ReconcileResult, error) {
+		reconciled++
+		return ReconcileResult{}, nil
+	}}
+	require.NoError(t, controller.AddWatcher(&SimpleWatcher{UpdateFunc: func(context.Context, resource.Object, resource.Object) error {
+		controller.RemoveReconciler(removed, key)
+		return nil
+	}}, key))
+	require.NoError(t, controller.AddReconciler(removed, key))
+	require.NotNil(t, deliver)
+
+	old, current := listerObj("widget"), listerObj("widget")
+	current.SetResourceVersion("2")
+	require.NoError(t, deliver.Update(t.Context(), old, current))
+	assert.Zero(t, reconciled)
+}
+
+// A delivered reconcile classifies an update after the watchers run, as before per-handler filtering: a watcher that
+// writes the new object changes its version, and the reconciler then sees an update rather than a resync.
+func TestOrdinaryUpdateClassifiesReconcileAfterWatchers(t *testing.T) {
+	const key = "widgets"
+	var deliver ResourceWatcher
+	controller := NewInformerController(InformerControllerConfig{})
+	require.NoError(t, controller.AddInformer(&mockInformer{AddEventHandlerFunc: func(handler ResourceWatcher) {
+		deliver = handler
+	}}, key))
+	require.NoError(t, controller.AddWatcher(&SimpleWatcher{UpdateFunc: func(_ context.Context, _, current resource.Object) error {
+		current.SetResourceVersion("2")
+		return nil
+	}}, key))
+	var actions []ReconcileAction
+	require.NoError(t, controller.AddReconciler(&SimpleReconciler{ReconcileFunc: func(_ context.Context, req ReconcileRequest) (ReconcileResult, error) {
+		actions = append(actions, req.Action)
+		return ReconcileResult{}, nil
+	}}, key))
+	require.NotNil(t, deliver)
+
+	old, current := listerObj("widget"), listerObj("widget")
+	old.SetResourceVersion("1")
+	current.SetResourceVersion("1")
+	require.NoError(t, deliver.Update(t.Context(), old, current))
+	assert.Equal(t, []ReconcileAction{ReconcileActionUpdated}, actions)
+}
+
+// A built-in sweep reads the reconcilers after the watchers run unless a reconciler predicate needs the unmodified
+// object, so a reconciler a watcher removes does not process the item.
+func TestPeriodicSweepReadsReconcilersAfterWatchersWithoutReconcilerPredicates(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		watcherResync *WatchResyncOptions
+	}{
+		{name: "no predicates"},
+		{name: "watcher predicate only", watcherResync: &WatchResyncOptions{Ignore: func(resource.Object) bool { return false }}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const key = "widgets"
+			informer, err := newPeriodicInformer(listerTestKind, func(_ context.Context, deliver func([]resource.Object) error) error {
+				return deliver([]resource.Object{listerObj("item")})
+			}, PeriodicInformerOptions{}, WatchDetailFullObject)
+			require.NoError(t, err)
+			controller := NewInformerController(InformerControllerConfig{})
+			require.NoError(t, controller.AddInformer(informer, key))
+			reconciled := 0
+			removed := &SimpleReconciler{ReconcileFunc: func(context.Context, ReconcileRequest) (ReconcileResult, error) {
+				reconciled++
+				return ReconcileResult{}, nil
+			}}
+			require.NoError(t, controller.AddWatcherWithResyncOptions(&SimpleWatcher{AddFunc: func(context.Context, resource.Object) error {
+				controller.RemoveReconciler(removed, key)
+				return nil
+			}}, key, tc.watcherResync))
+			require.NoError(t, controller.AddReconciler(removed, key))
+			require.NoError(t, informer.sweep(t.Context()))
+			assert.Zero(t, reconciled)
+		})
+	}
+}
+
+// A filtered reconciler a watcher registers mid-delivery was not judged with the others, so it waits for the next
+// item rather than receiving one its predicate never saw.
+func TestPeriodicDeliveryDefersFilteredReconcilerRegisteredByWatcher(t *testing.T) {
+	const key = "widgets"
+	items := []resource.Object{listerObj("first"), listerObj("second")}
+	informer, err := newPeriodicInformer(listerTestKind, func(_ context.Context, deliver func([]resource.Object) error) error {
+		return deliver(items)
+	}, PeriodicInformerOptions{}, WatchDetailFullObject)
+	require.NoError(t, err)
+	controller := NewInformerController(InformerControllerConfig{})
+	require.NoError(t, controller.AddInformer(informer, key))
+	var judged, reconciled []string
+	late := &SimpleReconciler{ReconcileFunc: func(_ context.Context, req ReconcileRequest) (ReconcileResult, error) {
+		reconciled = append(reconciled, req.Object.GetName())
+		return ReconcileResult{}, nil
+	}}
+	registered := false
+	require.NoError(t, controller.AddWatcher(&SimpleWatcher{AddFunc: func(context.Context, resource.Object) error {
+		if !registered {
+			registered = true
+			require.NoError(t, controller.AddReconcilerWithResyncOptions(late, key, &WatchResyncOptions{Ignore: func(obj resource.Object) bool {
+				judged = append(judged, obj.GetName())
+				return false
+			}}))
+		}
+		return nil
+	}}, key))
+	require.NoError(t, informer.sweep(t.Context()))
+	assert.Equal(t, []string{"second"}, judged)
+	assert.Equal(t, []string{"second"}, reconciled, "the first item reached the reconciler before its predicate ran")
+}
+
+// A skipped delivery supplies no replacement work, so it never cancels a pending retry, whatever the dequeue policy.
+// The next delivery that reaches the handler applies the policy as usual. This matches an informer that leaves the
+// object out entirely.
+func TestPeriodicListSkipNeverCancelsRetries(t *testing.T) {
+	for _, marked := range []string{"add", "update"} {
+		t.Run(marked, func(t *testing.T) {
+			const key = "widgets"
+			first := listerObj("item")
+			first.SetUID("item-uid")
+			first.SetGeneration(1)
+			first.SetResourceVersion("1")
+			observed := first.Copy()
+			observed.SetGeneration(2)
+			observed.SetResourceVersion("2")
+			var deliver ResourceWatcher
+			controller := NewInformerController(DefaultInformerControllerConfig())
+			controller.ErrorHandler = nil
+			require.NoError(t, controller.AddInformer(&mockInformer{AddEventHandlerFunc: func(handler ResourceWatcher) {
+				deliver = handler
+			}}, key))
+			skip := &WatchResyncOptions{Ignore: AlreadyObserved(func(resource.Object) (int64, bool) { return 2, true })}
+			require.NoError(t, controller.AddWatcherWithResyncOptions(&SimpleWatcher{
+				AddFunc:    func(context.Context, resource.Object) error { return errors.New("retry watcher") },
+				UpdateFunc: func(context.Context, resource.Object, resource.Object) error { return errors.New("retry watcher") },
+			}, key, skip))
+			// A reconciler scheduling a follow-up, as one polling external state does.
+			require.NoError(t, controller.AddReconcilerWithResyncOptions(&SimpleReconciler{ReconcileFunc: func(context.Context, ReconcileRequest) (ReconcileResult, error) {
+				delay := time.Hour
+				return ReconcileResult{RequeueAfter: &delay}, nil
+			}}, key, skip))
+			require.NotNil(t, deliver)
+			watcherKey := controller.keyForWatcherEvent(key, 0, first)
+			reconcilerKey := controller.keyForReconcilerEvent(key, 0, first)
+
+			periodic := ContextWithPeriodicList(t.Context(), true)
+			if marked == "add" {
+				require.NoError(t, deliver.Add(periodic, first))
+			} else {
+				require.NoError(t, deliver.Update(periodic, first, first))
+			}
+			require.Equal(t, 1, controller.toRetry.KeySize(watcherKey))
+			require.Equal(t, 1, controller.toRetry.KeySize(reconcilerKey), "the follow-up is scheduled")
+
+			if marked == "add" {
+				require.NoError(t, deliver.Add(periodic, observed))
+			} else {
+				require.NoError(t, deliver.Update(periodic, first, observed))
+			}
+			assert.Equal(t, 1, controller.toRetry.KeySize(watcherKey), "the skip keeps the watcher retry")
+			assert.Equal(t, 1, controller.toRetry.KeySize(reconcilerKey), "the skip keeps the follow-up")
+		})
+	}
+}
+
+// Ignore runs inside the delivery's EventTimeout. An item whose deadline runs out while the predicates run is not
+// dispatched with an expired context: the sweep fails as incomplete, and the next sweep delivers the item again.
+func TestPeriodicSweepRedeliversItemWhoseDeadlineRanOutDuringIgnore(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		wrap func(*PeriodicInformer) Informer
+	}{
+		{name: "direct", wrap: func(p *PeriodicInformer) Informer { return p }},
+		{name: "wrapped callback", wrap: func(p *PeriodicInformer) Informer { return &wrappingPeriodicInformer{p} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const key = "widgets"
+				const timeout = time.Second
+				var reported []error
+				informer, err := newPeriodicInformer(listerTestKind, func(_ context.Context, deliver func([]resource.Object) error) error {
+					return deliver([]resource.Object{listerObj("item")})
+				}, PeriodicInformerOptions{EventTimeout: timeout, ErrorHandler: func(_ context.Context, err error) {
+					reported = append(reported, err)
+				}}, WatchDetailFullObject)
+				require.NoError(t, err)
+				controller := NewInformerController(InformerControllerConfig{})
+				require.NoError(t, controller.AddInformer(tc.wrap(informer), key))
+				slow, delivered := true, 0
+				require.NoError(t, controller.AddWatcherWithResyncOptions(&SimpleWatcher{AddFunc: func(context.Context, resource.Object) error {
+					delivered++
+					return nil
+				}}, key, &WatchResyncOptions{Ignore: func(resource.Object) bool {
+					if slow {
+						time.Sleep(2 * timeout)
+					}
+					return false
+				}}))
+
+				err = informer.sweep(t.Context())
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.Zero(t, delivered, "an item with an expired deadline was dispatched")
+
+				slow = false
+				require.NoError(t, informer.sweep(t.Context()))
+				assert.Equal(t, 1, delivered, "the next sweep delivers the item")
+				assert.Empty(t, reported, "the sweep reports the missed item, not each handler")
+			})
+		})
+	}
+}
+
+type contextWrappingKey struct{}
+
+// contextWrappingInformer wraps the controller's callback the way a custom informer might: it adds a value, can
+// cancel its own context, and spends time before calling the controller.
+type contextWrappingInformer struct {
+	*PeriodicInformer
+	before time.Duration
+	cancel bool
+}
+
+func (i *contextWrappingInformer) AddEventHandler(watcher ResourceWatcher) error {
+	return i.PeriodicInformer.AddEventHandler(&SimpleWatcher{AddFunc: func(ctx context.Context, obj resource.Object) error {
+		ctx, cancel := context.WithCancel(context.WithValue(ctx, contextWrappingKey{}, "wrapped"))
+		defer cancel()
+		time.Sleep(i.before)
+		if i.cancel {
+			cancel()
+		}
+		return watcher.Add(ctx, obj)
+	}})
+}
+
+// The controller hands its handlers the context it was called with: a wrapper's values and cancellation reach them,
+// and the EventTimeout deadline is never reset, whether or not a predicate ran.
+func TestPeriodicDeliveryKeepsWrapperContextAndDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		predicate bool
+		cancel    bool
+	}{
+		{name: "no predicate"},
+		{name: "predicate", predicate: true},
+		{name: "wrapper canceled", predicate: true, cancel: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const key = "widgets"
+				const timeout = time.Second
+				const spent = 300 * time.Millisecond
+				informer, err := newPeriodicInformer(listerTestKind, func(_ context.Context, deliver func([]resource.Object) error) error {
+					return deliver([]resource.Object{listerObj("item")})
+				}, PeriodicInformerOptions{EventTimeout: timeout, ErrorHandler: func(context.Context, error) {}}, WatchDetailFullObject)
+				require.NoError(t, err)
+				controller := NewInformerController(InformerControllerConfig{})
+				require.NoError(t, controller.AddInformer(&contextWrappingInformer{PeriodicInformer: informer, before: spent, cancel: tc.cancel}, key))
+				var resync *WatchResyncOptions
+				if tc.predicate {
+					resync = &WatchResyncOptions{Ignore: func(resource.Object) bool { return false }}
+				}
+				delivered := 0
+				var value any
+				var remaining time.Duration
+				require.NoError(t, controller.AddWatcherWithResyncOptions(&SimpleWatcher{AddFunc: func(ctx context.Context, _ resource.Object) error {
+					delivered++
+					value = ctx.Value(contextWrappingKey{})
+					if deadline, ok := ctx.Deadline(); ok {
+						remaining = time.Until(deadline)
+					}
+					return nil
+				}}, key, resync))
+				err = informer.sweep(t.Context())
+				if tc.cancel {
+					require.ErrorIs(t, err, context.Canceled, "a canceled item leaves the sweep incomplete")
+					assert.Zero(t, delivered, "a canceled item was dispatched")
+					return
+				}
+				require.NoError(t, err)
+				require.Equal(t, 1, delivered)
+				assert.Equal(t, "wrapped", value, "the wrapper's value reaches the handler")
+				assert.Equal(t, timeout-spent, remaining, "the deadline is not reset")
+			})
+		})
+	}
+}
+
+// Shutdown can cancel a sweep while a predicate runs. An item the predicate then accepts is not dispatched, and its
+// pending retries are left alone.
+func TestPeriodicSweepCanceledDuringIgnoreSkipsDispatch(t *testing.T) {
+	newInformer := func(t *testing.T) *PeriodicInformer {
+		informer, err := newPeriodicInformer(listerTestKind, func(_ context.Context, deliver func([]resource.Object) error) error {
+			return deliver([]resource.Object{listerObj("item")})
+		}, PeriodicInformerOptions{ErrorHandler: func(_ context.Context, err error) {
+			t.Errorf("shutdown during a predicate reported %v", err)
+		}}, WatchDetailFullObject)
+		require.NoError(t, err)
+		return informer
+	}
+	t.Run("controller", func(t *testing.T) {
+		const key = "widgets"
+		informer := newInformer(t)
+		controller := NewInformerController(InformerControllerConfig{})
+		controller.ErrorHandler = nil
+		controller.RetryPolicy = DefaultRetryPolicy
+		require.NoError(t, controller.AddInformer(informer, key))
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		canceling, calls := false, 0
+		require.NoError(t, controller.AddWatcherWithResyncOptions(&SimpleWatcher{AddFunc: func(context.Context, resource.Object) error {
+			calls++
+			return errors.New("retry")
+		}}, key, &WatchResyncOptions{Ignore: func(resource.Object) bool {
+			if canceling {
+				cancel()
+			}
+			return false
+		}}))
+		retryKey := controller.keyForWatcherEvent(key, 0, listerObj("item"))
+		require.NoError(t, informer.sweep(ctx))
+		require.Equal(t, 1, calls)
+		require.Equal(t, 1, controller.toRetry.KeySize(retryKey))
+
+		canceling = true
+		_ = informer.sweep(ctx)
+		assert.Equal(t, 1, calls, "the canceled sweep dispatched the item")
+		assert.Equal(t, 1, controller.toRetry.KeySize(retryKey), "the canceled sweep dequeued the retry")
+	})
+	t.Run("direct registration", func(t *testing.T) {
+		informer := newInformer(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		watcher := &addRecordingWatcher{}
+		require.NoError(t, informer.AddEventHandlerWithResyncOptions(watcher, &WatchResyncOptions{Ignore: func(resource.Object) bool {
+			cancel()
+			return false
+		}}))
+		_ = informer.sweep(ctx)
+		assert.Empty(t, watcher.addedNames(), "the canceled sweep dispatched the item")
+	})
+}
+
+// An item whose deadline runs out during the controller's predicates leaves the sweep incomplete. The sweep keeps
+// delivering later items, then fails, so the informer retries it on the short interval and reports synced only once
+// every item reached its handlers.
+func TestPeriodicInitialSweepRetriesItemsNotDispatched(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const key = "widgets"
+		const timeout = time.Second
+		informer, err := newPeriodicInformer(listerTestKind, func(_ context.Context, deliver func([]resource.Object) error) error {
+			return deliver([]resource.Object{listerObj("slow"), listerObj("next")})
+		}, PeriodicInformerOptions{EventTimeout: timeout, ResyncInterval: time.Hour, ErrorHandler: func(context.Context, error) {}}, WatchDetailFullObject)
+		require.NoError(t, err)
+		controller := NewInformerController(InformerControllerConfig{})
+		require.NoError(t, controller.AddInformer(informer, key))
+		var mu sync.Mutex
+		var delivered []string
+		slowOnce := true
+		require.NoError(t, controller.AddWatcherWithResyncOptions(&SimpleWatcher{AddFunc: func(_ context.Context, obj resource.Object) error {
+			mu.Lock()
+			defer mu.Unlock()
+			delivered = append(delivered, obj.GetName())
+			return nil
+		}}, key, &WatchResyncOptions{Ignore: func(obj resource.Object) bool {
+			if obj.GetName() == "slow" && slowOnce {
+				slowOnce = false
+				time.Sleep(2 * timeout)
+			}
+			return false
+		}}))
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = informer.Run(ctx)
+		}()
+		// Let the first sweep finish past the slow predicate. It then waits on the retry interval.
+		time.Sleep(3 * timeout)
+		synctest.Wait()
+		require.False(t, informer.HasSynced(), "a sweep that missed an item reported synced")
+		mu.Lock()
+		require.Equal(t, []string{"next"}, delivered, "later items are still delivered")
+		mu.Unlock()
+
+		require.NoError(t, informer.WaitForSync(ctx))
+		mu.Lock()
+		assert.Equal(t, []string{"next", "slow", "next"}, delivered, "the retried sweep delivers the missed item")
+		mu.Unlock()
+		cancel()
+		<-done
+	})
+}
+
+// A watcher registered on the informer directly gets the same contract as one behind the controller: Ignore runs inside
+// the event timeout, and an item whose deadline runs out is not dispatched and leaves the sweep incomplete.
+func TestPeriodicDirectRegistrationIgnoreRunsInsideEventTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const timeout = time.Second
+		var reported []error
+		informer, err := newPeriodicInformer(listerTestKind, func(_ context.Context, deliver func([]resource.Object) error) error {
+			return deliver([]resource.Object{listerObj("item")})
+		}, PeriodicInformerOptions{EventTimeout: timeout, ErrorHandler: func(_ context.Context, err error) {
+			reported = append(reported, err)
+		}}, WatchDetailFullObject)
+		require.NoError(t, err)
+		slow := true
+		watcher := &addRecordingWatcher{}
+		require.NoError(t, informer.AddEventHandlerWithResyncOptions(watcher, &WatchResyncOptions{Ignore: func(resource.Object) bool {
+			if slow {
+				time.Sleep(2 * timeout)
+			}
+			return false
+		}}))
+		err = informer.sweep(t.Context())
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Empty(t, watcher.addedNames(), "an item with an expired deadline was dispatched")
+
+		slow = false
+		require.NoError(t, informer.sweep(t.Context()))
+		assert.Equal(t, []string{"item"}, watcher.addedNames())
+		assert.Empty(t, reported, "the sweep reports the missed item, not each handler")
+	})
+}
+
+// A miss is counted only when a handler that needed the item could not receive it. When every recipient's predicate
+// skips the item, a deadline that runs out while they ran needs no delivery, and the sweep completes.
+func TestPeriodicSweepCompletesWhenEverySlowPredicateSkips(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const key = "widgets"
+		const timeout = time.Second
+		informer, err := newPeriodicInformer(listerTestKind, func(_ context.Context, deliver func([]resource.Object) error) error {
+			return deliver([]resource.Object{listerObj("item")})
+		}, PeriodicInformerOptions{EventTimeout: timeout}, WatchDetailFullObject)
+		require.NoError(t, err)
+		controller := NewInformerController(InformerControllerConfig{})
+		require.NoError(t, controller.AddInformer(informer, key))
+		skipSlowly := &WatchResyncOptions{Ignore: func(resource.Object) bool {
+			time.Sleep(2 * timeout)
+			return true
+		}}
+		require.NoError(t, controller.AddWatcherWithResyncOptions(&SimpleWatcher{AddFunc: func(context.Context, resource.Object) error {
+			t.Error("a skipped item was dispatched")
+			return nil
+		}}, key, skipSlowly))
+		require.NoError(t, controller.AddReconcilerWithResyncOptions(&SimpleReconciler{ReconcileFunc: func(context.Context, ReconcileRequest) (ReconcileResult, error) {
+			t.Error("a skipped item was reconciled")
+			return ReconcileResult{}, nil
+		}}, key, skipSlowly))
+		require.NoError(t, informer.sweep(t.Context()), "a sweep where every handler skipped is complete")
+	})
+}
+
+// With several direct handlers, each gets its own copy of the item. Copying happens before the handler's event
+// timeout starts, so a slow copy does not leave the handler with an expired context.
+func TestPeriodicCopiesForDirectHandlersOutsideEventTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const timeout = time.Second
+		informer, err := newPeriodicInformer(listerTestKind, func(_ context.Context, deliver func([]resource.Object) error) error {
+			return deliver([]resource.Object{&slowCopyObject{UntypedObject: listerObj("item"), copyTakes: 2 * timeout}})
+		}, PeriodicInformerOptions{EventTimeout: timeout}, WatchDetailFullObject)
+		require.NoError(t, err)
+		var remaining []time.Duration
+		record := &SimpleWatcher{AddFunc: func(ctx context.Context, _ resource.Object) error {
+			deadline, ok := ctx.Deadline()
+			require.True(t, ok)
+			remaining = append(remaining, time.Until(deadline))
+			return nil
+		}}
+		require.NoError(t, informer.AddEventHandler(record))
+		require.NoError(t, informer.AddEventHandler(record))
+		require.NoError(t, informer.sweep(t.Context()))
+		assert.Equal(t, []time.Duration{timeout, timeout}, remaining)
+	})
+}
+
+// slowCopyObject takes copyTakes to copy, as a very large object might.
+type slowCopyObject struct {
+	*resource.UntypedObject
+	copyTakes time.Duration
+}
+
+func (o *slowCopyObject) Copy() resource.Object {
+	time.Sleep(o.copyTakes)
+	return o.UntypedObject.Copy()
 }

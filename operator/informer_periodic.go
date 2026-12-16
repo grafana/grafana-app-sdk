@@ -28,9 +28,7 @@ type PeriodicListOptions struct {
 }
 
 // NewPeriodicList offers scheduled delivery of full objects from a paginated LIST.
-// When built for plain handlers through BuildInformer, it applies
-// WatchResyncOptions.Ignore to the current object. Objects being deleted still
-// reach the handler.
+// Register filters with individual handlers. Objects being deleted still reach every handler.
 func NewPeriodicList(defaults PeriodicListOptions) InformerMechanism {
 	return newPeriodicList(defaults, func(lister *clientLister) periodicListDelivery {
 		return completeListDelivery(lister)
@@ -42,7 +40,7 @@ func NewPeriodicList(defaults PeriodicListOptions) InformerMechanism {
 // reports synced once the first complete sweep has been dispatched. A failure
 // on a later page leaves earlier deliveries in place. A retry starts at the
 // first page, so handlers may receive the same objects again.
-// It applies WatchResyncOptions.Ignore the same way as NewPeriodicList.
+// It supports the same handler filtering as NewPeriodicList.
 func NewStreamingPeriodicList(defaults PeriodicListOptions) InformerMechanism {
 	return newPeriodicList(defaults, func(lister *clientLister) periodicListDelivery {
 		return lister.stream
@@ -57,14 +55,7 @@ func newPeriodicList(defaults PeriodicListOptions, deliveryFor func(*clientListe
 		if err != nil {
 			return nil, err
 		}
-		informer, err := newPeriodicInformer(kind, deliveryFor(lister), periodicOptions(opts, defaults), WatchDetailFullObject)
-		if err != nil {
-			return nil, err
-		}
-		if resync := opts.WatchNeeds.Resync; resync != nil && opts.handlerMode == plainInformerHandler && !opts.DisableResyncIgnore {
-			informer.ignore = resync.Ignore
-		}
-		return informer, nil
+		return newPeriodicInformer(kind, deliveryFor(lister), periodicOptions(opts, defaults), WatchDetailFullObject)
 	})
 }
 
@@ -97,15 +88,18 @@ type periodicListDelivery func(context.Context, func([]resource.Object) error) e
 
 // PeriodicInformer runs one LIST sweep at a time and dispatches objects
 // through Add. Objects removed between sweeps generate no delete event.
+// An item whose EventTimeout runs out, or whose sweep is canceled, before it
+// reaches a handler that needs it leaves the sweep incomplete. The informer
+// reports the sweep, retries it after RetryInterval, and reports synced only
+// once a sweep delivers every item.
 type PeriodicInformer struct {
 	kind   resource.Kind
 	list   periodicListDelivery
 	opts   PeriodicInformerOptions
 	detail WatchDetail
-	ignore WatchIgnoreFunc
 
 	mu       sync.Mutex
-	handlers []ResourceWatcher
+	handlers []registeredHandler[ResourceWatcher]
 	started  bool
 	synced   chan struct{}
 	stopped  chan struct{}
@@ -155,12 +149,19 @@ func (p *PeriodicInformer) WatchOptions() WatchOptions { return periodicWatchOpt
 func (p *PeriodicInformer) Schema() resource.Schema    { return p.kind.Schema }
 
 func (p *PeriodicInformer) AddEventHandler(handler ResourceWatcher) error {
+	return p.AddEventHandlerWithResyncOptions(handler, nil)
+}
+
+// AddEventHandlerWithResyncOptions registers a plain watcher with the resync
+// options it needs, typically its kind's WatchNeeds.Resync. resync.Ignore
+// applies to this watcher's full-object deliveries. A nil resync filters nothing.
+func (p *PeriodicInformer) AddEventHandlerWithResyncOptions(handler ResourceWatcher, resync *WatchResyncOptions) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.started || handler == nil {
 		return errors.New("register a non-nil periodic informer handler before Run")
 	}
-	p.handlers = append(p.handlers, handler)
+	p.handlers = append(p.handlers, newRegisteredHandler(handler, resync))
 	return nil
 }
 
@@ -232,20 +233,53 @@ func (p *PeriodicInformer) Run(ctx context.Context) error {
 }
 
 func (p *PeriodicInformer) sweep(ctx context.Context) error {
-	deliveryCtx := ContextWithDelivery(ctx, DeliveryRelist)
+	deliveryCtx := contextWithPeriodicList(ctx, p.detail == WatchDetailFullObject)
 	if !p.HasSynced() {
 		deliveryCtx = contextWithInitialList(deliveryCtx)
 	}
+	var missed sweepMisses
 	err := p.list(ctx, func(objects []resource.Object) error {
-		return p.dispatch(deliveryCtx, objects)
+		return p.dispatch(deliveryCtx, objects, &missed)
 	})
+	if err == nil {
+		err = missed.err()
+	}
 	if err != nil {
 		return fmt.Errorf("periodic LIST: %w", err)
 	}
 	return nil
 }
 
-func (p *PeriodicInformer) dispatch(ctx context.Context, objects []resource.Object) error {
+// errNotDispatched marks a periodic LIST item that never reached a handler because its event deadline ran out, or the
+// sweep was canceled, while Ignore predicates ran.
+var errNotDispatched = errors.New("not dispatched")
+
+func notDispatched(obj resource.Object, cause error) error {
+	return fmt.Errorf("periodic LIST item %s/%s %w: %w", obj.GetNamespace(), obj.GetName(), errNotDispatched, cause)
+}
+
+// sweepMisses counts the deliveries a sweep could not dispatch. A sweep with any is incomplete: it fails once every
+// item was tried, so the informer retries it on the short interval rather than reporting synced.
+type sweepMisses struct {
+	count int
+	first error
+}
+
+func (m *sweepMisses) record(err error) {
+	if m.count == 0 {
+		m.first = err
+	}
+	m.count++
+}
+
+func (m *sweepMisses) err() error {
+	if m.count == 0 {
+		return nil
+	}
+	return fmt.Errorf("%d deliveries not dispatched, first: %w", m.count, m.first)
+}
+
+func (p *PeriodicInformer) dispatch(ctx context.Context, objects []resource.Object, missed *sweepMisses) error {
 	for _, obj := range objects {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -255,21 +289,32 @@ func (p *PeriodicInformer) dispatch(ctx context.Context, objects []resource.Obje
 			p.opts.ErrorHandler(ctx, ErrNilObject)
 			continue
 		}
-		if p.ignore.Ignores(obj) {
-			continue
-		}
-		for _, handler := range p.handlers {
+		for _, registration := range p.handlers {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			// Copying stays outside the event timeout. With several handlers it may copy an item a predicate then
+			// skips, which costs less than spending a handler's time on the copy.
 			delivered := obj
 			if len(p.handlers) > 1 {
 				delivered = obj.Copy()
 			}
-			err := withInformerEventTimeout(ctx, p.opts.EventTimeout, handler, func(eventCtx context.Context) error {
-				return handler.Add(eventCtx, delivered)
+			// Ignore runs inside the event timeout, as it does behind an InformerController.
+			err := withInformerEventTimeout(ctx, p.opts.EventTimeout, registration.handler, func(eventCtx context.Context) error {
+				if p.detail == WatchDetailFullObject && registration.resync.Ignore.Ignores(obj) {
+					return nil
+				}
+				if err := eventCtx.Err(); err != nil {
+					return notDispatched(obj, err)
+				}
+				return registration.handler.Add(eventCtx, delivered)
 			})
-			if err != nil {
+			switch {
+			case err == nil || ctx.Err() != nil:
+				// A sweep canceled by shutdown has nothing to report.
+			case errors.Is(err, errNotDispatched):
+				missed.record(err)
+			default:
 				p.opts.ErrorHandler(ctx, err)
 			}
 		}

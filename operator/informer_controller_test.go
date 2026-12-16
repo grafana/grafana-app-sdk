@@ -41,7 +41,7 @@ func TestInformerController_AddWatcher(t *testing.T) {
 		assert.Nil(t, err)
 		assert.Equal(t, 1, c.watchers.KeySize(k))
 		iw, _ := c.watchers.ItemAt(k, 0)
-		assert.Equal(t, w, iw)
+		assert.Equal(t, w, iw.handler)
 	})
 
 	t.Run("existing watchers", func(t *testing.T) {
@@ -53,14 +53,14 @@ func TestInformerController_AddWatcher(t *testing.T) {
 		assert.Nil(t, err)
 		assert.Equal(t, 1, c.watchers.KeySize(k))
 		iw1, _ := c.watchers.ItemAt(k, 0)
-		assert.Equal(t, w1, iw1)
+		assert.Equal(t, w1, iw1.handler)
 		err = c.AddWatcher(w2, k)
 		assert.Nil(t, err)
 		assert.Equal(t, 2, c.watchers.KeySize(k))
 		iw1, _ = c.watchers.ItemAt(k, 0)
 		iw2, _ := c.watchers.ItemAt(k, 1)
-		assert.Equal(t, w1, iw1)
-		assert.Equal(t, w2, iw2)
+		assert.Equal(t, w1, iw1.handler)
+		assert.Equal(t, w2, iw2.handler)
 	})
 }
 
@@ -114,21 +114,21 @@ func TestInformerController_RemoveWatcher(t *testing.T) {
 		iw1, _ := c.watchers.ItemAt(resourceKind, 0)
 		iw2, _ := c.watchers.ItemAt(resourceKind, 1)
 		iw3, _ := c.watchers.ItemAt(resourceKind, 2)
-		assert.Equal(t, w1, iw1)
-		assert.Equal(t, w2, iw2)
-		assert.Equal(t, w4, iw3)
+		assert.Equal(t, w1, iw1.handler)
+		assert.Equal(t, w2, iw2.handler)
+		assert.Equal(t, w4, iw3.handler)
 
 		c.RemoveWatcher(w1, resourceKind)
 		assert.Equal(t, 2, c.watchers.KeySize(resourceKind))
 		iw1, _ = c.watchers.ItemAt(resourceKind, 0)
 		iw2, _ = c.watchers.ItemAt(resourceKind, 1)
-		assert.Equal(t, w2, iw1)
-		assert.Equal(t, w4, iw2)
+		assert.Equal(t, w2, iw1.handler)
+		assert.Equal(t, w4, iw2.handler)
 
 		c.RemoveWatcher(w4, resourceKind)
 		assert.Equal(t, 1, c.watchers.KeySize(resourceKind))
 		iw1, _ = c.watchers.ItemAt(resourceKind, 0)
-		assert.Equal(t, w2, iw1)
+		assert.Equal(t, w2, iw1.handler)
 	})
 }
 
@@ -183,7 +183,7 @@ func TestInformerController_AddReconciler(t *testing.T) {
 		assert.Nil(t, err)
 		assert.Equal(t, 1, c.reconcilers.KeySize(k))
 		iw, _ := c.reconcilers.ItemAt(k, 0)
-		assert.Equal(t, r, iw)
+		assert.Equal(t, r, iw.handler)
 	})
 
 	t.Run("existing reconcilers", func(t *testing.T) {
@@ -195,14 +195,14 @@ func TestInformerController_AddReconciler(t *testing.T) {
 		assert.Nil(t, err)
 		assert.Equal(t, 1, c.reconcilers.KeySize(k))
 		ir1, _ := c.reconcilers.ItemAt(k, 0)
-		assert.Equal(t, r1, ir1)
+		assert.Equal(t, r1, ir1.handler)
 		err = c.AddReconciler(r2, k)
 		assert.Nil(t, err)
 		assert.Equal(t, 2, c.reconcilers.KeySize(k))
 		ir1, _ = c.reconcilers.ItemAt(k, 0)
 		ir2, _ := c.reconcilers.ItemAt(k, 1)
-		assert.Equal(t, r1, ir1)
-		assert.Equal(t, r2, ir2)
+		assert.Equal(t, r1, ir1.handler)
+		assert.Equal(t, r2, ir2.handler)
 	})
 }
 
@@ -256,21 +256,21 @@ func TestInformerController_RemoveReconciler(t *testing.T) {
 		ir1, _ := c.reconcilers.ItemAt(resourceKind, 0)
 		ir2, _ := c.reconcilers.ItemAt(resourceKind, 1)
 		ir3, _ := c.reconcilers.ItemAt(resourceKind, 2)
-		assert.Equal(t, r1, ir1)
-		assert.Equal(t, r2, ir2)
-		assert.Equal(t, r4, ir3)
+		assert.Equal(t, r1, ir1.handler)
+		assert.Equal(t, r2, ir2.handler)
+		assert.Equal(t, r4, ir3.handler)
 
 		c.RemoveReconciler(r1, resourceKind)
 		assert.Equal(t, 2, c.reconcilers.KeySize(resourceKind))
 		ir1, _ = c.reconcilers.ItemAt(resourceKind, 0)
 		ir2, _ = c.reconcilers.ItemAt(resourceKind, 1)
-		assert.Equal(t, r2, ir1)
-		assert.Equal(t, r4, ir2)
+		assert.Equal(t, r2, ir1.handler)
+		assert.Equal(t, r4, ir2.handler)
 
 		c.RemoveReconciler(r4, resourceKind)
 		assert.Equal(t, 1, c.reconcilers.KeySize(resourceKind))
 		ir1, _ = c.reconcilers.ItemAt(resourceKind, 0)
-		assert.Equal(t, r2, ir1)
+		assert.Equal(t, r2, ir1.handler)
 	})
 }
 

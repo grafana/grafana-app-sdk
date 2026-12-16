@@ -112,8 +112,8 @@ type InformerController struct {
 	// which will cause the add retry to be dequeued if RetryDequeuePolicy is absent.
 	RetryDequeuePolicy  RetryDequeuePolicy
 	informers           *ListMap[string, Informer]
-	watchers            *ListMap[string, ResourceWatcher]
-	reconcilers         *ListMap[string, Reconciler]
+	watchers            *ListMap[string, registeredHandler[ResourceWatcher]]
+	reconcilers         *ListMap[string, registeredHandler[Reconciler]]
 	toRetry             *ListMap[string, retryInfo]
 	retryProcessor      RetryProcessor
 	retryTickerInterval time.Duration
@@ -126,6 +126,21 @@ type InformerController struct {
 	inflightEvents      *prometheus.GaugeVec
 	reconcilerErrors    *prometheus.CounterVec
 	watcherErrors       *prometheus.CounterVec
+}
+
+type registeredHandler[T any] struct {
+	handler T
+	resync  WatchResyncOptions
+}
+
+// newRegisteredHandler copies resync, so a caller reusing the options for a later registration does not change this
+// one. A nil resync applies nothing.
+func newRegisteredHandler[T any](handler T, resync *WatchResyncOptions) registeredHandler[T] {
+	registration := registeredHandler[T]{handler: handler}
+	if resync != nil {
+		registration.resync = *resync
+	}
+	return registration
 }
 
 type retryInfo struct {
@@ -171,8 +186,8 @@ func NewInformerController(cfg InformerControllerConfig) *InformerController {
 		RetryPolicy:         DefaultRetryPolicy,
 		ErrorHandler:        DefaultErrorHandler,
 		informers:           NewListMap[Informer](),
-		watchers:            NewListMap[ResourceWatcher](),
-		reconcilers:         NewListMap[Reconciler](),
+		watchers:            NewListMap[registeredHandler[ResourceWatcher]](),
+		reconcilers:         NewListMap[registeredHandler[Reconciler]](),
 		toRetry:             NewListMap[retryInfo](),
 		retryTickerInterval: time.Second,
 		runner:              app.NewDynamicMultiRunner(),
@@ -262,6 +277,8 @@ func NewInformerController(cfg InformerControllerConfig) *InformerController {
 // and each will trigger all watchers for that resource kind.
 // The most common usage of this is to have informers partitioned by namespace or labels for the same resource kind,
 // which share a watcher.
+// Register a handler's resync options with AddWatcherWithResyncOptions or
+// AddReconcilerWithResyncOptions so its filters stay with it as recipients change.
 //
 //nolint:gocognit,funlen,dupl
 func (c *InformerController) AddInformer(informer Informer, resourceKind string) error {
@@ -299,20 +316,28 @@ func (c *InformerController) RemoveInformer(informer Informer, resourceKind stri
 // Multiple watchers can exist for the same resource kind.
 // They will be run in the order they were added to the informer.
 func (c *InformerController) AddWatcher(watcher ResourceWatcher, resourceKind string) error {
+	return c.AddWatcherWithResyncOptions(watcher, resourceKind, nil)
+}
+
+// AddWatcherWithResyncOptions registers a plain watcher with the resync
+// options it needs, typically its kind's WatchNeeds.Resync. Only the watcher's
+// own deliveries are filtered: resync.Ignore applies to full-object periodic
+// LIST deliveries. A nil resync filters nothing.
+func (c *InformerController) AddWatcherWithResyncOptions(watcher ResourceWatcher, resourceKind string, resync *WatchResyncOptions) error {
 	if watcher == nil {
 		return errors.New("watcher cannot be nil")
 	}
 	if resourceKind == "" {
 		return errors.New("resourceKind cannot be empty")
 	}
-	c.watchers.AddItem(resourceKind, watcher)
+	c.watchers.AddItem(resourceKind, newRegisteredHandler(watcher, resync))
 	return nil
 }
 
 // RemoveWatcher removes the given ResourceWatcher from the list for the resourceKind, provided it exists in the list.
 func (c *InformerController) RemoveWatcher(watcher ResourceWatcher, resourceKind string) {
-	c.watchers.RemoveItem(resourceKind, func(w ResourceWatcher) bool {
-		return watcher == w
+	c.watchers.RemoveItem(resourceKind, func(registration registeredHandler[ResourceWatcher]) bool {
+		return watcher == registration.handler
 	})
 }
 
@@ -326,20 +351,28 @@ func (c *InformerController) RemoveAllWatchersForResource(resourceKind string) {
 // Multiple reconcilers can exist for the same resource kind. If multiple reconcilers exist,
 // they will be run in the order they were added to the informer.
 func (c *InformerController) AddReconciler(reconciler Reconciler, resourceKind string) error {
+	return c.AddReconcilerWithResyncOptions(reconciler, resourceKind, nil)
+}
+
+// AddReconcilerWithResyncOptions registers a plain reconciler with the resync
+// options it needs, typically its kind's WatchNeeds.Resync. Only the
+// reconciler's own deliveries are filtered: resync.Ignore applies to
+// full-object periodic LIST deliveries. A nil resync filters nothing.
+func (c *InformerController) AddReconcilerWithResyncOptions(reconciler Reconciler, resourceKind string, resync *WatchResyncOptions) error {
 	if reconciler == nil {
 		return errors.New("reconciler cannot be nil")
 	}
 	if resourceKind == "" {
 		return errors.New("resourceKind cannot be empty")
 	}
-	c.reconcilers.AddItem(resourceKind, reconciler)
+	c.reconcilers.AddItem(resourceKind, newRegisteredHandler(reconciler, resync))
 	return nil
 }
 
 // RemoveReconciler removes the given Reconciler from the list for the resourceKind, provided it exists in the list.
 func (c *InformerController) RemoveReconciler(reconciler Reconciler, resourceKind string) {
-	c.reconcilers.RemoveItem(resourceKind, func(r Reconciler) bool {
-		return reconciler == r
+	c.reconcilers.RemoveItem(resourceKind, func(registration registeredHandler[Reconciler]) bool {
+		return reconciler == registration.handler
 	})
 }
 
@@ -379,7 +412,8 @@ func (c *InformerController) PrometheusCollectors() []prometheus.Collector {
 			collectors = append(collectors, cast.PrometheusCollectors()...)
 		}
 	})
-	c.watchers.RangeAll(func(_ string, _ int, value ResourceWatcher) {
+	c.watchers.RangeAll(func(_ string, _ int, registration registeredHandler[ResourceWatcher]) {
+		value := registration.handler
 		if cast, ok := value.(metrics.Provider); ok {
 			collectors = append(collectors, cast.PrometheusCollectors()...)
 		}
@@ -400,7 +434,8 @@ func (c *InformerController) HealthChecks() []health.Check {
 			checks = append(checks, cast.HealthChecks()...)
 		}
 	})
-	c.watchers.RangeAll(func(_ string, _ int, value ResourceWatcher) {
+	c.watchers.RangeAll(func(_ string, _ int, registration registeredHandler[ResourceWatcher]) {
+		value := registration.handler
 		if cast, ok := value.(health.Check); ok {
 			checks = append(checks, cast)
 		}
@@ -409,7 +444,8 @@ func (c *InformerController) HealthChecks() []health.Check {
 			checks = append(checks, cast.HealthChecks()...)
 		}
 	})
-	c.reconcilers.RangeAll(func(_ string, _ int, value Reconciler) {
+	c.reconcilers.RangeAll(func(_ string, _ int, registration registeredHandler[Reconciler]) {
+		value := registration.handler
 		if cast, ok := value.(health.Check); ok {
 			checks = append(checks, cast)
 		}
@@ -434,15 +470,42 @@ func (c *InformerController) informerAddFunc(resourceKind string) func(context.C
 
 		ctx, span := GetTracer().Start(ctx, "controller-event-add")
 		defer span.End()
+		watchers := c.watchers.snapshot(resourceKind)
+		var reconcilers []registeredHandler[Reconciler]
+		var ignoreWatchers, ignoreReconcilers []bool
+		readReconcilersEarly := false
+		periodic := eventDeliveryFromContext(ctx).allowsIgnore
+		if periodic {
+			// Evaluate the predicates before a handler can modify the object.
+			ignoreWatchers = ignoredPeriodicHandlers(watchers, obj)
+			reconcilers, readReconcilersEarly = c.reconcilersToJudgeEarly(resourceKind)
+			ignoreReconcilers = ignoredPeriodicHandlers(reconcilers, obj)
+		}
+		if periodic && ctx.Err() != nil {
+			// The sweep was canceled, or the event's deadline ran out, while the predicates ran. Dispatching now
+			// would hand the handlers an expired context. The error tells the informer the item was not
+			// delivered, and the next sweep delivers it again.
+			judged := reconcilers
+			if !readReconcilersEarly {
+				// Reconcilers read late had no predicate to evaluate, so each of them needs the item.
+				judged = c.reconcilers.snapshot(resourceKind)
+			}
+			if !anyRecipientNeeds(len(watchers), ignoreWatchers) && !anyRecipientNeeds(len(judged), ignoreReconcilers) {
+				// Every recipient skipped the item, so no delivery was needed.
+				return nil
+			}
+			return notDispatched(obj, ctx.Err())
+		}
 		// Handle all watchers for the add for this resource kind
-		c.watchers.Range(resourceKind, func(idx int, watcher ResourceWatcher) {
-			// Generate the unique key for this object
+		for idx, registration := range watchers {
+			if ignoreWatchers != nil && ignoreWatchers[idx] {
+				continue
+			}
 			retryKey := c.keyForWatcherEvent(resourceKind, idx, obj)
-
-			// Dequeue retries according to the RetryDequeuePolicy
 			c.dequeueIfRequired(retryKey, obj, ResourceActionCreate)
 
 			// Do the watcher's Add, check for error
+			watcher := registration.handler
 			c.wrapWatcherCall(string(ResourceActionCreate), obj.GetStaticMetadata().Kind, func() {
 				err := watcher.Add(ctx, obj)
 				if err != nil {
@@ -457,13 +520,16 @@ func (c *InformerController) informerAddFunc(resourceKind string) func(context.C
 					}), ResourceActionCreate, obj)
 				}
 			})
-		})
+		}
 		// Handle all reconcilers for the add for this resource kind
-		c.reconcilers.Range(resourceKind, func(idx int, reconciler Reconciler) {
-			// Generate the unique key for this object
+		if !readReconcilersEarly {
+			reconcilers = c.reconcilers.snapshot(resourceKind)
+		}
+		for idx, registration := range reconcilers {
+			if (ignoreReconcilers != nil && ignoreReconcilers[idx]) || unjudged(periodic, readReconcilersEarly, registration) {
+				continue
+			}
 			retryKey := c.keyForReconcilerEvent(resourceKind, idx, obj)
-
-			// Dequeue retries according to the RetryDequeuePolicy
 			c.dequeueIfRequired(retryKey, obj, ResourceActionCreate)
 
 			// Do the reconciler's add, check for error or a response with a specified RetryAfter
@@ -471,10 +537,61 @@ func (c *InformerController) informerAddFunc(resourceKind string) func(context.C
 				Action: ReconcileActionCreated,
 				Object: obj,
 			}
-			c.doReconcile(ctx, reconciler, req, retryKey)
-		})
+			c.doReconcile(ctx, registration.handler, req, retryKey)
+		}
 		return nil
 	}
+}
+
+// anyRecipientNeeds reports whether one of recipients did not skip the item, so a delivery that could not be made to
+// it is a miss.
+func anyRecipientNeeds(recipients int, ignored []bool) bool {
+	for idx := range recipients {
+		if ignored == nil || !ignored[idx] {
+			return true
+		}
+	}
+	return false
+}
+
+// reconcilersToJudgeEarly returns the reconcilers to judge before the watchers run, when one of them has a predicate
+// that needs the unmodified object. Otherwise the list is read after the watchers, so one a watcher removes does not
+// run.
+func (c *InformerController) reconcilersToJudgeEarly(resourceKind string) ([]registeredHandler[Reconciler], bool) {
+	reconcilers := c.reconcilers.snapshot(resourceKind)
+	for _, registration := range reconcilers {
+		if registration.resync.Ignore != nil {
+			return reconcilers, true
+		}
+	}
+	return nil, false
+}
+
+// unjudged reports a filtered reconciler a watcher registered after the periodic delivery's predicates were evaluated.
+// It waits for the next item rather than receiving one its predicate never saw.
+func unjudged(periodic, judgedEarly bool, registration registeredHandler[Reconciler]) bool {
+	return periodic && !judgedEarly && registration.resync.Ignore != nil
+}
+
+// reconcileUpdateAction converts an update to a resync if the old and new RV are the same.
+func reconcileUpdateAction(oldObj, newObj resource.Object) ResourceAction {
+	if oldObj != nil && oldObj.GetResourceVersion() == newObj.GetResourceVersion() {
+		return ResourceActionResync
+	}
+	return ResourceActionUpdate
+}
+
+func ignoredPeriodicHandlers[T any](registrations []registeredHandler[T], obj resource.Object) []bool {
+	var ignored []bool
+	for idx, registration := range registrations {
+		if registration.resync.Ignore.Ignores(obj) {
+			if ignored == nil {
+				ignored = make([]bool, len(registrations))
+			}
+			ignored[idx] = true
+		}
+	}
+	return ignored
 }
 
 // nolint:dupl
@@ -490,8 +607,38 @@ func (c *InformerController) informerUpdateFunc(resourceKind string) func(contex
 
 		ctx, span := GetTracer().Start(ctx, "controller-event-update")
 		defer span.End()
+		watchers := c.watchers.snapshot(resourceKind)
+		var reconcilers []registeredHandler[Reconciler]
+		var ignoreWatchers, ignoreReconcilers []bool
+		readReconcilersEarly := false
+		periodic := eventDeliveryFromContext(ctx).allowsIgnore
+		if periodic {
+			// Evaluate the predicates on the new object before a handler can modify it.
+			ignoreWatchers = ignoredPeriodicHandlers(watchers, newObj)
+			reconcilers, readReconcilersEarly = c.reconcilersToJudgeEarly(resourceKind)
+			ignoreReconcilers = ignoredPeriodicHandlers(reconcilers, newObj)
+		}
+		if periodic && ctx.Err() != nil {
+			// The sweep was canceled, or the event's deadline ran out, while the predicates ran. Dispatching now
+			// would hand the handlers an expired context. The error tells the informer the item was not
+			// delivered, and the next sweep delivers it again.
+			judged := reconcilers
+			if !readReconcilersEarly {
+				// Reconcilers read late had no predicate to evaluate, so each of them needs the item.
+				judged = c.reconcilers.snapshot(resourceKind)
+			}
+			if !anyRecipientNeeds(len(watchers), ignoreWatchers) && !anyRecipientNeeds(len(judged), ignoreReconcilers) {
+				// Every recipient skipped the item, so no delivery was needed.
+				return nil
+			}
+			return notDispatched(newObj, ctx.Err())
+		}
 		// Handle all watchers for the update for this resource kind
-		c.watchers.Range(resourceKind, func(idx int, watcher ResourceWatcher) {
+		for idx, registration := range watchers {
+			if ignoreWatchers != nil && ignoreWatchers[idx] {
+				continue
+			}
+			watcher := registration.handler
 			// Generate the unique key for this object
 			retryKey := c.keyForWatcherEvent(resourceKind, idx, newObj)
 
@@ -513,17 +660,20 @@ func (c *InformerController) informerUpdateFunc(resourceKind string) func(contex
 					}), ResourceActionUpdate, newObj)
 				}
 			})
-		})
+		}
 		// Handle all reconcilers for the update for this resource kind
-		c.reconcilers.Range(resourceKind, func(index int, reconciler Reconciler) {
+		if !readReconcilersEarly {
+			reconcilers = c.reconcilers.snapshot(resourceKind)
+		}
+		for index, registration := range reconcilers {
+			if (ignoreReconcilers != nil && ignoreReconcilers[index]) || unjudged(periodic, readReconcilersEarly, registration) {
+				continue
+			}
 			// Generate the unique key for this object
 			retryKey := c.keyForReconcilerEvent(resourceKind, index, newObj)
 
-			// Convert to a resync action if the old and new RV are the same
-			action := ResourceActionUpdate
-			if oldObj != nil && oldObj.GetResourceVersion() == newObj.GetResourceVersion() {
-				action = ResourceActionResync
-			}
+			// Classified after the watchers ran, which may have written the new object.
+			action := reconcileUpdateAction(oldObj, newObj)
 
 			// Dequeue retries according to the RetryDequeuePolicy
 			c.dequeueIfRequired(retryKey, newObj, action)
@@ -533,8 +683,8 @@ func (c *InformerController) informerUpdateFunc(resourceKind string) func(contex
 				Action: ReconcileActionFromResourceAction(action),
 				Object: newObj,
 			}
-			c.doReconcile(ctx, reconciler, req, retryKey)
-		})
+			c.doReconcile(ctx, registration.handler, req, retryKey)
+		}
 		return nil
 	}
 }
@@ -553,7 +703,8 @@ func (c *InformerController) informerDeleteFunc(resourceKind string) func(contex
 		ctx, span := GetTracer().Start(ctx, "controller-event-delete")
 		defer span.End()
 		// Handle all watchers for the add for this resource kind
-		c.watchers.Range(resourceKind, func(idx int, watcher ResourceWatcher) {
+		c.watchers.Range(resourceKind, func(idx int, registration registeredHandler[ResourceWatcher]) {
+			watcher := registration.handler
 			// Generate the unique key for this object
 			retryKey := c.keyForWatcherEvent(resourceKind, idx, obj)
 
@@ -580,7 +731,8 @@ func (c *InformerController) informerDeleteFunc(resourceKind string) func(contex
 			})
 		})
 		// Handle all reconcilers for the add for this resource kind
-		c.reconcilers.Range(resourceKind, func(idx int, reconciler Reconciler) {
+		c.reconcilers.Range(resourceKind, func(idx int, registration registeredHandler[Reconciler]) {
+			reconciler := registration.handler
 			// Generate the unique key for this object
 			retryKey := c.keyForReconcilerEvent(resourceKind, idx, obj)
 
