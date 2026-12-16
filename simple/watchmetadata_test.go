@@ -10,49 +10,46 @@ import (
 	"github.com/grafana/grafana-app-sdk/operator"
 )
 
-func TestWatchMetadataFromManifest(t *testing.T) {
-	t.Run("a manifest which announces nothing yields nothing", func(t *testing.T) {
-		assert.Empty(t, WatchMetadataFromManifest(app.ManifestData{
-			Group: "test.ext.grafana.app",
-			Versions: []app.ManifestVersion{{
-				Name:  "v1",
-				Kinds: []app.ManifestVersionKind{{Kind: "Test", Resource: "tests"}},
-			}},
-		}))
-	})
+func watchKind(resource string, md app.ManifestVersionKindWatchMetadata) app.ManifestVersionKind {
+	return app.ManifestVersionKind{Kind: "Test", Resource: resource, Watch: &app.ManifestVersionKindWatch{Metadata: &md}}
+}
 
-	t.Run("announcements are keyed by resource and unioned across versions", func(t *testing.T) {
-		got := WatchMetadataFromManifest(app.ManifestData{
-			Group: "test.ext.grafana.app",
-			Versions: []app.ManifestVersion{
-				{Name: "v1", Kinds: []app.ManifestVersionKind{{
-					Kind:     "Test",
-					Resource: "tests",
-					Watch: &app.ManifestVersionKindWatch{Metadata: &app.ManifestVersionKindWatchMetadata{
-						Labels:     []string{"app"},
-						Finalizers: []string{"myapp/finalizer"},
-						Generation: true,
-					}},
-				}}},
-				{Name: "v2", Kinds: []app.ManifestVersionKind{{
-					Kind:     "Test",
-					Resource: "tests",
-					Watch: &app.ManifestVersionKindWatch{Metadata: &app.ManifestVersionKindWatchMetadata{
-						Annotations:       []string{"myapp/paused"},
-						DeletionTimestamp: true,
-					}},
-				}}},
-			},
-		})
+func TestWatchMetadataFromManifests_Empty(t *testing.T) {
+	assert.Empty(t, WatchMetadataFromManifests())
+	assert.Empty(t, WatchMetadataFromManifests(app.ManifestData{
+		Group:    "test.ext.grafana.app",
+		Versions: []app.ManifestVersion{{Name: "v1", Kinds: []app.ManifestVersionKind{{Kind: "Test", Resource: "tests"}}}},
+	}))
+}
 
-		assert.Equal(t, map[schema.GroupResource]operator.WatchMetadata{
-			{Group: "test.ext.grafana.app", Resource: "tests"}: {
-				Labels:            []string{"app"},
-				Annotations:       []string{"myapp/paused"},
-				Finalizers:        []string{"myapp/finalizer"},
-				Generation:        true,
-				DeletionTimestamp: true,
-			},
-		}, got)
-	})
+func TestWatchMetadataFromManifests_UnionsVersionsAndManifests(t *testing.T) {
+	owner := app.ManifestData{
+		Group: "test.ext.grafana.app",
+		Versions: []app.ManifestVersion{
+			{Name: "v1", Kinds: []app.ManifestVersionKind{watchKind("tests", app.ManifestVersionKindWatchMetadata{
+				Labels:     []string{"app"},
+				Finalizers: []string{"owner/finalizer"},
+			})}},
+			{Name: "v2", Kinds: []app.ManifestVersionKind{watchKind("tests", app.ManifestVersionKindWatchMetadata{
+				Annotations: []string{"owner/paused"},
+			})}},
+		},
+	}
+	other := app.ManifestData{
+		Group: "test.ext.grafana.app",
+		Versions: []app.ManifestVersion{{Name: "v1", Kinds: []app.ManifestVersionKind{
+			watchKind("tests", app.ManifestVersionKindWatchMetadata{
+				Labels:     []string{"app"},
+				Finalizers: []string{"other/finalizer"},
+			}),
+		}}},
+	}
+
+	assert.Equal(t, map[schema.GroupResource]operator.MetadataSet{
+		{Group: "test.ext.grafana.app", Resource: "tests"}: {
+			Labels:      []string{"app"},
+			Annotations: []string{"owner/paused"},
+			Finalizers:  []string{"owner/finalizer", "other/finalizer"},
+		},
+	}, WatchMetadataFromManifests(owner, other))
 }

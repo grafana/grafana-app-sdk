@@ -7,10 +7,10 @@ import (
 )
 
 func TestWatchOptions_SatisfiedBy_Metadata(t *testing.T) {
-	needs := func(detail WatchDetail, metadata WatchMetadata) WatchOptions {
+	needs := func(detail WatchDetail, metadata MetadataSet) WatchOptions {
 		return WatchOptions{Live: &WatchLiveOptions{Detail: detail, Metadata: metadata}}
 	}
-	paused := WatchMetadata{Annotations: []string{"myapp/paused"}, Generation: true}
+	paused := MetadataSet{Annotations: []string{"myapp/paused", "myapp/owner"}}
 
 	tests := []struct {
 		name     string
@@ -21,25 +21,25 @@ func TestWatchOptions_SatisfiedBy_Metadata(t *testing.T) {
 		{
 			name:     "an identity mechanism announcing what the predicate reads satisfies it",
 			need:     needs(WatchDetailIdentity, paused),
-			provided: needs(WatchDetailIdentity, WatchMetadata{Annotations: []string{"myapp/paused", "x"}, Generation: true}),
+			provided: needs(WatchDetailIdentity, MetadataSet{Annotations: []string{"myapp/paused", "myapp/owner", "x"}}),
 			want:     true,
 		},
 		{
 			name:     "an identity mechanism announcing nothing does not",
 			need:     needs(WatchDetailIdentity, paused),
-			provided: needs(WatchDetailIdentity, WatchMetadata{}),
+			provided: needs(WatchDetailIdentity, MetadataSet{}),
 			want:     false,
 		},
 		{
 			name:     "an identity mechanism announcing only part of it does not",
 			need:     needs(WatchDetailIdentity, paused),
-			provided: needs(WatchDetailIdentity, WatchMetadata{Generation: true}),
+			provided: needs(WatchDetailIdentity, MetadataSet{Annotations: []string{"myapp/paused"}}),
 			want:     false,
 		},
 		{
 			name:     "whole metadata carries every key without announcing any",
 			need:     needs(WatchDetailIdentity, paused),
-			provided: needs(WatchDetailMetadata, WatchMetadata{}),
+			provided: needs(WatchDetailMetadata, MetadataSet{}),
 			want:     true,
 		},
 		{
@@ -50,8 +50,8 @@ func TestWatchOptions_SatisfiedBy_Metadata(t *testing.T) {
 		},
 		{
 			name:     "a need which reads no metadata is satisfied by an identity mechanism",
-			need:     needs(WatchDetailIdentity, WatchMetadata{}),
-			provided: needs(WatchDetailIdentity, WatchMetadata{}),
+			need:     needs(WatchDetailIdentity, MetadataSet{}),
+			provided: needs(WatchDetailIdentity, MetadataSet{}),
 			want:     true,
 		},
 	}
@@ -66,13 +66,13 @@ func TestWatchOptions_SatisfiedBy_Metadata(t *testing.T) {
 func TestWatchOptions_RefusedDeliveries_Metadata(t *testing.T) {
 	need := WatchOptions{Live: &WatchLiveOptions{
 		Detail:   WatchDetailIdentity,
-		Metadata: WatchMetadata{Annotations: []string{"myapp/paused"}, Finalizers: []string{"myapp/finalizer"}},
+		Metadata: MetadataSet{Annotations: []string{"myapp/paused"}, Finalizers: []string{"myapp/finalizer"}},
 	}}
 
 	t.Run("a shared identity mechanism announcing less is refused, naming the keys", func(t *testing.T) {
 		refused := need.RefusedDeliveries(WatchOptions{Live: &WatchLiveOptions{
 			Detail:   WatchDetailIdentity,
-			Metadata: WatchMetadata{Finalizers: []string{"myapp/finalizer"}},
+			Metadata: MetadataSet{Finalizers: []string{"myapp/finalizer"}},
 		}})
 		assert.Equal(t, []string{"Live deliveries which do not announce annotations.myapp/paused"}, refused)
 	})
@@ -96,13 +96,13 @@ func TestWatchOptions_RefusedDeliveries_Metadata(t *testing.T) {
 func TestWatchOptions_SatisfiedBy_ResyncMetadata(t *testing.T) {
 	need := WatchOptions{Resync: &WatchResyncOptions{
 		Detail:   WatchDetailIdentity,
-		Metadata: WatchMetadata{Labels: []string{"app"}},
+		Metadata: MetadataSet{Labels: []string{"app"}},
 	}}
 
 	t.Run("an identity resync announcing the key satisfies it", func(t *testing.T) {
 		assert.True(t, need.SatisfiedBy(WatchOptions{Resync: &WatchResyncOptions{
 			Detail:   WatchDetailIdentity,
-			Metadata: WatchMetadata{Labels: []string{"app"}},
+			Metadata: MetadataSet{Labels: []string{"app"}},
 		}}))
 	})
 
@@ -116,7 +116,7 @@ func TestWatchOptions_SatisfiedBy_ResyncMetadata(t *testing.T) {
 }
 
 func TestWatchOptions_WithDefaults_Metadata(t *testing.T) {
-	metadata := WatchMetadata{Labels: []string{"app"}}
+	metadata := MetadataSet{Labels: []string{"app"}}
 	defaulted := WatchOptions{
 		Live:   &WatchLiveOptions{Metadata: metadata},
 		Resync: &WatchResyncOptions{Metadata: metadata},
@@ -126,9 +126,9 @@ func TestWatchOptions_WithDefaults_Metadata(t *testing.T) {
 }
 
 func TestWatchOptions_String_Metadata(t *testing.T) {
-	assert.Equal(t, "live=identity/all+(annotations.myapp/paused, generation) resync=none",
+	assert.Equal(t, "live=identity/all+(annotations.myapp/paused) resync=none",
 		WatchOptions{Live: &WatchLiveOptions{
 			Detail:   WatchDetailIdentity,
-			Metadata: WatchMetadata{Annotations: []string{"myapp/paused"}, Generation: true},
+			Metadata: MetadataSet{Annotations: []string{"myapp/paused"}},
 		}}.String())
 }

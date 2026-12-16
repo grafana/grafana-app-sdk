@@ -31,16 +31,13 @@ type WatchLiveOptions struct {
 	// IgnoreUnchanged leaves out an update it reports unchanged from the previous object the update carries. Adds and
 	// deletes are always delivered. It is a request: a mechanism that doesn't apply it delivers every update.
 	IgnoreUnchanged WatchUnchangedFunc
-	// Metadata is the object metadata carried alongside an identity delivery: the keys a mechanism announces with
-	// each change, or the keys a kind's handlers read off one. It sits between WatchDetailIdentity and
-	// WatchDetailMetadata, for a change source which can announce part of an object's metadata but not all of it,
-	// and has no bearing on a delivery carrying WatchDetailMetadata or more, which carries every key.
+	// Metadata is the extra label, annotation and finalizer keys an identity delivery carries on top of the
+	// baseline: the keys a mechanism announces, or the keys a kind's handlers read. A delivery at
+	// WatchDetailMetadata or more carries every key, so it is ignored there.
 	//
-	// Declare what Ignore and IgnoreUnchanged read, not only what the handlers go on to use: the predicate runs on
-	// every delivery, and is what an announcement spares a read for. A predicate reading anything outside metadata,
-	// such as AlreadyObserved on a status field, cannot be served by an announcement at any detail below
-	// WatchDetailFullObject.
-	Metadata WatchMetadata
+	// Declare what Ignore and IgnoreUnchanged read. A predicate that reads outside metadata, such as
+	// AlreadyObserved on a status field, needs WatchDetailFullObject whatever is announced.
+	Metadata MetadataSet
 }
 
 // WatchResyncOptions is one mechanism's periodic re-delivery of every object, or what a kind's handlers need of it.
@@ -68,10 +65,9 @@ type WatchResyncOptions struct {
 	// it reports unchanged. Leave it nil if handlers use the resync to repair drift. It is a request: only a
 	// PreviousComparer applies it, and any other mechanism delivers every object.
 	IgnoreUnchanged WatchUnchangedFunc
-	// Metadata is the object metadata carried alongside an identity re-delivery, read as WatchLiveOptions.Metadata
-	// is. A mechanism which resyncs by listing whole objects, as the SDK's own do, carries every key and leaves it
-	// unset.
-	Metadata WatchMetadata
+	// Metadata is WatchLiveOptions.Metadata for identity re-deliveries. A mechanism that resyncs by listing whole
+	// objects carries every key and leaves it unset.
+	Metadata MetadataSet
 }
 
 // SatisfiedBy reports whether a mechanism providing provided can serve handlers needing o. A channel the need leaves
@@ -132,7 +128,7 @@ func (o WatchOptions) RefusedDeliveries(provided WatchOptions) []string {
 type deliveryFloor struct {
 	detail   WatchDetail
 	sharded  bool
-	metadata WatchMetadata
+	metadata MetadataSet
 }
 
 // deliveryFloors reads each channel's floor off o: what o declared for it, or for a channel o leaves nil, what o
@@ -209,11 +205,11 @@ func (o WatchOptions) String() string {
 		metadataMark(resync.Metadata), ignoreMarks(resync.Ignore, resync.IgnoreUnchanged))
 }
 
-func unannounced(channel string, missing WatchMetadata) string {
+func unannounced(channel string, missing MetadataSet) string {
 	return fmt.Sprintf("%s deliveries which do not announce %s", channel, missing)
 }
 
-func metadataMark(metadata WatchMetadata) string {
+func metadataMark(metadata MetadataSet) string {
 	if metadata.IsZero() {
 		return ""
 	}
@@ -247,15 +243,19 @@ func (l WatchLiveOptions) detail() WatchDetail {
 	return l.Detail
 }
 
-// announces reports whether this channel's deliveries carry needed. A delivery carrying whole objects or whole
-// metadata carries every key; anything less — an identity delivery, or a detail this build does not recognize —
-// carries only what it announces.
-func (l WatchLiveOptions) announces(needed WatchMetadata) bool {
-	switch l.detail() {
+func (l WatchLiveOptions) announces(needed MetadataSet) bool {
+	return carriesKeys(l.detail(), l.Metadata, needed)
+}
+
+// carriesKeys reports whether deliveries at detail that announce announced carry needed. Whole objects and whole
+// metadata carry every key; anything less, including a detail this build does not recognize, carries only what it
+// announces.
+func carriesKeys(detail WatchDetail, announced, needed MetadataSet) bool {
+	switch detail {
 	case WatchDetailFullObject, WatchDetailMetadata:
 		return true
 	default:
-		return needed.SatisfiedBy(l.Metadata)
+		return needed.SatisfiedBy(announced)
 	}
 }
 
@@ -273,13 +273,8 @@ func (r WatchResyncOptions) detail() WatchDetail {
 	return r.Detail
 }
 
-func (r WatchResyncOptions) announces(needed WatchMetadata) bool {
-	switch r.detail() {
-	case WatchDetailFullObject, WatchDetailMetadata:
-		return true
-	default:
-		return needed.SatisfiedBy(r.Metadata)
-	}
+func (r WatchResyncOptions) announces(needed MetadataSet) bool {
+	return carriesKeys(r.detail(), r.Metadata, needed)
 }
 
 func (r WatchResyncOptions) distribution() WatchDistribution {
