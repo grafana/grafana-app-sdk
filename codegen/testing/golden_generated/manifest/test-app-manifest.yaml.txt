@@ -222,8 +222,7 @@ spec:
         metadata:
           annotations:
           - testapp.ext.grafana.app/paused
-          finalizers:
-          - testapp.ext.grafana.app/finalizer
+          finalizers: true
           labels:
           - app
     name: v1

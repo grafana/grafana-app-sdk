@@ -439,8 +439,8 @@ type AppManifestManifestVersionKindWatchMetadata struct {
 	Labels []string `json:"labels,omitempty"`
 	// annotations are the metadata.annotations keys to announce.
 	Annotations []string `json:"annotations,omitempty"`
-	// finalizers are the metadata.finalizers values to announce.
-	Finalizers []string `json:"finalizers,omitempty"`
+	// finalizers announces the object's whole finalizer list.
+	Finalizers *bool `json:"finalizers,omitempty"`
 }
 
 // NewAppManifestManifestVersionKindWatchMetadata creates a new AppManifestManifestVersionKindWatchMetadata object.

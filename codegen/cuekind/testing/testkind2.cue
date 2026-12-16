@@ -30,7 +30,7 @@ testKind2: {
 				metadata: {
 					labels: ["app"]
 					annotations: ["testapp.ext.grafana.app/paused"]
-					finalizers: ["testapp.ext.grafana.app/finalizer"]
+					finalizers: true
 				}
 			}
 			schema: {

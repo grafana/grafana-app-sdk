@@ -20,7 +20,7 @@ func TestManifestData_WatchMetadata(t *testing.T) {
 			{Name: "v1", Kinds: []ManifestVersionKind{
 				{Kind: "Foo", Plural: "Foos", Resource: "foos", Watch: watchMetadata(&ManifestVersionKindWatchMetadata{
 					Labels:     []string{"app"},
-					Finalizers: []string{"watchapp.grafana.app/finalizer"},
+					Finalizers: true,
 				})},
 				{Kind: "Undeclared", Plural: "Undeclareds", Resource: "undeclareds"},
 			}},
@@ -29,7 +29,6 @@ func TestManifestData_WatchMetadata(t *testing.T) {
 					// "app" repeats across versions and must not be duplicated.
 					Labels:      []string{"app", "tier"},
 					Annotations: []string{"watchapp.grafana.app/paused"},
-					Finalizers:  []string{"watchapp.grafana.app/finalizer"},
 				})},
 			}},
 		},
@@ -41,7 +40,7 @@ func TestManifestData_WatchMetadata(t *testing.T) {
 	assert.Equal(t, ManifestVersionKindWatchMetadata{
 		Labels:      []string{"app", "tier"},
 		Annotations: []string{"watchapp.grafana.app/paused"},
-		Finalizers:  []string{"watchapp.grafana.app/finalizer"},
+		Finalizers:  true,
 	}, got[schema.GroupResource{Group: "watchapp.ext.grafana.app", Resource: "foos"}])
 }
 
