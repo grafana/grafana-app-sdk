@@ -242,10 +242,10 @@ type AppInformerConfig struct {
 	// It receives each kind's needs in InformerOptions.WatchNeeds. Use operator.NewSelectingInformerSupplier to choose
 	// a watch mechanism for each kind.
 	InformerSupplier InformerSupplier
-	// InformerSelector supplies the fallback flag along with the informer. When set, it takes precedence over
-	// InformerSupplier. Use operator.NewInformerSelector to include fallback status in selection reports.
+	// InformerSelector creates informers like InformerSupplier, and also reports whether each one is the fallback.
+	// If set, it is used instead of InformerSupplier. Use operator.NewInformerSelector.
 	InformerSelector operator.InformerSelector
-	// OnInformerSelected reports the selected informer after the app registers it.
+	// OnInformerSelected, if set, is called for each kind with the selected informer, after the app registers it.
 	OnInformerSelected func(operator.InformerSelection)
 	// RetryProcessorConfig enables the concurrent retry processor when non-nil.
 	// When set, a RetryProcessor is created and its Prometheus metrics are included in PrometheusCollectors().

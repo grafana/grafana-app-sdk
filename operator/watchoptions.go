@@ -49,8 +49,9 @@ type WatchResyncOptions struct {
 	// ListPageSize is how many objects to read per page when a mechanism lists objects from the API. Zero uses
 	// InformerOptions.WatchListPageSize. It is a request: a mechanism that does not list ignores it.
 	ListPageSize int64
-	// Ignore can leave an object out of a resync, based on the current object. A mechanism can ignore this field and
-	// deliver the object anyway.
+	// Ignore can leave an object out of a resync, based on the current object. NewPeriodicList and
+	// NewStreamingPeriodicList apply it for plain handlers. Other mechanisms can ignore this field and deliver the
+	// object anyway.
 	Ignore WatchIgnoreFunc
 	// IgnoreUnchanged can leave an object out of a resync when it is unchanged since its last delivery. Leave it nil
 	// if your handlers use the resync to repair drift. Only a PreviousComparer applies it. Other mechanisms deliver
