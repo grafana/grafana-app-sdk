@@ -257,8 +257,6 @@ func (b *BusInformerWithRecovery) initialList(ctx context.Context) error {
 			}
 			close(b.synced)
 			return nil
-		case subscriptionRejected(err):
-			return err
 		case ctx.Err() != nil:
 			return ctx.Err()
 		}
@@ -287,8 +285,6 @@ func (b *BusInformerWithRecovery) watch(ctx context.Context) error {
 		switch {
 		case ctx.Err() != nil:
 			return ctx.Err()
-		case subscriptionRejected(err):
-			return err
 		case err != nil:
 			b.reportError(ctx, err)
 			delay = busRetryInterval

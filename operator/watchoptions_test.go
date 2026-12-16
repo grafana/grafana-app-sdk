@@ -623,6 +623,110 @@ func TestNewSelectingInformerSupplier_nilFallback(t *testing.T) {
 	assert.Contains(t, err.Error(), "no fallback supplier")
 }
 
+func TestNewSelectingInformerSupplier_fallbackPreservesInformer(t *testing.T) {
+	fallback, err := NewConcurrentInformerFromOptions(&instrumentedInformer{}, InformerOptions{})
+	require.NoError(t, err)
+	buildFallback := func(resource.Kind, resource.ClientGenerator, InformerOptions) (Informer, error) {
+		return fallback, nil
+	}
+
+	plain := NewSelectingInformerSupplier(buildFallback)
+	informer, err := plain(untypedKind, nil, InformerOptions{})
+	require.NoError(t, err)
+	require.Same(t, fallback, informer)
+
+	selectInformer := NewInformerSelector(buildFallback)
+	choice, err := selectInformer(untypedKind, nil, InformerOptions{})
+	require.NoError(t, err)
+	require.Same(t, fallback, choice.Informer)
+	assert.Equal(t, new(true), choice.Fallback)
+}
+
+func TestBuildInformerRejectsInsufficientFallback(t *testing.T) {
+	fallback := &optionedInformer{options: WatchOptions{
+		Live: &WatchLiveOptions{Detail: WatchDetailIdentity},
+	}}
+	supplier := NewSelectingInformerSupplier(func(resource.Kind, resource.ClientGenerator, InformerOptions) (Informer, error) {
+		return fallback, nil
+	})
+	needs := WatchOptions{Live: &WatchLiveOptions{Detail: WatchDetailFullObject}}
+	nested := NewSelectingInformerSupplier(nil, NewInformerMechanism(needs, supplier))
+
+	for _, tt := range []struct {
+		name     string
+		supplier InformerSupplier
+	}{
+		{name: "direct fallback", supplier: supplier},
+		{name: "outer selector advertises full objects", supplier: nested},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			reported := false
+			built, err := BuildInformer(InformerRequest{
+				Kind:               untypedKind,
+				Supplier:           tt.supplier,
+				Options:            InformerOptions{WatchNeeds: needs},
+				OnInformerSelected: func(InformerSelection) { reported = true },
+			})
+			require.ErrorContains(t, err, `Live deliveries carrying less than "full-object"`)
+			assert.Nil(t, built)
+			assert.False(t, reported)
+		})
+	}
+}
+
+func TestBuildInformerReportsOnlyTheOuterBuild(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		detail   WatchDetail
+		fallback bool
+	}{
+		{name: "accepted", detail: WatchDetailFullObject},
+		{name: "accepted fallback", detail: WatchDetailFullObject, fallback: true},
+		{name: "rejected", detail: WatchDetailIdentity},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			provides := WatchOptions{Live: &WatchLiveOptions{Detail: tt.detail}}
+			inner := &optionedInformer{options: provides}
+			buildInner := func(resource.Kind, resource.ClientGenerator, InformerOptions) (Informer, error) {
+				return inner, nil
+			}
+			var selections []InformerSelection
+			built, err := BuildInformer(InformerRequest{
+				Kind:    untypedKind,
+				Options: InformerOptions{WatchNeeds: WatchOptions{Live: &WatchLiveOptions{Detail: WatchDetailFullObject}}},
+				OnInformerSelected: func(selection InformerSelection) {
+					selections = append(selections, selection)
+				},
+				Selector: func(kind resource.Kind, clients resource.ClientGenerator, opts InformerOptions) (InformerChoice, error) {
+					opts.WatchNeeds = provides
+					nested := InformerRequest{Kind: kind, Clients: clients, Options: opts, Supplier: buildInner}
+					if tt.fallback {
+						nested.Selector = NewInformerSelector(buildInner)
+						return BuildInformerWithSelection(nested)
+					}
+					informer, err := BuildInformer(nested)
+					return InformerChoice{Informer: informer}, err
+				},
+			})
+			if tt.detail == WatchDetailIdentity {
+				require.ErrorContains(t, err, `Live deliveries carrying less than "full-object"`)
+				assert.Nil(t, built)
+				assert.Empty(t, selections)
+				return
+			}
+			require.NoError(t, err)
+			assert.Same(t, inner, built)
+			var fallback *bool
+			if tt.fallback {
+				fallback = new(true)
+			}
+			assert.Equal(t, []InformerSelection{{
+				Kind: untypedKind.GroupVersionKind(), Mechanism: "custom", Fallback: fallback,
+			}}, selections)
+		})
+	}
+}
+
 func TestInformerWithWatchOptions_wrappingAStockInformer(t *testing.T) {
 	// A mechanism which builds on top of a stock informer: the one underneath says it carries whole objects, the
 	// mechanism says its own deliveries carry identities. The mechanism is what was selected on, so it wins.
@@ -632,6 +736,7 @@ func TestInformerWithWatchOptions_wrappingAStockInformer(t *testing.T) {
 
 	provides := WatchOptions{Live: &WatchLiveOptions{Detail: WatchDetailIdentity}}
 	built := InformerWithWatchOptions(&wrappingInformer{wrapped: stock}, provides)
+	assert.Equal(t, "custom", informerMechanismName(built))
 
 	options, stated := InformerWatchOptions(built)
 	require.True(t, stated)

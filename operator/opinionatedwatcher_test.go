@@ -652,6 +652,40 @@ func TestOpinionatedWatcher_Update(t *testing.T) {
 		require.Equal(t, []string{o.addPendingFinalizer}, item.GetFinalizers(), "the LIST object stays unchanged")
 	})
 
+	t.Run("missing finalizers on update adds permanent finalizer", func(t *testing.T) {
+		old := schema.ZeroValue()
+		old.SetGeneration(1)
+		updated := schema.ZeroValue()
+		updated.SetGeneration(2)
+
+		addCalled := false
+		o.AddFunc = func(_ context.Context, object resource.Object) error {
+			addCalled = true
+			assert.Equal(t, updated, object)
+			return nil
+		}
+		o.UpdateFunc = func(_ context.Context, _, _ resource.Object) error {
+			return nil
+		}
+		o.DeleteFunc = func(_ context.Context, _ resource.Object) error {
+			assert.Fail(t, "delete should not be called")
+			return nil
+		}
+		var gotPatch *resource.PatchRequest
+		client.PatchIntoFunc = func(_ context.Context, _ resource.Identifier, req resource.PatchRequest, _ resource.PatchOptions, _ resource.Object) error {
+			gotPatch = &req
+			return nil
+		}
+
+		require.NoError(t, o.Update(t.Context(), old, updated))
+		assert.True(t, addCalled)
+		require.NotNil(t, gotPatch)
+		require.Len(t, gotPatch.Operations, 2)
+		assert.Equal(t, resource.PatchOpAdd, gotPatch.Operations[0].Operation)
+		assert.Equal(t, "/metadata/finalizers", gotPatch.Operations[0].Path)
+		assert.Equal(t, []string{o.finalizer}, gotPatch.Operations[0].Value)
+	})
+
 	t.Run("update", func(t *testing.T) {
 		obj := schema.ZeroValue()
 		obj.SetFinalizers([]string{o.finalizer})

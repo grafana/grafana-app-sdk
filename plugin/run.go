@@ -30,8 +30,9 @@ import (
 // The plugin SDK authenticates plugin protocol v2 and v3 requests (see
 // backend.Manage) with the authenticator from WithAuthenticator or, without
 // one, from GF_JWKS_URL or GF_JWKS. Tokens must have the plugin ID or the manifest's
-// API group as an audience. If neither is available, every plugin protocol v3
-// request is rejected, unless authentication is skipped for local development
+// API group as an audience. If neither is available, plugin protocol v3 requests
+// other than CollectMetrics are rejected, unless authentication is skipped
+// for local development
 // with WithInsecureSkipAuthentication or GF_PLUGIN_INSECURE_SKIP_AUTHENTICATION=true,
 // which Grafana sets from insecure_skip_authentication = true in the plugin's
 // [plugin.<id>] settings. The plugin still starts, so a host that sends it no
@@ -71,6 +72,10 @@ import (
 //
 //	GF_APP_TARGET=none ./my-plugin       # serves the API only
 //	GF_APP_TARGET=informers ./my-plugin  # also runs the informers (reconcilers and watchers)
+//
+// Apps implementing the protocol v3 DataServiceServer or DiagnosticsServiceServer
+// interfaces are registered automatically. Data queries and health checks are
+// authenticated; process-wide CollectMetrics calls require no authentication.
 //
 // simple.App registers its informers as "informers". Any other name is one the
 // App registered itself, for example with AddNamedRunnable("my-task", runnable),

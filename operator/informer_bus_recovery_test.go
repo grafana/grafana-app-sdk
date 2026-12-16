@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/grafana/grafana-app-sdk/resource"
@@ -168,6 +169,69 @@ func TestBusRecoveryDegradedStartAndReconnect(t *testing.T) {
 		require.NoError(t, <-done)
 		require.True(t, recovered.closed)
 	})
+}
+
+func TestBusRecoveryRetriesListAuthorizationErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		initial bool
+		err     error
+	}{
+		{name: "unauthorized at startup", initial: true, err: apierrors.NewUnauthorized("token expired")},
+		{name: "forbidden during catch-up", err: apierrors.NewForbidden(
+			schema.GroupResource{Group: listerTestKind.Group(), Resource: listerTestKind.Plural()}, "", errors.New("access temporarily denied"),
+		)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				bus := &reconnectTestBus{}
+				type listResult struct {
+					items []resource.Object
+					err   error
+				}
+				results := make(chan listResult, 3)
+				if !tc.initial {
+					results <- listResult{}
+				}
+				results <- listResult{err: tc.err}
+				obj := listerObj("recovered")
+				obj.SetResourceVersion("100")
+				results <- listResult{items: []resource.Object{obj}}
+				reported := make(chan error, 1)
+				informer, err := NewBusInformerWithRecovery(listerTestKind, bus, listerFunc(func(ctx context.Context) ([]resource.Object, string, error) {
+					select {
+					case result := <-results:
+						return result.items, "100", result.err
+					case <-ctx.Done():
+						return nil, "", ctx.Err()
+					}
+				}), BusInformerOptions{ErrorHandler: func(_ context.Context, err error) {
+					reported <- err
+				}}, BusRecoveryOptions{ResyncInterval: time.Hour})
+				require.NoError(t, err)
+				deliveries := newReconnectDeliveries(t, informer)
+				done := make(chan error, 1)
+				go func() { done <- informer.Run(ctx) }()
+				defer func() {
+					cancel()
+					assert.NoError(t, <-done)
+				}()
+				synctest.Wait()
+				if !tc.initial {
+					require.NoError(t, informer.HealthCheck(ctx))
+					bus.config.OnReconnect()
+					synctest.Wait()
+				}
+				require.Len(t, reported, 1)
+				require.ErrorIs(t, <-reported, tc.err)
+
+				time.Sleep(2 * busRetryInterval)
+				deliveries.expect(t, reconnectDelivery{source: DeliveryRelist, name: "recovered", version: "100"})
+				require.NoError(t, informer.HealthCheck(ctx))
+			})
+		})
+	}
 }
 
 func TestBusRecoveryRejectsOpaqueListAndKeepsNumericWatermark(t *testing.T) {
