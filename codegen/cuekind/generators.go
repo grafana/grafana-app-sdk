@@ -69,6 +69,14 @@ func TypeScriptResourceGenerator() *codejen.JennyList[codegen.AppManifest] {
 	return g
 }
 
+// VersionOpenAPIGenerator returns a Generator which generates an OpenAPI document for each served version of a manifest,
+// describing the kinds' standard Kubernetes calls and the version's custom routes.
+func VersionOpenAPIGenerator() *codejen.JennyList[codegen.AppManifest] {
+	g := codejen.JennyListWithNamer(namerFuncManifest)
+	g.Append(&jennies.VersionOpenAPI{})
+	return g
+}
+
 // OperatorGenerator returns a Generator which will build out watcher boilerplate for each resource,
 // and a main func to run an operator for the watchers.
 func OperatorGenerator(projectRepo, codegenPath string, groupKinds bool) *codejen.JennyList[codegen.AppManifest] {

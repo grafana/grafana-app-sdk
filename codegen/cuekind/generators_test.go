@@ -1,6 +1,7 @@
 package cuekind
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/grafana/codejen"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -586,4 +588,72 @@ func testingCue(t *testing.T) *Cue {
 	root, err := LoadCue(os.DirFS("./testing"))
 	require.NoError(t, err)
 	return root
+}
+
+func TestVersionOpenAPI(t *testing.T) {
+	parser, err := NewParser(testingCue(t), true)
+	require.NoError(t, err)
+	t.Run("custom route named like a standard call", func(t *testing.T) {
+		// The integration fixture has a custom route with the operationId getFoo, as does the standard get of Foo
+		manifest, err := parser.ParseManifest("integrationManifest")
+		require.NoError(t, err)
+		_, err = (&jennies.VersionOpenAPI{}).Generate(manifest)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `operationId "getFoo"`)
+	})
+
+	manifest, err := parser.ParseManifest("versionOpenAPIManifest")
+	require.NoError(t, err)
+
+	files, err := (&jennies.VersionOpenAPI{}).Generate(manifest)
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	file := files[0]
+	assert.Equal(t, "versionopenapi.ext.grafana.app-v1.openapi.json", file.RelativePath)
+
+	goldenPath := filepath.Join("testing", "golden", file.RelativePath+".txt")
+	if os.Getenv("UPDATE_INTEGRATION_GOLDEN") == "1" {
+		require.NoError(t, os.WriteFile(goldenPath, file.Data, 0644))
+	}
+	golden, err := os.ReadFile(goldenPath)
+	require.NoError(t, err)
+	assert.Equal(t, string(golden), string(file.Data))
+
+	// The document is a valid OpenAPI document: every reference resolves
+	doc, err := openapi3.NewLoader().LoadFromData(file.Data)
+	require.NoError(t, err)
+	require.NoError(t, doc.Validate(context.Background()))
+	calls := make(map[string]string)
+	for path, item := range doc.Paths.Map() {
+		for method, op := range item.Operations() {
+			calls[op.OperationID] = method + " " + path
+		}
+	}
+
+	for id, call := range map[string]string{
+		// A namespaced kind has the standard calls, and calls for its status subresource
+		"listWidget":             "GET /namespaces/{namespace}/widgets",
+		"createWidget":           "POST /namespaces/{namespace}/widgets",
+		"deletecollectionWidget": "DELETE /namespaces/{namespace}/widgets",
+		"getWidget":              "GET /namespaces/{namespace}/widgets/{name}",
+		"replaceWidget":          "PUT /namespaces/{namespace}/widgets/{name}",
+		"updateWidget":           "PATCH /namespaces/{namespace}/widgets/{name}",
+		"deleteWidget":           "DELETE /namespaces/{namespace}/widgets/{name}",
+		"getWidgetStatus":        "GET /namespaces/{namespace}/widgets/{name}/status",
+		"replaceWidgetStatus":    "PUT /namespaces/{namespace}/widgets/{name}/status",
+		"updateWidgetStatus":     "PATCH /namespaces/{namespace}/widgets/{name}/status",
+		// A cluster-scoped kind has no namespace in its paths, and every kind has a status
+		"listGadget":      "GET /gadgets",
+		"getGadget":       "GET /gadgets/{name}",
+		"getGadgetStatus": "GET /gadgets/{name}/status",
+		// Custom routes of the kind and of the version
+		"createWidgetRotation": "POST /namespaces/{namespace}/widgets/{name}/rotate",
+		"getSummary":           "GET /namespaces/{namespace}/summary",
+	} {
+		assert.Equal(t, call, calls[id], id)
+	}
+	assert.Contains(t, doc.Components.Schemas, "Widget")
+	assert.Contains(t, doc.Components.Schemas, "WidgetList")
+	assert.Contains(t, doc.Components.Schemas, "Status")
+
 }
