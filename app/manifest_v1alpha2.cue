@@ -119,7 +119,7 @@ appManifestv1alpha2: appManifestKind & {
 			search?: #ManifestVersionKindSearch
 			// embed defines the embedding document independently of search fields.
 			embed?: #ManifestVersionKindEmbed
-			// watch declares what the platform should announce alongside each change to this kind.
+			// watch declares what this kind's change notifications carry.
 			watch?: #ManifestVersionKindWatch
 			// extensions declares how other Grafana features, such as provisioning, treat this kind.
 			extensions?: #ManifestVersionKindExtensions
@@ -136,20 +136,19 @@ appManifestv1alpha2: appManifestKind & {
 				[string]: _
 			}
 		}
-		// #ManifestVersionKindWatch declares what a kind's change notifications should carry.
-		// Experimental: this section may change in a minor release.
+		// #ManifestVersionKindWatch declares what a kind's change notifications carry. Experimental.
 		#ManifestVersionKindWatch: {
-			// metadata declares the object metadata this kind's change notifications should carry.
+			// metadata adds to the baseline every notification carries.
 			metadata?: #ManifestVersionKindWatchMetadata
 		}
-		// #ManifestVersionKindWatchMetadata lists the extra metadata keys a kind's change notifications carry on top
-		// of the baseline every kind sends. List the most important keys first: cropping drops keys from the end.
+		// #ManifestVersionKindWatchMetadata adds metadata to the baseline every notification carries. List keys
+		// most important first: an oversized notification is cropped from the end.
 		#ManifestVersionKindWatchMetadata: {
-			// labels are the metadata.labels keys to announce.
+			// labels are extra label keys to send.
 			labels?: [...string]
-			// annotations are the metadata.annotations keys to announce.
+			// annotations are extra annotation keys to send.
 			annotations?: [...string]
-			// finalizers announces the object's whole finalizer list.
+			// finalizers sends the whole finalizer list.
 			finalizers?: bool
 		}
 		// #ManifestVersionKindNamingStrategy declares what the name of an object of a kind means.

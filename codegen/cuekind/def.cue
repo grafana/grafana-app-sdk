@@ -370,25 +370,22 @@ SchemaWithOperatorState: Schema & {
 	labelPlural?: string
 }
 
-// #Watch declares what a kind's change notifications should carry.
-// Experimental: this section may change in a minor release.
+// #Watch declares what this kind's change notifications carry. Experimental.
 #Watch: {
-	// metadata is the allowlist of extra metadata keys announced with this kind's changes, on top of the baseline
-	// every kind sends. Every key costs payload size on every notification, so list only what handlers read.
+	// metadata adds to the baseline every notification carries.
 	metadata?: #WatchMetadata
 }
 
-// #WatchMetadata lists the extra metadata a kind's change notifications carry. The baseline is always sent and is
-// not listed here: namespace, name, resourceVersion, generation, creation and deletion timestamps, and the
-// grafana.app/folder, grafana.app/managedBy and grafana.app/managerId annotations.
-// List the most important keys first: a notification cropped to fit its size limit drops keys from the end.
+// #WatchMetadata adds metadata to the baseline every notification carries: namespace, name, resourceVersion,
+// generation, creation and deletion timestamps, and the grafana.app/folder, grafana.app/managedBy and
+// grafana.app/managerId annotations. Each key costs payload on every notification, so list only what handlers read,
+// most important first: an oversized notification is cropped from the end.
 #WatchMetadata: {
-	// labels are the metadata.labels keys to announce.
+	// labels are extra label keys to send.
 	labels?: [...string]
-	// annotations are the metadata.annotations keys to announce.
+	// annotations are extra annotation keys to send.
 	annotations?: [...string]
-	// finalizers announces the object's whole finalizer list. The deletion timestamp already shows that a delete is
-	// in progress, so most kinds leave this off.
+	// finalizers sends the whole finalizer list. Off by default: the deletion timestamp already marks a delete.
 	finalizers?: bool
 }
 
@@ -521,7 +518,7 @@ Kind: S={
 	search: #KindSearch
 	// embed defines the embedding document independently of search fields.
 	embed?: #KindEmbed
-	// watch declares what the platform should announce alongside each change to this kind.
+	// watch declares what this kind's change notifications carry.
 	watch?: #Watch
 	// extensions declares how other Grafana features, such as provisioning, treat this kind.
 	extensions?: #KindExtensions

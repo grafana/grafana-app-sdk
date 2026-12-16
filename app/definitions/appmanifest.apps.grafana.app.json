@@ -1210,24 +1210,24 @@
                                                                 "type": "boolean"
                                                             },
                                                             "watch": {
-                                                                "description": "#ManifestVersionKindWatch declares what a kind's change notifications should carry.\nExperimental: this section may change in a minor release.",
+                                                                "description": "#ManifestVersionKindWatch declares what a kind's change notifications carry. Experimental.",
                                                                 "properties": {
                                                                     "metadata": {
-                                                                        "description": "#ManifestVersionKindWatchMetadata lists the extra metadata keys a kind's change notifications carry on top\nof the baseline every kind sends. List the most important keys first: cropping drops keys from the end.",
+                                                                        "description": "#ManifestVersionKindWatchMetadata adds metadata to the baseline every notification carries. List keys\nmost important first: an oversized notification is cropped from the end.",
                                                                         "properties": {
                                                                             "annotations": {
-                                                                                "description": "annotations are the metadata.annotations keys to announce.",
+                                                                                "description": "annotations are extra annotation keys to send.",
                                                                                 "items": {
                                                                                     "type": "string"
                                                                                 },
                                                                                 "type": "array"
                                                                             },
                                                                             "finalizers": {
-                                                                                "description": "finalizers announces the object's whole finalizer list.",
+                                                                                "description": "finalizers sends the whole finalizer list.",
                                                                                 "type": "boolean"
                                                                             },
                                                                             "labels": {
-                                                                                "description": "labels are the metadata.labels keys to announce.",
+                                                                                "description": "labels are extra label keys to send.",
                                                                                 "items": {
                                                                                     "type": "string"
                                                                                 },
