@@ -142,8 +142,8 @@ appManifestv1alpha2: appManifestKind & {
 			// metadata declares the object metadata this kind's change notifications should carry.
 			metadata?: #ManifestVersionKindWatchMetadata
 		}
-		// #ManifestVersionKindWatchMetadata declares which parts of an object's metadata a kind's change
-		// notifications should carry, for a platform which can announce changes out of band of the watch.
+		// #ManifestVersionKindWatchMetadata lists the extra metadata keys a kind's change notifications carry on top
+		// of the baseline every kind sends. List the most important keys first: cropping drops keys from the end.
 		#ManifestVersionKindWatchMetadata: {
 			// labels are the metadata.labels keys to announce.
 			labels?: [...string]
@@ -151,12 +151,6 @@ appManifestv1alpha2: appManifestKind & {
 			annotations?: [...string]
 			// finalizers are the metadata.finalizers values to announce.
 			finalizers?: [...string]
-			// generation announces metadata.generation.
-			generation?: bool
-			// creationTimestamp announces metadata.creationTimestamp.
-			creationTimestamp?: bool
-			// deletionTimestamp announces metadata.deletionTimestamp.
-			deletionTimestamp?: bool
 		}
 		// #ManifestVersionKindNamingStrategy declares what the name of an object of a kind means.
 		#ManifestVersionKindNamingStrategy: {

@@ -157,8 +157,7 @@ type Watch struct {
 	Metadata *WatchMetadata `json:"metadata,omitempty"`
 }
 
-// WatchMetadata declares which parts of an object's metadata a kind's change notifications carry, where the platform
-// can announce changes out of band of the watch.
+// WatchMetadata lists the extra metadata keys a kind's change notifications carry on top of the baseline.
 type WatchMetadata struct {
 	// Labels are the metadata.labels keys to announce.
 	Labels []string `json:"labels,omitempty"`
@@ -166,12 +165,6 @@ type WatchMetadata struct {
 	Annotations []string `json:"annotations,omitempty"`
 	// Finalizers are the metadata.finalizers values to announce.
 	Finalizers []string `json:"finalizers,omitempty"`
-	// Generation announces metadata.generation.
-	Generation bool `json:"generation,omitempty"`
-	// CreationTimestamp announces metadata.creationTimestamp.
-	CreationTimestamp bool `json:"creationTimestamp,omitempty"`
-	// DeletionTimestamp announces metadata.deletionTimestamp.
-	DeletionTimestamp bool `json:"deletionTimestamp,omitempty"`
 }
 
 // EmbedField supplies text for the embedding document without exposing a search field.

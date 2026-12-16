@@ -431,8 +431,8 @@ func (AppManifestManifestVersionKindWatch) OpenAPIModelName() string {
 	return "com.github.grafana.grafana-app-sdk.app.appmanifest.v1alpha2.AppManifestManifestVersionKindWatch"
 }
 
-// #ManifestVersionKindWatchMetadata declares which parts of an object's metadata a kind's change
-// notifications should carry, for a platform which can announce changes out of band of the watch.
+// #ManifestVersionKindWatchMetadata lists the extra metadata keys a kind's change notifications carry on top
+// of the baseline every kind sends. List the most important keys first: cropping drops keys from the end.
 // +k8s:openapi-gen=true
 type AppManifestManifestVersionKindWatchMetadata struct {
 	// labels are the metadata.labels keys to announce.
@@ -441,12 +441,6 @@ type AppManifestManifestVersionKindWatchMetadata struct {
 	Annotations []string `json:"annotations,omitempty"`
 	// finalizers are the metadata.finalizers values to announce.
 	Finalizers []string `json:"finalizers,omitempty"`
-	// generation announces metadata.generation.
-	Generation *bool `json:"generation,omitempty"`
-	// creationTimestamp announces metadata.creationTimestamp.
-	CreationTimestamp *bool `json:"creationTimestamp,omitempty"`
-	// deletionTimestamp announces metadata.deletionTimestamp.
-	DeletionTimestamp *bool `json:"deletionTimestamp,omitempty"`
 }
 
 // NewAppManifestManifestVersionKindWatchMetadata creates a new AppManifestManifestVersionKindWatchMetadata object.

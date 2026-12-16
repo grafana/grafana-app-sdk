@@ -676,12 +676,9 @@ func processKindVersion(vk codegen.VersionedKind, version string, includeSchema 
 		mver.Watch = &app.ManifestVersionKindWatch{}
 		if md := vk.Watch.Metadata; md != nil {
 			mver.Watch.Metadata = &app.ManifestVersionKindWatchMetadata{
-				Labels:            md.Labels,
-				Annotations:       md.Annotations,
-				Finalizers:        md.Finalizers,
-				Generation:        md.Generation,
-				CreationTimestamp: md.CreationTimestamp,
-				DeletionTimestamp: md.DeletionTimestamp,
+				Labels:      md.Labels,
+				Annotations: md.Annotations,
+				Finalizers:  md.Finalizers,
 			}
 		}
 	}

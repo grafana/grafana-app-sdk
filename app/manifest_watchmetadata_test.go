@@ -21,17 +21,15 @@ func TestManifestData_WatchMetadata(t *testing.T) {
 				{Kind: "Foo", Plural: "Foos", Resource: "foos", Watch: watchMetadata(&ManifestVersionKindWatchMetadata{
 					Labels:     []string{"app"},
 					Finalizers: []string{"watchapp.grafana.app/finalizer"},
-					Generation: true,
 				})},
 				{Kind: "Undeclared", Plural: "Undeclareds", Resource: "undeclareds"},
 			}},
 			{Name: "v2", Kinds: []ManifestVersionKind{
 				{Kind: "Foo", Plural: "Foos", Resource: "foos", Watch: watchMetadata(&ManifestVersionKindWatchMetadata{
 					// "app" repeats across versions and must not be duplicated.
-					Labels:            []string{"app", "tier"},
-					Annotations:       []string{"watchapp.grafana.app/paused"},
-					Finalizers:        []string{"watchapp.grafana.app/finalizer"},
-					DeletionTimestamp: true,
+					Labels:      []string{"app", "tier"},
+					Annotations: []string{"watchapp.grafana.app/paused"},
+					Finalizers:  []string{"watchapp.grafana.app/finalizer"},
 				})},
 			}},
 		},
@@ -41,11 +39,9 @@ func TestManifestData_WatchMetadata(t *testing.T) {
 
 	assert.Len(t, got, 1, "a kind which declares nothing is absent")
 	assert.Equal(t, ManifestVersionKindWatchMetadata{
-		Labels:            []string{"app", "tier"},
-		Annotations:       []string{"watchapp.grafana.app/paused"},
-		Finalizers:        []string{"watchapp.grafana.app/finalizer"},
-		Generation:        true,
-		DeletionTimestamp: true,
+		Labels:      []string{"app", "tier"},
+		Annotations: []string{"watchapp.grafana.app/paused"},
+		Finalizers:  []string{"watchapp.grafana.app/finalizer"},
 	}, got[schema.GroupResource{Group: "watchapp.ext.grafana.app", Resource: "foos"}])
 }
 

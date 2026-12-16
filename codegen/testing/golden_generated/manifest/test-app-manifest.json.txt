@@ -249,9 +249,7 @@
                                 ],
                                 "finalizers": [
                                     "testapp.ext.grafana.app/finalizer"
-                                ],
-                                "generation": true,
-                                "deletionTimestamp": true
+                                ]
                             }
                         },
                         "extensions": {

@@ -1213,7 +1213,7 @@
                                                                 "description": "#ManifestVersionKindWatch declares what a kind's change notifications should carry.\nExperimental: this section may change in a minor release.",
                                                                 "properties": {
                                                                     "metadata": {
-                                                                        "description": "#ManifestVersionKindWatchMetadata declares which parts of an object's metadata a kind's change\nnotifications should carry, for a platform which can announce changes out of band of the watch.",
+                                                                        "description": "#ManifestVersionKindWatchMetadata lists the extra metadata keys a kind's change notifications carry on top\nof the baseline every kind sends. List the most important keys first: cropping drops keys from the end.",
                                                                         "properties": {
                                                                             "annotations": {
                                                                                 "description": "annotations are the metadata.annotations keys to announce.",
@@ -1222,24 +1222,12 @@
                                                                                 },
                                                                                 "type": "array"
                                                                             },
-                                                                            "creationTimestamp": {
-                                                                                "description": "creationTimestamp announces metadata.creationTimestamp.",
-                                                                                "type": "boolean"
-                                                                            },
-                                                                            "deletionTimestamp": {
-                                                                                "description": "deletionTimestamp announces metadata.deletionTimestamp.",
-                                                                                "type": "boolean"
-                                                                            },
                                                                             "finalizers": {
                                                                                 "description": "finalizers are the metadata.finalizers values to announce.",
                                                                                 "items": {
                                                                                     "type": "string"
                                                                                 },
                                                                                 "type": "array"
-                                                                            },
-                                                                            "generation": {
-                                                                                "description": "generation announces metadata.generation.",
-                                                                                "type": "boolean"
                                                                             },
                                                                             "labels": {
                                                                                 "description": "labels are the metadata.labels keys to announce.",

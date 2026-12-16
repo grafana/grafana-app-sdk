@@ -690,11 +690,12 @@ type ManifestVersionKindWatch struct {
 	Metadata *ManifestVersionKindWatchMetadata `json:"metadata,omitempty" yaml:"metadata,omitempty"`
 }
 
-// ManifestVersionKindWatchMetadata is the allowlist of object metadata announced with a kind's changes, for a platform
-// which can announce changes out of band of the watch. The kind's owner sets it: the default is nothing, and every key
-// costs payload size on every notification, so it names what the handlers read rather than the whole object.
+// ManifestVersionKindWatchMetadata is the allowlist of extra metadata keys announced with a kind's changes, on top of
+// the baseline every kind sends (identity, resourceVersion, generation, creation and deletion timestamps). Every key
+// costs payload size on every notification, so list only what handlers read.
 //
-// It is a request, not a guarantee: a platform which announces no metadata ignores it.
+// List the most important keys first: a platform that must crop a notification to fit its size limit drops keys
+// from the end, and a consumer reads a cropped key as unknown.
 type ManifestVersionKindWatchMetadata struct {
 	// Labels are the metadata.labels keys to announce.
 	Labels []string `json:"labels,omitempty" yaml:"labels,omitempty"`
@@ -703,12 +704,6 @@ type ManifestVersionKindWatchMetadata struct {
 	// Finalizers are the metadata.finalizers values to announce. An app whose reconciler is opinionated announces
 	// its own finalizer here, so that a delete in progress can be told from a fresh object without a read.
 	Finalizers []string `json:"finalizers,omitempty" yaml:"finalizers,omitempty"`
-	// Generation announces metadata.generation, which tells a spec change from a subresource one.
-	Generation bool `json:"generation,omitempty" yaml:"generation,omitempty"`
-	// CreationTimestamp announces metadata.creationTimestamp.
-	CreationTimestamp bool `json:"creationTimestamp,omitempty" yaml:"creationTimestamp,omitempty"`
-	// DeletionTimestamp announces metadata.deletionTimestamp, which makes a delete in progress visible.
-	DeletionTimestamp bool `json:"deletionTimestamp,omitempty" yaml:"deletionTimestamp,omitempty"`
 }
 
 // WatchMetadata returns the metadata each of the app's resources declares its change notifications should carry,
@@ -729,9 +724,6 @@ func (m ManifestData) WatchMetadata() map[schema.GroupResource]ManifestVersionKi
 			merged.Labels = appendUnique(merged.Labels, kind.Watch.Metadata.Labels)
 			merged.Annotations = appendUnique(merged.Annotations, kind.Watch.Metadata.Annotations)
 			merged.Finalizers = appendUnique(merged.Finalizers, kind.Watch.Metadata.Finalizers)
-			merged.Generation = merged.Generation || kind.Watch.Metadata.Generation
-			merged.CreationTimestamp = merged.CreationTimestamp || kind.Watch.Metadata.CreationTimestamp
-			merged.DeletionTimestamp = merged.DeletionTimestamp || kind.Watch.Metadata.DeletionTimestamp
 			out[gr] = merged
 		}
 	}
