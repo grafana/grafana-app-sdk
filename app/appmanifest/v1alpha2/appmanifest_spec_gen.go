@@ -96,7 +96,7 @@ type AppManifestManifestVersionKind struct {
 	Search *AppManifestManifestVersionKindSearch `json:"search,omitempty"`
 	// embed defines the embedding document independently of search fields.
 	Embed *AppManifestManifestVersionKindEmbed `json:"embed,omitempty"`
-	// watch declares what the platform should announce alongside each change to this kind.
+	// watch declares what this kind's change notifications carry.
 	Watch *AppManifestManifestVersionKindWatch `json:"watch,omitempty"`
 	// extensions declares how other Grafana features, such as provisioning, treat this kind.
 	Extensions *AppManifestManifestVersionKindExtensions `json:"extensions,omitempty"`
@@ -413,11 +413,10 @@ func (AppManifestManifestVersionKindEmbedField) OpenAPIModelName() string {
 	return "com.github.grafana.grafana-app-sdk.app.appmanifest.v1alpha2.AppManifestManifestVersionKindEmbedField"
 }
 
-// #ManifestVersionKindWatch declares what a kind's change notifications should carry.
-// Experimental: this section may change in a minor release.
+// #ManifestVersionKindWatch declares what a kind's change notifications carry. Experimental.
 // +k8s:openapi-gen=true
 type AppManifestManifestVersionKindWatch struct {
-	// metadata declares the object metadata this kind's change notifications should carry.
+	// metadata adds to the baseline every notification carries.
 	Metadata *AppManifestManifestVersionKindWatchMetadata `json:"metadata,omitempty"`
 }
 
@@ -431,15 +430,15 @@ func (AppManifestManifestVersionKindWatch) OpenAPIModelName() string {
 	return "com.github.grafana.grafana-app-sdk.app.appmanifest.v1alpha2.AppManifestManifestVersionKindWatch"
 }
 
-// #ManifestVersionKindWatchMetadata lists the extra metadata keys a kind's change notifications carry on top
-// of the baseline every kind sends. List the most important keys first: cropping drops keys from the end.
+// #ManifestVersionKindWatchMetadata adds metadata to the baseline every notification carries. List keys
+// most important first: an oversized notification is cropped from the end.
 // +k8s:openapi-gen=true
 type AppManifestManifestVersionKindWatchMetadata struct {
-	// labels are the metadata.labels keys to announce.
+	// labels are extra label keys to send.
 	Labels []string `json:"labels,omitempty"`
-	// annotations are the metadata.annotations keys to announce.
+	// annotations are extra annotation keys to send.
 	Annotations []string `json:"annotations,omitempty"`
-	// finalizers announces the object's whole finalizer list.
+	// finalizers sends the whole finalizer list.
 	Finalizers *bool `json:"finalizers,omitempty"`
 }
 

@@ -676,43 +676,35 @@ type ManifestVersionKind struct {
 	Search *ManifestVersionKindSearch `json:"search,omitempty" yaml:"search,omitempty"`
 	// Embed defines the embedding document independently of search fields.
 	Embed *ManifestVersionKindEmbed `json:"embed,omitempty" yaml:"embed,omitempty"`
-	// Watch declares what the platform should announce alongside each change to this kind.
+	// Watch declares what this kind's change notifications carry.
 	Watch *ManifestVersionKindWatch `json:"watch,omitempty" yaml:"watch,omitempty"`
 	// Extensions declares how other Grafana features, such as provisioning and user interfaces, treat this kind.
 	Extensions *ManifestVersionKindExtensions `json:"extensions,omitempty" yaml:"extensions,omitempty"`
 }
 
-// ManifestVersionKindWatch declares what the platform should announce alongside each change to a kind.
+// ManifestVersionKindWatch declares what a kind's change notifications carry.
 //
-// Experimental: the watch section and everything which reads it may change in a minor release.
+// Experimental: this section may change in a minor release.
 type ManifestVersionKindWatch struct {
-	// Metadata declares which parts of an object's metadata the change notifications should carry.
+	// Metadata adds to the baseline every notification carries.
 	Metadata *ManifestVersionKindWatchMetadata `json:"metadata,omitempty" yaml:"metadata,omitempty"`
 }
 
-// ManifestVersionKindWatchMetadata is the allowlist of extra metadata announced with a kind's changes. Every kind
-// already sends a baseline: namespace, name, resourceVersion, generation, creation and deletion timestamps, and the
-// grafana.app/folder, grafana.app/managedBy and grafana.app/managerId annotations. List only extra keys that
-// handlers read, since each one costs payload size on every notification.
-//
-// List the most important keys first: a platform that must crop a notification to fit its size limit drops keys
-// from the end, and a consumer reads a cropped key as unknown.
+// ManifestVersionKindWatchMetadata adds metadata to the baseline every notification carries: namespace, name,
+// resourceVersion, generation, creation and deletion timestamps, and the grafana.app/folder, grafana.app/managedBy
+// and grafana.app/managerId annotations. Each key costs payload on every notification, so list only what handlers
+// read, most important first: an oversized notification is cropped from the end, and a cropped key reads as unknown.
 type ManifestVersionKindWatchMetadata struct {
-	// Labels are the metadata.labels keys to announce.
+	// Labels are extra label keys to send.
 	Labels []string `json:"labels,omitempty" yaml:"labels,omitempty"`
-	// Annotations are the metadata.annotations keys to announce.
+	// Annotations are extra annotation keys to send.
 	Annotations []string `json:"annotations,omitempty" yaml:"annotations,omitempty"`
-	// Finalizers announces the object's whole finalizer list. The deletion timestamp in the baseline already shows
-	// that a delete is in progress, so most kinds leave this off.
+	// Finalizers sends the whole finalizer list. Off by default: the deletion timestamp already marks a delete.
 	Finalizers bool `json:"finalizers,omitempty" yaml:"finalizers,omitempty"`
 }
 
-// WatchMetadata returns the metadata each of the app's resources declares its change notifications should carry,
-// keyed by resource so that a platform can register it without walking versions itself.
-//
-// A kind's versions are unioned rather than required to match: announcing a key no version reads costs only payload
-// size, while missing one a version does read is a correctness problem. Resources which declare nothing are absent
-// from the map.
+// WatchMetadata returns each resource's watch metadata, unioned across versions, so a platform can register it
+// per resource. Resources that declare none are absent.
 func (m ManifestData) WatchMetadata() map[schema.GroupResource]ManifestVersionKindWatchMetadata {
 	out := map[schema.GroupResource]ManifestVersionKindWatchMetadata{}
 	for _, version := range m.Versions {

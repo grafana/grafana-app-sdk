@@ -151,19 +151,19 @@ type KindEmbed struct {
 	Fields []EmbedField `json:"fields"`
 }
 
-// Watch declares what a kind's change notifications should carry.
+// Watch declares what a kind's change notifications carry.
 type Watch struct {
-	// Metadata declares the object metadata this kind's change notifications should carry.
+	// Metadata adds to the baseline every notification carries.
 	Metadata *WatchMetadata `json:"metadata,omitempty"`
 }
 
-// WatchMetadata lists the extra metadata keys a kind's change notifications carry on top of the baseline.
+// WatchMetadata adds metadata to the baseline a kind's change notifications carry.
 type WatchMetadata struct {
-	// Labels are the metadata.labels keys to announce.
+	// Labels are extra label keys to send.
 	Labels []string `json:"labels,omitempty"`
-	// Annotations are the metadata.annotations keys to announce.
+	// Annotations are extra annotation keys to send.
 	Annotations []string `json:"annotations,omitempty"`
-	// Finalizers announces the object's whole finalizer list.
+	// Finalizers sends the whole finalizer list.
 	Finalizers bool `json:"finalizers,omitempty"`
 }
 
