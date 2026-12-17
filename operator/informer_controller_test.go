@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -556,92 +557,54 @@ func TestInformerController_Run_WithWatcherAndReconciler(t *testing.T) {
 		assert.Equal(t, 2, reconcileCalls)
 	})
 
-	t.Run("reconciler error, one retry", func(t *testing.T) {
-		kind := "foo"
-		addCalls := 0
-		reconcileCalls := 0
-		inf := &testInformer{}
-		c := NewInformerController(InformerControllerConfig{})
-		c.RetryPolicy = func(err error, attempt int) (bool, time.Duration) {
-			if attempt > 1 {
-				return false, 0
-			}
-			return true, time.Millisecond * 50
-		}
-		c.retryTickerInterval = time.Millisecond * 50
-		wg := sync.WaitGroup{}
-		wg.Add(2)
-		c.AddWatcher(&SimpleWatcher{
-			AddFunc: func(ctx context.Context, object resource.Object) error {
-				addCalls++
-				return nil
-			},
-		}, kind)
-		c.AddReconciler(&SimpleReconciler{
-			ReconcileFunc: func(ctx context.Context, request ReconcileRequest) (ReconcileResult, error) {
-				reconcileCalls++
-				wg.Done()
-				return ReconcileResult{}, errors.New("I AM ERROR")
-			},
-		}, kind)
-		c.AddInformer(inf, kind)
-
-		// Run
-		ctx, cancel := context.WithCancel(context.Background())
-		go c.Run(ctx)
-		inf.FireAdd(context.Background(), emptyObject)
-		wg.Wait()
-		cancel()
-		assert.Equal(t, 1, addCalls)
-		assert.Equal(t, 2, reconcileCalls)
-	})
-
-	t.Run("reconciler and watcher errors, one retry", func(t *testing.T) {
-		kind := "foo"
-		addCalls := 0
-		reconcileCalls := 0
-		inf := &testInformer{}
-		c := NewInformerController(InformerControllerConfig{})
-		c.RetryPolicy = func(err error, attempt int) (bool, time.Duration) {
-			if attempt > 1 {
-				return false, 0
-			}
-			return true, time.Millisecond * 50
-		}
-		c.retryTickerInterval = time.Millisecond * 50
-		wg := sync.WaitGroup{}
-		wg.Add(4)
-		c.AddWatcher(&SimpleWatcher{
-			AddFunc: func(ctx context.Context, object resource.Object) error {
-				addCalls++
-				if addCalls >= 3 {
-					t.Fatal("Add should only be retried once based on the RetryPolicy")
+	for _, tt := range []struct {
+		name         string
+		watcherError error
+		wantAddCalls int
+	}{
+		{name: "reconciler error, one retry", wantAddCalls: 1},
+		{name: "reconciler and watcher errors, one retry", watcherError: errors.New("watcher error"), wantAddCalls: 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				kind := "foo"
+				addCalls := 0
+				reconcileCalls := 0
+				inf := &testInformer{}
+				c := NewInformerController(InformerControllerConfig{})
+				c.RetryPolicy = func(err error, attempt int) (bool, time.Duration) {
+					// Attempt zero schedules the first retry; attempt one must stop.
+					return attempt < 1, 50 * time.Millisecond
 				}
-				wg.Done()
-				return errors.New("I AM ERROR")
-			},
-		}, kind)
-		c.AddReconciler(&SimpleReconciler{
-			ReconcileFunc: func(ctx context.Context, request ReconcileRequest) (ReconcileResult, error) {
-				reconcileCalls++
-				if reconcileCalls >= 3 {
-					t.Fatal("Reconcile should only be retried once based on the RetryPolicy")
-				}
-				wg.Done()
-				return ReconcileResult{}, errors.New("ICH BIN ERROR")
-			},
-		}, kind)
-		c.AddInformer(inf, kind)
+				c.retryTickerInterval = 50 * time.Millisecond
+				c.AddWatcher(&SimpleWatcher{
+					AddFunc: func(ctx context.Context, object resource.Object) error {
+						addCalls++
+						return tt.watcherError
+					},
+				}, kind)
+				c.AddReconciler(&SimpleReconciler{
+					ReconcileFunc: func(ctx context.Context, request ReconcileRequest) (ReconcileResult, error) {
+						reconcileCalls++
+						return ReconcileResult{}, errors.New("reconciler error")
+					},
+				}, kind)
+				c.AddInformer(inf, kind)
 
-		// Run
-		ctx, cancel := context.WithCancel(context.Background())
-		go c.Run(ctx)
-		inf.FireAdd(context.Background(), emptyObject)
-		wg.Wait()
-		cancel()
-		assert.Equal(t, 2, addCalls)
-		assert.Equal(t, 2, reconcileCalls)
-	})
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				go c.Run(ctx)
+				inf.FireAdd(ctx, emptyObject)
+				// Allow enough virtual time for extra retries to expose an incorrect policy.
+				time.Sleep(500 * time.Millisecond)
+				synctest.Wait()
+				assert.Equal(t, tt.wantAddCalls, addCalls)
+				assert.Equal(t, 2, reconcileCalls)
+				cancel()
+				synctest.Wait()
+			})
+		})
+	}
 }
 
 func TestInformerController_Run_HandleEvents(t *testing.T) {
