@@ -9,11 +9,13 @@ import (
 	"slices"
 	"strings"
 
+	backendapp "github.com/grafana/grafana-plugin-sdk-go/backend/app"
 	sdkapp "github.com/grafana/grafana-plugin-sdk-go/v3/app"
 	sdkauth "github.com/grafana/grafana-plugin-sdk-go/v3/auth"
 	"github.com/grafana/grafana-plugin-sdk-go/v3/buildinfo"
 	sdklogging "github.com/grafana/grafana-plugin-sdk-go/v3/logging"
 	sdkplugin "github.com/grafana/grafana-plugin-sdk-go/v3/plugin"
+	"google.golang.org/grpc"
 	"k8s.io/client-go/rest"
 
 	"github.com/grafana/grafana-app-sdk/app"
@@ -68,9 +70,24 @@ import (
 // App registered itself, for example with AddNamedRunnable("my-task", runnable),
 // and several names can be selected with GF_APP_TARGET=informers,my-task.
 //
-// Run serves only the grafana.plugin.v3 services. It does not serve the plugin
-// protocol v2 (query, stream, health and resource calls of plugin SDK v0), and
-// a plugin built with it does not link plugin SDK v0.
+// Run serves the grafana.plugin.v3 services. A plugin that also answers plugin
+// protocol v2 calls (plugin SDK v0's query, stream, health and resource calls),
+// for example on a Grafana that sends them, passes their instance factory with
+// WithAppFunc:
+//
+//	err := plugin.Run(
+//		myapp.Provider(),
+//		plugin.WithPluginID("my-existing-plugin-id"),
+//		plugin.WithAppFunc(newInstance),
+//	)
+//
+// Each v2 call reaches the instance for its app settings. When it carries the
+// caller's access token (X-Access-Token), the token is checked with the same
+// signing keys, and the handler's outgoing calls act on behalf of the caller. A
+// token that does not verify fails the call. A call without a token has no
+// caller and acts as the plugin. CallResource handlers also get the app
+// instance settings as resource.RouteRequestInfo (see
+// resource.RouteRequestInfoFrom).
 func Run(provider app.Provider, opts ...RunOption) error {
 	var cfg runConfig
 	for _, o := range opts {
@@ -145,10 +162,21 @@ func Run(provider app.Provider, opts ...RunOption) error {
 		PluginID: cfg.pluginID,
 		Manifest: []sdkapp.Manifest{sdkManifest},
 		Handlers: appadapter.Handlers(a),
+		// RegisterServices is deprecated in the plugin SDK: it exists only for WithAppFunc.
+		RegisterServices: cfg.services(), //nolint:staticcheck
 		// Run selects the App's runnables itself, and always serves the API.
 		Targets: []string{sdkplugin.TargetAll},
 		Runners: cfg.runners(runner),
 	})
+}
+
+// services returns the plugin SDK Config.RegisterServices that serve plugin protocol v2 calls
+// with the instances from WithAppFunc, or nil without it.
+func (cfg *runConfig) services() func(*grpc.Server, sdkauth.Settings) error {
+	if cfg.appFunc == nil {
+		return nil
+	}
+	return v2Services(cfg.appFunc)
 }
 
 // runPlugin is the plugin SDK's plugin.RunConfig, indirected so that tests can run Run without a plugin host.
@@ -297,10 +325,20 @@ func WithPluginID(pluginID string) RunOption {
 	}
 }
 
+// WithAppFunc serves plugin protocol v2 calls (plugin SDK v0's query, stream, health
+// and resource calls) with the instances appFunc creates, one for each app's settings,
+// next to the App's grafana.plugin.v3 services. Without it, Run serves no v2 calls.
+func WithAppFunc(appFunc backendapp.InstanceFactoryFunc) RunOption {
+	return func(cfg *runConfig) {
+		cfg.appFunc = appFunc
+	}
+}
+
 type RunOption func(cfg *runConfig)
 
 type runConfig struct {
 	kubeConfig *rest.Config
 	pluginID   string
 	targets    []string
+	appFunc    backendapp.InstanceFactoryFunc
 }
