@@ -1,7 +1,10 @@
-// Package appadapter implements the process-wide grafana.plugin.v3 services
-// (admission, conversion, and routes) in terms of an app-sdk App, and binds the
-// data service if the App implements it. These services are
-// registered once per plugin process via grpcplugin.ServeOpts.
+// Package appadapter connects app-sdk Apps and grafana.plugin.v3 handlers.
+//
+// [Handlers] and [ServeOpts] serve an App over the v3 services (admission,
+// conversion and routes), and bind any data and health services the App
+// implements. [NewApp] goes the other way: it serves v3 handlers as an App,
+// for hosts that install apps as app-sdk Apps, such as Grafana's embedded API
+// server.
 //
 // Experimental: Plugin protocol v3 is a work in progress and may change or be
 // removed without notice.
@@ -10,16 +13,18 @@ package appadapter
 import (
 	"github.com/grafana/authlib/authn"
 	pluginproto "github.com/grafana/grafana-plugin-sdk-go/v3/genproto/v3/plugin"
+	sdkplugin "github.com/grafana/grafana-plugin-sdk-go/v3/plugin"
 	plugin "github.com/hashicorp/go-plugin"
 
 	"github.com/grafana/grafana-app-sdk/app"
 	"github.com/grafana/grafana-app-sdk/plugin/grpcplugin"
 )
 
-// New creates the app service adapters, binds the data service if the App
-// implements it, and returns the plugin.PluginSet for use in the plugin backend ManageOpts.
-// The authenticator verifies each request's access token (see
-// grpcplugin.ServeOpts.Authenticator). If it is nil, requests are rejected.
+// New creates the app service adapters, binds the data and health services if
+// the App implements them, and returns the plugin.PluginSet for use in the
+// plugin backend ManageOpts. The authenticator verifies each request's access
+// token (see grpcplugin.ServeOpts.Authenticator). If it is nil, requests are
+// rejected.
 //
 //	ManageOpts{ExtraPlugins: appadapter.New(a, authenticator)}
 func New(a app.App, authenticator authn.Authenticator) plugin.PluginSet {
@@ -28,17 +33,34 @@ func New(a app.App, authenticator authn.Authenticator) plugin.PluginSet {
 	return opts.PluginSet()
 }
 
-// ServeOpts returns grpcplugin.ServeOpts serving the admission, conversion, and
-// route adapters for a, plus a's DataServiceServer if it implements one.
-// Callers must set its Authenticator, or explicitly skip authentication.
-func ServeOpts(a app.App) grpcplugin.ServeOpts {
-	opts := grpcplugin.ServeOpts{
-		RouteServer:      NewRouteAdapter(a),
-		AdmissionServer:  NewAdmissionAdapter(a),
-		ConversionServer: NewConversionAdapter(a),
+// Handlers returns the admission, conversion and route adapters for a, plus a's
+// DataServiceServer and HealthServiceServer if it implements them. A host that
+// serves grafana-plugin-sdk-go/v3 handlers, such as
+// grpcplugin.NewInProcessClient in that module, serves a with them.
+func Handlers(a app.App) sdkplugin.Handlers {
+	handlers := sdkplugin.Handlers{
+		RouteHandler: NewRouteAdapter(a),
+		Admission:    NewAdmissionAdapter(a),
+		Conversion:   NewConversionAdapter(a),
 	}
 	if data, ok := a.(pluginproto.DataServiceServer); ok {
-		opts.DataServer = data
+		handlers.DataQuery = data
 	}
-	return opts
+	if health, ok := a.(pluginproto.HealthServiceServer); ok {
+		handlers.Health = health
+	}
+	return handlers
+}
+
+// ServeOpts returns grpcplugin.ServeOpts serving the services of [Handlers].
+// Callers must set its Authenticator, or explicitly skip authentication.
+func ServeOpts(a app.App) grpcplugin.ServeOpts {
+	handlers := Handlers(a)
+	return grpcplugin.ServeOpts{
+		RouteServer:      handlers.RouteHandler,
+		AdmissionServer:  handlers.Admission,
+		ConversionServer: handlers.Conversion,
+		DataServer:       handlers.DataQuery,
+		HealthServer:     handlers.Health,
+	}
 }
