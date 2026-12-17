@@ -347,9 +347,9 @@ func isEmptyStruct(v cue.Value) (bool, error) {
 func emptyStructGoType(cfg CUEGoConfig, namerFunc func(string) string) []byte {
 	name := cfg.NamePrefix + cfg.Name
 	sb := strings.Builder{}
-	sb.WriteString("\n")
+	_, _ = sb.WriteString("\n")
 	if cfg.AddKubernetesOpenAPIGenComment {
-		sb.WriteString("// +k8s:openapi-gen=true\n")
+		_, _ = sb.WriteString("// +k8s:openapi-gen=true\n")
 	}
 	fmt.Fprintf(&sb, "type %s struct{}\n\n", name)
 	fmt.Fprintf(&sb, "// New%s creates a new %s object.\n", name, name)
