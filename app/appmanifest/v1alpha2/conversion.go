@@ -55,6 +55,16 @@ func (s *AppManifestSpec) ToManifestData() (app.ManifestData, error) {
 				k.UserReadable = *kind.UserReadable
 			}
 			k.FolderScoped = kind.FolderScoped
+			if kind.Watch != nil {
+				k.Watch = &app.ManifestVersionKindWatch{}
+				if md := kind.Watch.Metadata; md != nil {
+					k.Watch.Metadata = &app.ManifestVersionKindWatchMetadata{
+						Labels:      md.Labels,
+						Annotations: md.Annotations,
+						Finalizers:  md.Finalizers != nil && *md.Finalizers,
+					}
+				}
+			}
 			if kind.Storage != nil {
 				k.Storage = &app.ManifestVersionKindStorage{ListKeys: kind.Storage.ListKeys}
 			}
@@ -415,6 +425,18 @@ func SpecFromManifestData(data app.ManifestData) (*AppManifestSpec, error) {
 				Conversion:       &kind.Conversion,
 				UserReadable:     &kind.UserReadable,
 				FolderScoped:     kind.FolderScoped,
+			}
+			if kind.Watch != nil {
+				k.Watch = &AppManifestManifestVersionKindWatch{}
+				if md := kind.Watch.Metadata; md != nil {
+					k.Watch.Metadata = &AppManifestManifestVersionKindWatchMetadata{
+						Labels:      md.Labels,
+						Annotations: md.Annotations,
+					}
+					if md.Finalizers {
+						k.Watch.Metadata.Finalizers = new(true)
+					}
+				}
 			}
 			if kind.Storage != nil {
 				k.Storage = &AppManifestManifestVersionKindStorage{ListKeys: kind.Storage.ListKeys}

@@ -370,6 +370,25 @@ SchemaWithOperatorState: Schema & {
 	labelPlural?: string
 }
 
+// #Watch declares what this kind's change notifications carry. Experimental.
+#Watch: {
+	// metadata adds to the baseline every notification carries.
+	metadata?: #WatchMetadata
+}
+
+// #WatchMetadata adds metadata to the baseline every notification carries: namespace, name, resourceVersion,
+// generation, creation and deletion timestamps, and the grafana.app/folder, grafana.app/managedBy and
+// grafana.app/managerId annotations. Each key costs payload on every notification, so list only what handlers read,
+// most important first: an oversized notification is cropped from the end.
+#WatchMetadata: {
+	// labels are extra label keys to send.
+	labels?: [...string]
+	// annotations are extra annotation keys to send.
+	annotations?: [...string]
+	// finalizers sends the whole finalizer list. Off by default: the deletion timestamp already marks a delete.
+	finalizers?: bool
+}
+
 // #KindEmbed defines the embedding document independently of search fields.
 // Kinds with a custom embedding builder omit this section.
 #KindEmbed: {
@@ -499,6 +518,8 @@ Kind: S={
 	search: #KindSearch
 	// embed defines the embedding document independently of search fields.
 	embed?: #KindEmbed
+	// watch declares what this kind's change notifications carry.
+	watch?: #Watch
 	// extensions declares how other Grafana features, such as provisioning, treat this kind.
 	extensions?: #KindExtensions
 	// routes is a map of path patterns to custom routes that will be exposed as subresources for this kind.

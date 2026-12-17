@@ -672,6 +672,16 @@ func processKindVersion(vk codegen.VersionedKind, version string, includeSchema 
 		folderScoped := vk.FolderScoped
 		mver.FolderScoped = &folderScoped
 	}
+	if vk.Watch != nil {
+		mver.Watch = &app.ManifestVersionKindWatch{}
+		if md := vk.Watch.Metadata; md != nil {
+			mver.Watch.Metadata = &app.ManifestVersionKindWatchMetadata{
+				Labels:      md.Labels,
+				Annotations: md.Annotations,
+				Finalizers:  md.Finalizers,
+			}
+		}
+	}
 	if vk.ListKeys != nil && !*vk.ListKeys {
 		mver.Storage = &app.ManifestVersionKindStorage{ListKeys: new(false)}
 	}

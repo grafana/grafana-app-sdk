@@ -239,6 +239,17 @@
                         "search": {
                             "trash": false
                         },
+                        "watch": {
+                            "metadata": {
+                                "labels": [
+                                    "app"
+                                ],
+                                "annotations": [
+                                    "testapp.ext.grafana.app/paused"
+                                ],
+                                "finalizers": true
+                            }
+                        },
                         "extensions": {
                             "provisioning": {
                                 "enabled": false

@@ -26,6 +26,13 @@ testKind2: {
 	}
 	versions: {
 		"v1": {
+			watch: {
+				metadata: {
+					labels: ["app"]
+					annotations: ["testapp.ext.grafana.app/paused"]
+					finalizers: true
+				}
+			}
 			schema: {
 				spec: {
 					testField: string

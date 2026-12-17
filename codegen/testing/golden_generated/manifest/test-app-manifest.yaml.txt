@@ -218,6 +218,13 @@ spec:
       storage:
         listKeys: false
       userReadable: false
+      watch:
+        metadata:
+          annotations:
+          - testapp.ext.grafana.app/paused
+          finalizers: true
+          labels:
+          - app
     name: v1
     served: true
   - kinds:

@@ -119,6 +119,8 @@ appManifestv1alpha2: appManifestKind & {
 			search?: #ManifestVersionKindSearch
 			// embed defines the embedding document independently of search fields.
 			embed?: #ManifestVersionKindEmbed
+			// watch declares what this kind's change notifications carry.
+			watch?: #ManifestVersionKindWatch
 			// extensions declares how other Grafana features, such as provisioning, treat this kind.
 			extensions?: #ManifestVersionKindExtensions
 			// Conversion indicates whether this kind supports custom conversion behavior exposed by the Convert method in the App.
@@ -133,6 +135,21 @@ appManifestv1alpha2: appManifestKind & {
 			routes?: {
 				[string]: _
 			}
+		}
+		// #ManifestVersionKindWatch declares what a kind's change notifications carry. Experimental.
+		#ManifestVersionKindWatch: {
+			// metadata adds to the baseline every notification carries.
+			metadata?: #ManifestVersionKindWatchMetadata
+		}
+		// #ManifestVersionKindWatchMetadata adds metadata to the baseline every notification carries. List keys
+		// most important first: an oversized notification is cropped from the end.
+		#ManifestVersionKindWatchMetadata: {
+			// labels are extra label keys to send.
+			labels?: [...string]
+			// annotations are extra annotation keys to send.
+			annotations?: [...string]
+			// finalizers sends the whole finalizer list.
+			finalizers?: bool
 		}
 		// #ManifestVersionKindNamingStrategy declares what the name of an object of a kind means.
 		#ManifestVersionKindNamingStrategy: {
