@@ -4,15 +4,14 @@ import (
 	"bytes"
 	"net/http"
 
+	pluginproto "github.com/grafana/grafana-plugin-sdk-go/v3/genproto/v3/plugin"
 	"google.golang.org/grpc"
-
-	pluginv3 "github.com/grafana/grafana-app-sdk/plugin/genproto/grafana/plugin/v3"
 )
 
 // callRouteResponseWriter is an implementation of http.ResponseWriter that
-// streams pluginv3.CallRouteResponse messages.
+// streams pluginproto.CallRouteResponse messages.
 type callRouteResponseWriter struct {
-	stream grpc.ServerStreamingServer[pluginv3.CallRouteResponse]
+	stream grpc.ServerStreamingServer[pluginproto.CallRouteResponse]
 
 	code        int
 	wroteHeader bool
@@ -22,7 +21,7 @@ type callRouteResponseWriter struct {
 	sendErr     error
 }
 
-func newResponseWriter(stream grpc.ServerStreamingServer[pluginv3.CallRouteResponse]) *callRouteResponseWriter {
+func newResponseWriter(stream grpc.ServerStreamingServer[pluginproto.CallRouteResponse]) *callRouteResponseWriter {
 	return &callRouteResponseWriter{
 		stream: stream,
 		header: make(http.Header),
@@ -94,8 +93,8 @@ func (rw *callRouteResponseWriter) Flush() {
 	rw.body.Reset()
 }
 
-func (rw *callRouteResponseWriter) chunk() *pluginv3.CallRouteResponse {
-	rsp := &pluginv3.CallRouteResponse{}
+func (rw *callRouteResponseWriter) chunk() *pluginproto.CallRouteResponse {
+	rsp := &pluginproto.CallRouteResponse{}
 
 	if rw.body.Len() > 0 {
 		rsp.SetBody(rw.body.Bytes())
@@ -107,9 +106,9 @@ func (rw *callRouteResponseWriter) chunk() *pluginv3.CallRouteResponse {
 	if !rw.sentHeader {
 		rsp.SetCode(int32(rw.code)) //nolint:gosec // WriteHeader limits HTTP status codes to 100-999.
 
-		headers := make(map[string]*pluginv3.StringList, len(rw.Header()))
+		headers := make(map[string]*pluginproto.StringList, len(rw.Header()))
 		for key, values := range rw.Header() {
-			headers[key] = pluginv3.StringList_builder{Values: values}.Build()
+			headers[key] = pluginproto.StringList_builder{Values: values}.Build()
 		}
 		rsp.SetHeaders(headers)
 

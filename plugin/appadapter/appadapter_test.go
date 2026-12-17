@@ -3,27 +3,23 @@ package appadapter
 import (
 	"testing"
 
+	pluginproto "github.com/grafana/grafana-plugin-sdk-go/v3/genproto/v3/plugin"
 	"github.com/stretchr/testify/require"
-
-	pluginv3 "github.com/grafana/grafana-app-sdk/plugin/genproto/grafana/plugin/v3"
 )
 
-type dataDiagnosticsApp struct {
+type dataApp struct {
 	fakeApp
-	pluginv3.UnimplementedDataServiceServer
-	pluginv3.UnimplementedDiagnosticsServiceServer
+	pluginproto.UnimplementedDataServiceServer
 }
 
-func TestServeOptsBindsOptionalServices(t *testing.T) {
-	app := &dataDiagnosticsApp{}
+func TestServeOptsBindsDataService(t *testing.T) {
+	app := &dataApp{}
 	opts := ServeOpts(app)
 	require.Same(t, app, opts.DataServer)
-	require.Same(t, app, opts.DiagnosticsServer)
 	require.NotNil(t, opts.AdmissionServer)
 	require.NotNil(t, opts.ConversionServer)
 	require.NotNil(t, opts.RouteServer)
 
 	opts = ServeOpts(&fakeApp{})
 	require.Nil(t, opts.DataServer)
-	require.Nil(t, opts.DiagnosticsServer)
 }

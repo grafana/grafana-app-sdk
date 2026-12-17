@@ -8,11 +8,10 @@ import (
 	"net/http"
 	"testing"
 
+	pluginproto "github.com/grafana/grafana-plugin-sdk-go/v3/genproto/v3/plugin"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
-
-	pluginv3 "github.com/grafana/grafana-app-sdk/plugin/genproto/grafana/plugin/v3"
 )
 
 func TestHTTPRouteHandler(t *testing.T) {
@@ -36,7 +35,7 @@ func TestHTTPRouteHandler(t *testing.T) {
 		reqBody, err := json.Marshal(&jsonMap)
 		require.NoError(t, err)
 
-		parent := pluginv3.ResourceObject_builder{
+		parent := pluginproto.ResourceObject_builder{
 			Group: new("my-plugin"), Version: new("v1alpha1"), Kind: new("Widget"), Namespace: new("tenant-1"),
 			Resource:              new("widgets"),
 			Name:                  new("widget-1"),
@@ -44,7 +43,7 @@ func TestHTTPRouteHandler(t *testing.T) {
 			Raw:                   []byte(`{"spec":{"enabled":true}}`),
 			DecryptedSecureValues: map[string]string{"token": "secret"},
 		}.Build()
-		req := pluginv3.CallRouteRequest_builder{
+		req := pluginproto.CallRouteRequest_builder{
 			Group:     new("my-plugin"),
 			Version:   new("v1alpha1"),
 			Namespace: new("tenant-1"),
@@ -52,9 +51,9 @@ func TestHTTPRouteHandler(t *testing.T) {
 			Method:    new(http.MethodPost),
 			Path:      new("path"),
 			Url:       new("/api/plugins/plugin-abc/resources/path?query=1"),
-			Headers: map[string]*pluginv3.StringList{
-				"X-Header-In-1": pluginv3.StringList_builder{Values: []string{"D", "E"}}.Build(),
-				"X-Header-In-2": pluginv3.StringList_builder{Values: []string{"F"}}.Build(),
+			Headers: map[string]*pluginproto.StringList{
+				"X-Header-In-1": pluginproto.StringList_builder{Values: []string{"D", "E"}}.Build(),
+				"X-Header-In-2": pluginproto.StringList_builder{Values: []string{"F"}}.Build(),
 			},
 			Body: reqBody,
 		}.Build()
@@ -128,14 +127,14 @@ func TestHTTPRouteHandler(t *testing.T) {
 			responseStatus: http.StatusOK,
 		}
 		resourceHandler := NewServer(httpHandler)
-		req := pluginv3.CallRouteRequest_builder{
+		req := pluginproto.CallRouteRequest_builder{
 			Group:  new("my-plugin"),
 			Method: new(http.MethodPost),
 			Path:   new("path"),
 			Url:    new("/api/plugins/plugin-abc/resources/path?query=1"),
-			Headers: map[string]*pluginv3.StringList{
-				"X-Header-In-1": pluginv3.StringList_builder{Values: []string{"D", "E"}}.Build(),
-				"X-Header-In-2": pluginv3.StringList_builder{Values: []string{"F"}}.Build(),
+			Headers: map[string]*pluginproto.StringList{
+				"X-Header-In-1": pluginproto.StringList_builder{Values: []string{"D", "E"}}.Build(),
+				"X-Header-In-2": pluginproto.StringList_builder{Values: []string{"F"}}.Build(),
 			},
 		}.Build()
 		err := resourceHandler.CallRoute(req, testSender)
@@ -176,7 +175,7 @@ func TestServeMuxHandler(t *testing.T) {
 		})
 		resourceHandler := NewServer(mux)
 
-		req := pluginv3.CallRouteRequest_builder{
+		req := pluginproto.CallRouteRequest_builder{
 			Group:  new("my-plugin"),
 			Method: new(http.MethodGet),
 			Path:   new("test"),
@@ -191,18 +190,18 @@ func TestServeMuxHandler(t *testing.T) {
 func TestCallRouteErrors(t *testing.T) {
 	tests := []struct {
 		name string
-		req  *pluginv3.CallRouteRequest
+		req  *pluginproto.CallRouteRequest
 	}{
 		{
 			name: "invalid URL",
-			req: pluginv3.CallRouteRequest_builder{
+			req: pluginproto.CallRouteRequest_builder{
 				Method: new(http.MethodGet),
 				Url:    new("%"),
 			}.Build(),
 		},
 		{
 			name: "invalid HTTP method",
-			req: pluginv3.CallRouteRequest_builder{
+			req: pluginproto.CallRouteRequest_builder{
 				Method: new("invalid\nmethod"),
 				Url:    new("/valid"),
 			}.Build(),
@@ -231,7 +230,7 @@ func TestCallRouteReturnsStreamSendError(t *testing.T) {
 		_, err := rw.Write([]byte("response"))
 		require.NoError(t, err)
 	}))
-	req := pluginv3.CallRouteRequest_builder{
+	req := pluginproto.CallRouteRequest_builder{
 		Method: new(http.MethodGet),
 		Path:   new("test"),
 		Url:    new("/test"),
@@ -255,7 +254,7 @@ func TestCallRouteWithoutOptionalRequestFields(t *testing.T) {
 		require.Empty(t, req.Header)
 		rw.WriteHeader(http.StatusNoContent)
 	}))
-	req := pluginv3.CallRouteRequest_builder{
+	req := pluginproto.CallRouteRequest_builder{
 		Method: new(http.MethodGet),
 		Path:   new("/already-absolute"),
 		Url:    new("/already-absolute"),
@@ -342,19 +341,19 @@ func (h *testStreamingHTTPHandler) ServeHTTP(rw http.ResponseWriter, req *http.R
 
 type testCallRouteResponseSender struct {
 	grpc.ServerStream
-	respMessages []*pluginv3.CallRouteResponse
+	respMessages []*pluginproto.CallRouteResponse
 	ctx          context.Context
 	sendErr      error
 }
 
 func newTestCallRouteResponseSender() *testCallRouteResponseSender {
 	return &testCallRouteResponseSender{
-		respMessages: []*pluginv3.CallRouteResponse{},
+		respMessages: []*pluginproto.CallRouteResponse{},
 	}
 }
 
-func (s *testCallRouteResponseSender) Send(resp *pluginv3.CallRouteResponse) error {
-	s.respMessages = append(s.respMessages, proto.Clone(resp).(*pluginv3.CallRouteResponse))
+func (s *testCallRouteResponseSender) Send(resp *pluginproto.CallRouteResponse) error {
+	s.respMessages = append(s.respMessages, proto.Clone(resp).(*pluginproto.CallRouteResponse))
 	return s.sendErr
 }
 

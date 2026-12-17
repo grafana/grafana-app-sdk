@@ -5,3 +5,5 @@
 // format may change or be removed without notice. Use it only for
 // experimentation.
 package pluginv3 //nolint:revive // Match the generated protobuf package name.
+
+//go:generate go run ./internal/genalias -import github.com/grafana/grafana-plugin-sdk-go/v3/genproto/v3/plugin -pkg pluginv3 -out aliases_gen.go

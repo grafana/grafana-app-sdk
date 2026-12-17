@@ -15,6 +15,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/grafana/authlib/authn"
+	pluginproto "github.com/grafana/grafana-plugin-sdk-go/v3/genproto/v3/plugin"
 	goplugin "github.com/hashicorp/go-plugin"
 	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/grpc"
@@ -33,7 +34,6 @@ import (
 
 	"github.com/grafana/grafana-app-sdk/app"
 	"github.com/grafana/grafana-app-sdk/health"
-	pluginv3 "github.com/grafana/grafana-app-sdk/plugin/genproto/grafana/plugin/v3"
 	"github.com/grafana/grafana-app-sdk/resource"
 )
 
@@ -160,10 +160,11 @@ func TestRun(t *testing.T) {
 		if len(call.opts.ExtraPlugins) == 0 {
 			t.Error("expected ExtraPlugins to be set by Run")
 		}
-		// The plugin v2 resource calls get the app settings middleware; the
-		// plugin SDK authenticates them with the resolved authentication.
-		if len(call.opts.HandlerMiddlewares) != 1 {
-			t.Errorf("expected 1 handler middleware, got %d", len(call.opts.HandlerMiddlewares))
+		// The plugin SDK authenticates plugin v2 calls with the resolved
+		// authentication; they get the caller middleware, then the app
+		// settings middleware.
+		if len(call.opts.HandlerMiddlewares) != 2 {
+			t.Errorf("expected 2 handler middlewares, got %d", len(call.opts.HandlerMiddlewares))
 		}
 		if !call.opts.Authentication.InsecureSkipAuthentication {
 			t.Error("expected Run to pass the plugin SDK its authentication settings")
@@ -432,8 +433,8 @@ func TestRun(t *testing.T) {
 			{audience: "other-app", want: codes.Unauthenticated},
 		} {
 			ctx := metadata.NewOutgoingContext(context.Background(), metadata.Pairs("x-access-token", signTestToken(t, key, "test", tt.audience)))
-			req := pluginv3.AdmissionReviewRequest_builder{
-				Kind:        pluginv3.GroupVersionKind_builder{Group: new("my-app.grafana.app")}.Build(),
+			req := pluginproto.AdmissionReviewRequest_builder{
+				Kind:        pluginproto.GroupVersionKind_builder{Group: new("my-app.grafana.app"), Version: new("v1")}.Build(),
 				ObjectBytes: []byte(`{"metadata":{"namespace":"stacks-1"}}`),
 			}.Build()
 			_, err := admission.AdmissionReview(ctx, req)
@@ -485,8 +486,8 @@ func TestRun(t *testing.T) {
 
 				for _, md := range []metadata.MD{nil, metadata.Pairs("x-access-token", "token")} {
 					ctx := metadata.NewOutgoingContext(context.Background(), md)
-					req := pluginv3.AdmissionReviewRequest_builder{
-						Kind: pluginv3.GroupVersionKind_builder{Group: new("my-app.grafana.app")}.Build(),
+					req := pluginproto.AdmissionReviewRequest_builder{
+						Kind: pluginproto.GroupVersionKind_builder{Group: new("my-app.grafana.app")}.Build(),
 					}.Build()
 					_, err := admission.AdmissionReview(ctx, req)
 					if got := status.Code(err); got != codes.FailedPrecondition {
@@ -572,7 +573,7 @@ func TestRun(t *testing.T) {
 
 // serveAdmission serves the v3 plugins over an in-memory gRPC connection,
 // authenticated as the plugin SDK does, and returns an admission client for them.
-func serveAdmission(t *testing.T, opts backendapp.ManageOpts) pluginv3.AdmissionServiceClient {
+func serveAdmission(t *testing.T, opts backendapp.ManageOpts) pluginproto.AdmissionServiceClient {
 	t.Helper()
 	listener := bufconn.Listen(1024 * 1024)
 	authenticator := auth.NewRequestAuthenticator(opts.Authentication)
@@ -593,7 +594,7 @@ func serveAdmission(t *testing.T, opts backendapp.ManageOpts) pluginv3.Admission
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	return pluginv3.NewAdmissionServiceClient(conn)
+	return pluginproto.NewAdmissionServiceClient(conn)
 }
 
 func testJWKS(t *testing.T, keys ...jose.JSONWebKey) string {

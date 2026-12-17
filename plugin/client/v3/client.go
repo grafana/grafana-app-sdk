@@ -1,7 +1,7 @@
 // Package v3 defines the clients a host uses to call plugin protocol v3
-// services. grpcplugin.NewClientV3 and grpcplugin.WithAuthentication return
-// implementations that authenticate resource requests as their caller, so the
-// methods take no gRPC call options. CollectMetrics requires no authentication.
+// services. They are the plugin SDK's clients (package
+// github.com/grafana/grafana-plugin-sdk-go/v3/plugin/grpcplugin), and go fix
+// -inline moves callers to them.
 //
 // Unlike protocol v2, v3 requests carry no plugin context (the plugin's
 // instance settings), and plugins serve every tenant from one process, so
@@ -12,63 +12,32 @@
 package v3
 
 import (
-	"context"
-
-	"google.golang.org/grpc"
-
-	pluginv3 "github.com/grafana/grafana-app-sdk/plugin/genproto/grafana/plugin/v3"
+	sdkgrpcplugin "github.com/grafana/grafana-plugin-sdk-go/v3/plugin/grpcplugin"
 )
 
-// AdmissionClient calls a plugin's admission service.
+// AdmissionClient is [sdkgrpcplugin.AdmissionClient].
 //
-// Experimental: Plugin protocol v3 is a work in progress and may change or be
-// removed without notice.
-type AdmissionClient interface {
-	AdmissionReview(ctx context.Context, in *pluginv3.AdmissionReviewRequest) (*pluginv3.AdmissionReviewResponse, error)
-}
+//go:fix inline
+type AdmissionClient = sdkgrpcplugin.AdmissionClient
 
-// ConversionClient calls a plugin's conversion service.
+// ConversionClient is [sdkgrpcplugin.ConversionClient].
 //
-// Experimental: Plugin protocol v3 is a work in progress and may change or be
-// removed without notice.
-type ConversionClient interface {
-	ConvertObjects(ctx context.Context, in *pluginv3.ConvertObjectsRequest) (*pluginv3.ConvertObjectsResponse, error)
-}
+//go:fix inline
+type ConversionClient = sdkgrpcplugin.ConversionClient
 
-// RouteClient calls a plugin's routes.
+// RouteClient is [sdkgrpcplugin.RouteClient].
 //
-// Experimental: Plugin protocol v3 is a work in progress and may change or be
-// removed without notice.
-type RouteClient interface {
-	CallRoute(ctx context.Context, in *pluginv3.CallRouteRequest) (grpc.ServerStreamingClient[pluginv3.CallRouteResponse], error)
-}
+//go:fix inline
+type RouteClient = sdkgrpcplugin.RouteClient
 
-// DataClient streams query results from a plugin's data service.
+// DataClient is [sdkgrpcplugin.DataClient].
 //
-// Experimental: Plugin protocol v3 is a work in progress and may change or be
-// removed without notice.
-type DataClient interface {
-	QueryChunkedData(ctx context.Context, in *pluginv3.QueryChunkedDataRequest) (grpc.ServerStreamingClient[pluginv3.QueryChunkedDataResponse], error)
-}
+//go:fix inline
+type DataClient = sdkgrpcplugin.DataClient
 
-// DiagnosticsClient calls a plugin's health and process-wide metrics services.
-// CollectMetrics requires no caller identity or token exchange.
+// Client is [sdkgrpcplugin.Client]. It also calls the plugin SDK's health and
+// metrics services; embed [sdkgrpcplugin.UnimplementedClient] in an
+// implementation that does not serve them.
 //
-// Experimental: Plugin protocol v3 is a work in progress and may change or be
-// removed without notice.
-type DiagnosticsClient interface {
-	CheckHealth(ctx context.Context, in *pluginv3.CheckHealthRequest) (*pluginv3.CheckHealthResponse, error)
-	CollectMetrics(ctx context.Context, in *pluginv3.CollectMetricsRequest) (*pluginv3.CollectMetricsResponse, error)
-}
-
-// Client calls all of a plugin's v3 services.
-//
-// Experimental: Plugin protocol v3 is a work in progress and may change or be
-// removed without notice.
-type Client interface {
-	AdmissionClient
-	ConversionClient
-	RouteClient
-	DataClient
-	DiagnosticsClient
-}
+//go:fix inline
+type Client = sdkgrpcplugin.Client

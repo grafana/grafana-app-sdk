@@ -10,14 +10,14 @@ import (
 	"slices"
 	"strings"
 
+	pluginproto "github.com/grafana/grafana-plugin-sdk-go/v3/genproto/v3/plugin"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	clientv3 "github.com/grafana/grafana-app-sdk/plugin/client/v3"
-	pluginv3 "github.com/grafana/grafana-app-sdk/plugin/genproto/grafana/plugin/v3"
+	"github.com/grafana/grafana-plugin-sdk-go/v3/plugin/grpcplugin"
 )
 
 // HandlerFunc creates an HTTP handler that forwards requests to a
@@ -35,7 +35,7 @@ import (
 //
 // Experimental: Plugin protocol v3 is a work in progress and may change or be
 // removed without notice.
-func HandlerFunc(client clientv3.RouteClient) http.HandlerFunc {
+func HandlerFunc(client grpcplugin.RouteClient) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if client == nil {
 			http.Error(w, "route service client is not configured", http.StatusInternalServerError)
@@ -121,16 +121,16 @@ type requestStrings struct {
 	method, path, url, group, version, namespace string
 }
 
-func requestFromHTTP(r *http.Request) (*pluginv3.CallRouteRequest, error) {
+func requestFromHTTP(r *http.Request) (*pluginproto.CallRouteRequest, error) {
 	body, err := readBody(r)
 	if err != nil {
 		return nil, err
 	}
 
-	headers := make(map[string]*pluginv3.StringList, len(r.Header))
+	headers := make(map[string]*pluginproto.StringList, len(r.Header))
 	// Allocated together rather than one per header. The messages are never
 	// copied, only referenced in place.
-	lists := make([]pluginv3.StringList, len(r.Header))
+	lists := make([]pluginproto.StringList, len(r.Header))
 	for key, values := range r.Header {
 		if isCredentialHeader(key) {
 			continue
@@ -147,7 +147,7 @@ func requestFromHTTP(r *http.Request) (*pluginv3.CallRouteRequest, error) {
 		path: r.URL.Path,
 		url:  r.URL.String(),
 	}
-	build := pluginv3.CallRouteRequest_builder{
+	build := pluginproto.CallRouteRequest_builder{
 		Method:  &strs.method,
 		Path:    &strs.path,
 		Url:     &strs.url,
@@ -171,7 +171,7 @@ func requestFromHTTP(r *http.Request) (*pluginv3.CallRouteRequest, error) {
 // RouteResource layout. Explicit fields are preserved, including an empty
 // group or namespace for core or cluster-scoped resources. The context's
 // resource may be shared by requests, so fill a copy rather than changing it.
-func resourceFromRouteInfo(info RouteInfo) (*pluginv3.ResourceObject, error) {
+func resourceFromRouteInfo(info RouteInfo) (*pluginproto.ResourceObject, error) {
 	obj := info.Resource
 	if obj == nil || (obj.HasGroup() && obj.HasVersion() && obj.HasNamespace() && obj.HasKind() && obj.HasName() && obj.HasRv()) {
 		return obj, nil
@@ -210,7 +210,7 @@ func resourceFromRouteInfo(info RouteInfo) (*pluginv3.ResourceObject, error) {
 	return obj, nil
 }
 
-func forwardResponse(w http.ResponseWriter, stream pluginv3.RouteService_CallRouteClient) {
+func forwardResponse(w http.ResponseWriter, stream pluginproto.RouteService_CallRouteClient) {
 	wroteHeader := false
 	// ResponseController also finds a Flusher behind wrappers that only
 	// implement Unwrap, so flushes aren't dropped by middleware.
@@ -303,7 +303,7 @@ func httpStatusFromGRPC(code codes.Code) (int32, metav1.StatusReason, bool) {
 	}
 }
 
-func writeResponseHeader(w http.ResponseWriter, resp *pluginv3.CallRouteResponse) error {
+func writeResponseHeader(w http.ResponseWriter, resp *pluginproto.CallRouteResponse) error {
 	code := int(resp.GetCode())
 	if code == 0 {
 		code = http.StatusOK
@@ -363,7 +363,7 @@ func removeResponseHeaders(h http.Header) {
 
 // addHeaders appends each header's values in one operation, preserving any
 // values already set by the host without aliasing the plugin's slices.
-func addHeaders(h http.Header, headers map[string]*pluginv3.StringList) {
+func addHeaders(h http.Header, headers map[string]*pluginproto.StringList) {
 	for key, list := range headers {
 		values := list.GetValues()
 		if len(values) == 0 {

@@ -4,45 +4,40 @@ import (
 	"context"
 
 	"github.com/grafana/authlib/authn"
-	"github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors/recovery"
+	sdkauth "github.com/grafana/grafana-plugin-sdk-go/v3/auth"
+	pluginproto "github.com/grafana/grafana-plugin-sdk-go/v3/genproto/v3/plugin"
+	sdkplugin "github.com/grafana/grafana-plugin-sdk-go/v3/plugin"
+	sdkgrpcplugin "github.com/grafana/grafana-plugin-sdk-go/v3/plugin/grpcplugin"
 	plugin "github.com/hashicorp/go-plugin"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-
-	pluginv3 "github.com/grafana/grafana-app-sdk/plugin/genproto/grafana/plugin/v3"
 )
 
-// ServeOpts contains options for serving plugins. When at least one service is
-// configured, PluginSet registers all v3 service names and uses unimplemented
-// stubs for omitted services so clients can negotiate the v3 protocol as a
-// unit. CollectMetrics is public: its registration bypasses unary interceptors
-// (including the plugin SDK's blanket v3 authentication) and applies its own
-// panic recovery. Other methods use the server's normal interceptors.
+// ServeOpts contains options for serving plugins. PluginSet registers the
+// configured services with the plugin SDK's request checks (see
+// [sdkgrpcplugin.RegisterServices]). An omitted service is not registered, and
+// calls to it fail with codes.Unimplemented.
 //
 // Experimental: Plugin protocol v3 is a work in progress and may change or be
 // removed without notice.
 type ServeOpts struct {
-	AdmissionServer   pluginv3.AdmissionServiceServer
-	ConversionServer  pluginv3.ConversionServiceServer
-	RouteServer       pluginv3.RouteServiceServer
-	DataServer        pluginv3.DataServiceServer
-	DiagnosticsServer pluginv3.DiagnosticsServiceServer
+	AdmissionServer  pluginproto.AdmissionServiceServer
+	ConversionServer pluginproto.ConversionServiceServer
+	RouteServer      pluginproto.RouteServiceServer
+	DataServer       pluginproto.DataServiceServer
 
 	// Authenticator is the authenticator the plugin SDK verifies each request's
 	// access token with (backend.ServeOpts.Authentication, which plugin.Run
 	// sets): its server rejects a request without a single access token, or
-	// with a separate ID token, before it reaches a service. The wrappers then
+	// with a separate ID token, before it reaches a service. The services then
 	// check the requested group and namespaces against the caller's AuthInfo.
 	// Handlers remain responsible for resource authorization and object
-	// validation. If nil, requests other than CollectMetrics are rejected unless
-	// InsecureSkipAuthentication is set.
+	// validation. If nil, requests are rejected unless InsecureSkipAuthentication
+	// is set.
 	Authenticator authn.Authenticator
 
 	// PluginID, when set, is accepted as an access token audience covering every
 	// API group the plugin serves. Otherwise a token's audiences must include
-	// the request's API group. Namespace checks apply either way. CollectMetrics
-	// is process-wide and does not require authentication.
+	// the request's API group. Namespace checks apply either way.
 	PluginID string
 
 	// InsecureSkipAuthentication serves requests without verifying them when
@@ -54,13 +49,9 @@ type ServeOpts struct {
 	InsecureSkipAuthentication bool
 }
 
-const (
-	pluginKeyAdmission   = "v3-admit"
-	pluginKeyConversion  = "v3-convert"
-	pluginKeyRouter      = "v3-route"
-	pluginKeyData        = "v3-data"
-	pluginKeyDiagnostics = "v3-diagnostics"
-)
+// pluginKeyV3 registers every v3 service. A go-plugin client dispenses them by
+// the keys in ClientPluginSet; the server's key only has to be unique.
+const pluginKeyV3 = "v3"
 
 // PluginSet returns the go-plugin server registrations configured in opts.
 // Pass the result as backend.ServeOpts.ExtraPlugins or
@@ -69,73 +60,44 @@ const (
 // Experimental: Plugin protocol v3 is a work in progress and may change or be
 // removed without notice.
 func (opts ServeOpts) PluginSet() plugin.PluginSet {
-	pSet := make(plugin.PluginSet)
-	if opts.AdmissionServer == nil && opts.ConversionServer == nil && opts.RouteServer == nil && opts.DataServer == nil && opts.DiagnosticsServer == nil {
-		return pSet
+	if opts.AdmissionServer == nil && opts.ConversionServer == nil && opts.RouteServer == nil && opts.DataServer == nil {
+		return plugin.PluginSet{}
 	}
-
-	fallback := &UnimplementedV3Server{}
-	admissionServer := opts.AdmissionServer
-	if admissionServer == nil {
-		admissionServer = fallback
-	}
-	conversionServer := opts.ConversionServer
-	if conversionServer == nil {
-		conversionServer = fallback
-	}
-	routeServer := opts.RouteServer
-	if routeServer == nil {
-		routeServer = fallback
-	}
-	dataServer := opts.DataServer
-	if dataServer == nil {
-		dataServer = fallback
-	}
-	diagnosticsServer := opts.DiagnosticsServer
-	if diagnosticsServer == nil {
-		diagnosticsServer = fallback
-	}
-
-	// A nil Authenticator rejects requests unless authentication is explicitly skipped.
-	auth := serverAuth{
-		verifies: opts.Authenticator != nil,
-		pluginID: opts.PluginID,
-		insecure: opts.Authenticator == nil && opts.InsecureSkipAuthentication,
-	}
-	admissionServer = &authenticatedAdmissionServer{admissionServer, auth}
-	conversionServer = &authenticatedConversionServer{conversionServer, auth}
-	routeServer = &authenticatedRouteServer{routeServer, auth}
-	dataServer = &authenticatedDataServer{dataServer, auth}
-	diagnosticsServer = &authenticatedDiagnosticsServer{diagnosticsServer, auth}
-
-	pSet[pluginKeyAdmission] = &admissionGRPCPlugin{server: admissionServer}
-	pSet[pluginKeyConversion] = &conversionGRPCPlugin{server: conversionServer}
-	pSet[pluginKeyRouter] = &routeGRPCPlugin{server: routeServer}
-	pSet[pluginKeyData] = &dataGRPCPlugin{server: dataServer}
-	pSet[pluginKeyDiagnostics] = &diagnosticsGRPCPlugin{server: diagnosticsServer}
-
-	return pSet
+	return plugin.PluginSet{pluginKeyV3: &servicesGRPCPlugin{opts: opts}}
 }
 
-// ClientPluginSet returns the client-side go-plugin registrations needed to
-// negotiate and dispense all grafana.plugin.v3 services.
-//
-// Experimental: Plugin protocol v3 is a work in progress and may change or be
-// removed without notice.
-func ClientPluginSet() plugin.PluginSet {
-	return plugin.PluginSet{
-		pluginKeyAdmission:   &admissionGRPCPlugin{},
-		pluginKeyConversion:  &conversionGRPCPlugin{},
-		pluginKeyRouter:      &routeGRPCPlugin{},
-		pluginKeyData:        &dataGRPCPlugin{},
-		pluginKeyDiagnostics: &diagnosticsGRPCPlugin{},
-	}
+// servicesGRPCPlugin registers the v3 services on the server go-plugin runs.
+type servicesGRPCPlugin struct {
+	plugin.NetRPCUnsupportedPlugin
+	opts ServeOpts
+}
+
+var _ plugin.GRPCPlugin = (*servicesGRPCPlugin)(nil)
+
+func (p *servicesGRPCPlugin) GRPCServer(_ *plugin.GRPCBroker, s *grpc.Server) error {
+	return sdkgrpcplugin.RegisterServices(s, sdkplugin.Handlers{
+		Admission:    p.opts.AdmissionServer,
+		Conversion:   p.opts.ConversionServer,
+		RouteHandler: p.opts.RouteServer,
+		DataQuery:    p.opts.DataServer,
+	}, sdkgrpcplugin.ServiceOptions{
+		PluginID: p.opts.PluginID,
+		Authentication: sdkauth.Settings{
+			Authenticator:              p.opts.Authenticator,
+			InsecureSkipAuthentication: p.opts.InsecureSkipAuthentication,
+		},
+	})
+}
+
+// GRPCClient is unused: hosts dispense the services with ClientPluginSet.
+func (*servicesGRPCPlugin) GRPCClient(context.Context, *plugin.GRPCBroker, *grpc.ClientConn) (any, error) {
+	return nil, nil
 }
 
 // V3Server is implemented by plugins that serve the grafana.plugin.v3 API — the
 // modern successor to the legacy genproto/pluginv2 (backend.proto) contract.
 //
-// Unlike the legacy services (Data, Resource, Diagnostics, ...), the V3 service
+// Unlike the legacy services (Data, Resource, Diagnostics, ...), the v3 service
 // contracts are the generated gRPC interfaces themselves: there is
 // intentionally no hand-written Go wrapper translating between the protobuf
 // types and an SDK-native type. Implementations embed UnimplementedV3Server and
@@ -144,11 +106,10 @@ func ClientPluginSet() plugin.PluginSet {
 // Experimental: Plugin protocol v3 is a work in progress and may change or be
 // removed without notice.
 type V3Server interface {
-	pluginv3.AdmissionServiceServer
-	pluginv3.ConversionServiceServer
-	pluginv3.RouteServiceServer
-	pluginv3.DataServiceServer
-	pluginv3.DiagnosticsServiceServer
+	pluginproto.AdmissionServiceServer
+	pluginproto.ConversionServiceServer
+	pluginproto.RouteServiceServer
+	pluginproto.DataServiceServer
 }
 
 // UnimplementedV3Server is the stub that plugin authors embed to implement the
@@ -159,107 +120,21 @@ type V3Server interface {
 // Experimental: Plugin protocol v3 is a work in progress and may change or be
 // removed without notice.
 type UnimplementedV3Server struct {
-	pluginv3.UnimplementedAdmissionServiceServer
-	pluginv3.UnimplementedConversionServiceServer
-	pluginv3.UnimplementedRouteServiceServer
-	pluginv3.UnimplementedDataServiceServer
-	pluginv3.UnimplementedDiagnosticsServiceServer
+	pluginproto.UnimplementedAdmissionServiceServer
+	pluginproto.UnimplementedConversionServiceServer
+	pluginproto.UnimplementedRouteServiceServer
+	pluginproto.UnimplementedDataServiceServer
 }
 
 // Compile-time assurance that the stub satisfies the V3 contract.
 var _ V3Server = UnimplementedV3Server{}
 
-// The types below are thin go-plugin adapters. go-plugin dispenses plugins by
-// name and requires each to implement plugin.GRPCPlugin; the generated code
-// only provides Register*Server / New*Client. Each adapter registers the
-// generated gRPC service with authentication wrappers when configured.
-
-type admissionGRPCPlugin struct {
-	plugin.NetRPCUnsupportedPlugin
-	plugin.GRPCPlugin
-	server pluginv3.AdmissionServiceServer
-}
-
-func (p *admissionGRPCPlugin) GRPCServer(_ *plugin.GRPCBroker, s *grpc.Server) error {
-	pluginv3.RegisterAdmissionServiceServer(s, p.server)
-	return nil
-}
-
-func (*admissionGRPCPlugin) GRPCClient(_ context.Context, _ *plugin.GRPCBroker, c *grpc.ClientConn) (any, error) {
-	return pluginv3.NewAdmissionServiceClient(c), nil
-}
-
-type conversionGRPCPlugin struct {
-	plugin.NetRPCUnsupportedPlugin
-	plugin.GRPCPlugin
-	server pluginv3.ConversionServiceServer
-}
-
-func (p *conversionGRPCPlugin) GRPCServer(_ *plugin.GRPCBroker, s *grpc.Server) error {
-	pluginv3.RegisterConversionServiceServer(s, p.server)
-	return nil
-}
-
-func (*conversionGRPCPlugin) GRPCClient(_ context.Context, _ *plugin.GRPCBroker, c *grpc.ClientConn) (any, error) {
-	return pluginv3.NewConversionServiceClient(c), nil
-}
-
-type routeGRPCPlugin struct {
-	plugin.NetRPCUnsupportedPlugin
-	plugin.GRPCPlugin
-	server pluginv3.RouteServiceServer
-}
-
-func (p *routeGRPCPlugin) GRPCServer(_ *plugin.GRPCBroker, s *grpc.Server) error {
-	pluginv3.RegisterRouteServiceServer(s, p.server)
-	return nil
-}
-
-func (*routeGRPCPlugin) GRPCClient(_ context.Context, _ *plugin.GRPCBroker, c *grpc.ClientConn) (any, error) {
-	return pluginv3.NewRouteServiceClient(c), nil
-}
-
-type dataGRPCPlugin struct {
-	plugin.NetRPCUnsupportedPlugin
-	plugin.GRPCPlugin
-	server pluginv3.DataServiceServer
-}
-
-func (p *dataGRPCPlugin) GRPCServer(_ *plugin.GRPCBroker, s *grpc.Server) error {
-	pluginv3.RegisterDataServiceServer(s, p.server)
-	return nil
-}
-
-func (*dataGRPCPlugin) GRPCClient(_ context.Context, _ *plugin.GRPCBroker, c *grpc.ClientConn) (any, error) {
-	return pluginv3.NewDataServiceClient(c), nil
-}
-
-type diagnosticsGRPCPlugin struct {
-	plugin.NetRPCUnsupportedPlugin
-	plugin.GRPCPlugin
-	server pluginv3.DiagnosticsServiceServer
-}
-
-func (p *diagnosticsGRPCPlugin) GRPCServer(_ *plugin.GRPCBroker, s *grpc.Server) error {
-	// The plugin SDK authenticates every v3 RPC before dispatch. Metrics are
-	// public, so invoke just this method with panic recovery instead of the
-	// server's unary interceptor chain. Copy the descriptor to avoid changing
-	// generated globals or affecting other servers.
-	desc := pluginv3.DiagnosticsService_ServiceDesc
-	desc.Methods = append([]grpc.MethodDesc(nil), desc.Methods...)
-	for i, method := range desc.Methods {
-		if method.MethodName == "CollectMetrics" {
-			desc.Methods[i].Handler = func(srv any, ctx context.Context, decode func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
-				return method.Handler(srv, ctx, decode, recovery.UnaryServerInterceptor(recovery.WithRecoveryHandler(func(any) error {
-					return status.Error(codes.Internal, "metrics handler panicked")
-				})))
-			}
-		}
-	}
-	s.RegisterService(&desc, p.server)
-	return nil
-}
-
-func (*diagnosticsGRPCPlugin) GRPCClient(_ context.Context, _ *plugin.GRPCBroker, c *grpc.ClientConn) (any, error) {
-	return pluginv3.NewDiagnosticsServiceClient(c), nil
+// AuthenticateAccessToken calls [sdkauth.AuthenticateAccessToken].
+//
+// Deprecated: the plugin SDK authenticates plugin protocol v2 and v3 requests
+// itself; use [sdkauth.AuthenticateAccessToken] to verify a token some other way.
+//
+//go:fix inline
+func AuthenticateAccessToken(ctx context.Context, authenticator authn.Authenticator, token string) (context.Context, error) {
+	return sdkauth.AuthenticateAccessToken(ctx, authenticator, token)
 }

@@ -1,362 +1,40 @@
 package grpcplugin
 
 import (
-	"context"
-	"errors"
-	"fmt"
-	"slices"
-
-	"github.com/grafana/authlib/authn"
-	authlib "github.com/grafana/authlib/types"
+	sdkgrpcplugin "github.com/grafana/grafana-plugin-sdk-go/v3/plugin/grpcplugin"
 	"github.com/hashicorp/go-plugin"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/metadata"
-
-	clientv3 "github.com/grafana/grafana-app-sdk/plugin/client/v3"
-	pluginv3 "github.com/grafana/grafana-app-sdk/plugin/genproto/grafana/plugin/v3"
 )
 
-// ClientV3Options configures how requests to a plugin are authenticated.
+// ClientV3Options is [sdkgrpcplugin.ClientV3Options].
 //
-// Experimental: Plugin protocol v3 is a work in progress and may change or be
-// removed without notice.
-type ClientV3Options struct {
-	// TokenExchanger exchanges the caller's signed access or ID token for an
-	// access token scoped to the request's namespace and audience. Missing
-	// caller credentials fail the request; they never fall back to service
-	// access, except as allowed by IsServiceIdentity.
-	// If nil, NewClientV3 sends no credentials, and plugins that authenticate
-	// requests reject them.
-	TokenExchanger authn.TokenExchanger
+//go:fix inline
+type ClientV3Options = sdkgrpcplugin.ClientV3Options
 
-	// PluginID, if set, is the audience of every token, which the plugin accepts
-	// for every API group it serves (see ServeOpts.PluginID). Otherwise each
-	// token's audience is the request's API group.
-	PluginID string
-
-	// Groups lists the API groups the plugin serves. Requests for other groups
-	// fail before any token is minted. It is required without PluginID, so a
-	// request routed to the wrong plugin cannot hand it a token for another app.
-	Groups []string
-
-	// IsServiceIdentity reports whether ctx carries the host's own in-process
-	// service identity, which has no signed token to exchange. Such requests
-	// use the host's service token instead of a delegated one. Grafana passes
-	// identity.IsServiceIdentity. If nil, every request needs a caller token.
-	IsServiceIdentity func(ctx context.Context) bool
-}
-
-func (opts ClientV3Options) validate() error {
-	if opts.TokenExchanger == nil {
-		return errors.New("plugin token exchange: a token exchanger is required")
-	}
-	if opts.PluginID == "" && len(opts.Groups) == 0 {
-		return errors.New("plugin token exchange: the plugin ID or the plugin's API groups are required")
-	}
-	if slices.Contains(opts.Groups, "") {
-		return errors.New("plugin token exchange: API groups must not be empty")
-	}
-	return nil
-}
-
-// clientV3 sends requests to the grafana.plugin.v3 services as given.
-type clientV3 struct {
-	admission   pluginv3.AdmissionServiceClient
-	conversion  pluginv3.ConversionServiceClient
-	route       pluginv3.RouteServiceClient
-	data        pluginv3.DataServiceClient
-	diagnostics pluginv3.DiagnosticsServiceClient
-}
-
-var _ clientv3.Client = (*clientV3)(nil)
-
-// NewClientV3 dispenses clients for all grafana.plugin.v3 services from a
-// negotiated go-plugin client connection. With a TokenExchanger, requests are
-// authenticated as described by WithAuthentication.
+// ClientPluginSet calls [sdkgrpcplugin.ClientPluginSet].
 //
-// Experimental: Plugin protocol v3 is a work in progress and may change or be
-// removed without notice.
-func NewClientV3(rpcClient plugin.ClientProtocol, opts ClientV3Options) (clientv3.Client, error) {
-	if opts.TokenExchanger != nil {
-		if err := opts.validate(); err != nil {
-			return nil, err
-		}
-	}
-
-	admission, err := dispense[pluginv3.AdmissionServiceClient](rpcClient, pluginKeyAdmission)
-	if err != nil {
-		return nil, err
-	}
-
-	conversion, err := dispense[pluginv3.ConversionServiceClient](rpcClient, pluginKeyConversion)
-	if err != nil {
-		return nil, err
-	}
-
-	router, err := dispense[pluginv3.RouteServiceClient](rpcClient, pluginKeyRouter)
-	if err != nil {
-		return nil, err
-	}
-
-	data, err := dispense[pluginv3.DataServiceClient](rpcClient, pluginKeyData)
-	if err != nil {
-		return nil, err
-	}
-	diagnostics, err := dispense[pluginv3.DiagnosticsServiceClient](rpcClient, pluginKeyDiagnostics)
-	if err != nil {
-		return nil, err
-	}
-	client := &clientV3{admission: admission, conversion: conversion, route: router, data: data, diagnostics: diagnostics}
-	if opts.TokenExchanger == nil {
-		return client, nil
-	}
-	return WithAuthentication(client, opts)
+//go:fix inline
+func ClientPluginSet() plugin.PluginSet {
+	return sdkgrpcplugin.ClientPluginSet()
 }
 
-// NewClientV3FromConn returns a client for the grafana.plugin.v3 services on
-// conn, for plugins reached without go-plugin, such as a remote plugin host.
-// With a TokenExchanger, requests are authenticated as described by
-// WithAuthentication.
+// NewClientV3 calls [sdkgrpcplugin.NewClientV3].
 //
-// Experimental: Plugin protocol v3 is a work in progress and may change or be
-// removed without notice.
-func NewClientV3FromConn(conn grpc.ClientConnInterface, opts ClientV3Options) (clientv3.Client, error) {
-	if conn == nil {
-		return nil, errors.New("a gRPC connection is required")
-	}
-	client := &clientV3{
-		admission:   pluginv3.NewAdmissionServiceClient(conn),
-		conversion:  pluginv3.NewConversionServiceClient(conn),
-		route:       pluginv3.NewRouteServiceClient(conn),
-		data:        pluginv3.NewDataServiceClient(conn),
-		diagnostics: pluginv3.NewDiagnosticsServiceClient(conn),
-	}
-	if opts.TokenExchanger == nil {
-		return client, nil
-	}
-	return WithAuthentication(client, opts)
+//go:fix inline
+func NewClientV3(rpcClient plugin.ClientProtocol, opts sdkgrpcplugin.ClientV3Options) (sdkgrpcplugin.Client, error) {
+	return sdkgrpcplugin.NewClientV3(rpcClient, opts)
 }
 
-func dispense[T any](rpcClient plugin.ClientProtocol, key string) (T, error) {
-	var zero T
-	raw, err := rpcClient.Dispense(key)
-	if err != nil {
-		return zero, fmt.Errorf("dispense plugin %q: %w", key, err)
-	}
-
-	client, ok := raw.(T)
-	if !ok {
-		return zero, fmt.Errorf("dispense plugin %q: unexpected client type %T", key, raw)
-	}
-	return client, nil
-}
-
-// AdmissionReview implements [clientv3.Client].
-func (c *clientV3) AdmissionReview(ctx context.Context, in *pluginv3.AdmissionReviewRequest) (*pluginv3.AdmissionReviewResponse, error) {
-	return c.admission.AdmissionReview(ctx, in)
-}
-
-// CallRoute implements [clientv3.Client].
-func (c *clientV3) CallRoute(ctx context.Context, in *pluginv3.CallRouteRequest) (grpc.ServerStreamingClient[pluginv3.CallRouteResponse], error) {
-	return c.route.CallRoute(ctx, in)
-}
-
-// ConvertObjects implements [clientv3.Client].
-func (c *clientV3) ConvertObjects(ctx context.Context, in *pluginv3.ConvertObjectsRequest) (*pluginv3.ConvertObjectsResponse, error) {
-	return c.conversion.ConvertObjects(ctx, in)
-}
-
-// QueryChunkedData implements [clientv3.Client].
-func (c *clientV3) QueryChunkedData(ctx context.Context, in *pluginv3.QueryChunkedDataRequest) (grpc.ServerStreamingClient[pluginv3.QueryChunkedDataResponse], error) {
-	return c.data.QueryChunkedData(ctx, in)
-}
-
-// CheckHealth implements [clientv3.Client].
-func (c *clientV3) CheckHealth(ctx context.Context, in *pluginv3.CheckHealthRequest) (*pluginv3.CheckHealthResponse, error) {
-	return c.diagnostics.CheckHealth(ctx, in)
-}
-
-// CollectMetrics implements [clientv3.Client].
-func (c *clientV3) CollectMetrics(ctx context.Context, in *pluginv3.CollectMetricsRequest) (*pluginv3.CollectMetricsResponse, error) {
-	return c.diagnostics.CollectMetrics(ctx, in)
-}
-
-// WithAuthentication returns a client that sends each request through next with
-// an access token exchanged for the caller in the request context's AuthInfo.
-// It prefers the caller's signed access token, preserving an existing actor
-// chain, and otherwise exchanges the caller's signed ID token. The token is
-// scoped to the request's namespace when it has a single one, and otherwise to
-// the caller's. See ClientV3Options for the audience and service identities.
-// CollectMetrics is process-wide and is forwarded without token exchange.
+// NewClientV3FromConn calls [sdkgrpcplugin.NewClientV3FromConn].
 //
-// Experimental: Plugin protocol v3 is a work in progress and may change or be
-// removed without notice.
-func WithAuthentication(next clientv3.Client, opts ClientV3Options) (clientv3.Client, error) {
-	if next == nil {
-		return nil, errors.New("plugin token exchange: a client is required")
-	}
-	if err := opts.validate(); err != nil {
-		return nil, err
-	}
-	return &authenticatedClientV3{
-		next:              next,
-		tokenExchange:     opts.TokenExchanger,
-		pluginID:          opts.PluginID,
-		groups:            slices.Clone(opts.Groups),
-		isServiceIdentity: opts.IsServiceIdentity,
-	}, nil
+//go:fix inline
+func NewClientV3FromConn(conn grpc.ClientConnInterface, opts sdkgrpcplugin.ClientV3Options) (sdkgrpcplugin.Client, error) {
+	return sdkgrpcplugin.NewClientV3FromConn(conn, opts)
 }
 
-// authenticatedClientV3 adds the caller's exchanged access token to requests.
-type authenticatedClientV3 struct {
-	next clientv3.Client
-
-	tokenExchange     authn.TokenExchanger
-	pluginID          string
-	groups            []string
-	isServiceIdentity func(ctx context.Context) bool
-}
-
-var _ clientv3.Client = (*authenticatedClientV3)(nil)
-
-// addMetadataToContext attaches an access token for a request to group. The
-// token is scoped to namespace when the request has a single one, and otherwise
-// to the caller's.
-func (c *authenticatedClientV3) addMetadataToContext(ctx context.Context, group, namespace string) (context.Context, error) {
-	if group == "" {
-		return nil, errors.New("plugin token exchange: API group is required")
-	}
-	if len(c.groups) > 0 && !slices.Contains(c.groups, group) {
-		return nil, fmt.Errorf("plugin token exchange: API group %q is not served by this plugin", group)
-	}
-	audience := group
-	if c.pluginID != "" {
-		audience = c.pluginID
-	}
-	caller, ok := authlib.AuthInfoFrom(ctx)
-	if !ok || caller == nil {
-		return nil, errors.New("plugin token exchange: caller auth info is required")
-	}
-	// An empty subject token requests the host's own service token.
-	subjectToken := ""
-	if c.isServiceIdentity == nil || !c.isServiceIdentity(ctx) {
-		// Prefer the access token to preserve an existing delegation chain.
-		// An ID token starts a new on-behalf-of exchange for a user.
-		subjectToken = caller.GetAccessToken()
-		if subjectToken == "" {
-			subjectToken = caller.GetIDToken()
-		}
-		if subjectToken == "" {
-			return nil, errors.New("plugin token exchange: caller access or ID token is required")
-		}
-	}
-	if caller.GetNamespace() == "" {
-		return nil, errors.New("plugin token exchange: caller namespace is required")
-	}
-	if namespace == "" {
-		namespace = caller.GetNamespace()
-	} else if !authlib.NamespaceMatches(caller.GetNamespace(), namespace) {
-		return nil, errors.New("plugin token exchange: caller namespace does not cover the requested namespace")
-	}
-	rsp, err := c.tokenExchange.Exchange(ctx, authn.TokenExchangeRequest{
-		Namespace:    namespace,
-		Audiences:    []string{audience},
-		SubjectToken: subjectToken,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("plugin token exchange: %w", err)
-	}
-	if rsp == nil || rsp.Token == "" {
-		return nil, errors.New("plugin token exchange: empty access token")
-	}
-
-	md, _ := metadata.FromOutgoingContext(ctx)
-	md = md.Copy()
-	md.Set("x-access-token", rsp.Token)
-	// Identity is embedded in the exchanged token. A stale ID token must not
-	// override it when the server authenticates the request.
-	md.Delete("x-id-token")
-	return metadata.NewOutgoingContext(ctx, md), nil
-}
-
-// AdmissionReview implements [clientv3.Client].
-func (c *authenticatedClientV3) AdmissionReview(ctx context.Context, in *pluginv3.AdmissionReviewRequest) (*pluginv3.AdmissionReviewResponse, error) {
-	if err := validateAdmissionNamespace(in); err != nil {
-		return nil, err
-	}
-	namespace, err := singleNamespace(in.GetObjectBytes(), in.GetOldObjectBytes())
-	if err != nil {
-		return nil, err
-	}
-	ctx, err = c.addMetadataToContext(ctx, in.GetKind().GetGroup(), namespace)
-	if err != nil {
-		return nil, err
-	}
-	return c.next.AdmissionReview(ctx, in)
-}
-
-// CallRoute implements [clientv3.Client].
-func (c *authenticatedClientV3) CallRoute(ctx context.Context, in *pluginv3.CallRouteRequest) (grpc.ServerStreamingClient[pluginv3.CallRouteResponse], error) {
-	ctx, err := c.addMetadataToContext(ctx, in.GetGroup(), in.GetNamespace())
-	if err != nil {
-		return nil, err
-	}
-	return c.next.CallRoute(ctx, in)
-}
-
-// QueryChunkedData implements [clientv3.Client].
-func (c *authenticatedClientV3) QueryChunkedData(ctx context.Context, in *pluginv3.QueryChunkedDataRequest) (grpc.ServerStreamingClient[pluginv3.QueryChunkedDataResponse], error) {
-	ctx, err := c.addMetadataToContext(ctx, in.GetResource().GetGroup(), in.GetResource().GetNamespace())
-	if err != nil {
-		return nil, err
-	}
-	return c.next.QueryChunkedData(ctx, in)
-}
-
-// CheckHealth implements [clientv3.Client].
-func (c *authenticatedClientV3) CheckHealth(ctx context.Context, in *pluginv3.CheckHealthRequest) (*pluginv3.CheckHealthResponse, error) {
-	ctx, err := c.addMetadataToContext(ctx, in.GetResource().GetGroup(), in.GetResource().GetNamespace())
-	if err != nil {
-		return nil, err
-	}
-	return c.next.CheckHealth(ctx, in)
-}
-
-// CollectMetrics implements [clientv3.Client] without exchanging a caller token.
-func (c *authenticatedClientV3) CollectMetrics(ctx context.Context, in *pluginv3.CollectMetricsRequest) (*pluginv3.CollectMetricsResponse, error) {
-	return c.next.CollectMetrics(ctx, in)
-}
-
-// ConvertObjects implements [clientv3.Client].
-func (c *authenticatedClientV3) ConvertObjects(ctx context.Context, in *pluginv3.ConvertObjectsRequest) (*pluginv3.ConvertObjectsResponse, error) {
-	group := in.GetTarget().GetGroup()
-	raws := in.GetObjects()
-	namespace, err := singleNamespace(raws...)
-	if err != nil {
-		return nil, err
-	}
-	ctx, err = c.addMetadataToContext(ctx, group, namespace)
-	if err != nil {
-		return nil, err
-	}
-	return c.next.ConvertObjects(ctx, in)
-}
-
-// singleNamespace returns the namespace shared by all non-empty objects, or ""
-// if they span several namespaces or are cluster-scoped. The token is then
-// scoped to the caller's namespace, which the server checks against each object.
-func singleNamespace(raws ...[]byte) (string, error) {
-	namespaces, err := objectNamespaces(raws...)
-	if err != nil {
-		return "", err
-	}
-	if len(namespaces) == 0 {
-		return "", nil
-	}
-	for _, ns := range namespaces[1:] {
-		if ns != namespaces[0] {
-			return "", nil
-		}
-	}
-	return namespaces[0], nil
+// WithAuthentication calls [sdkgrpcplugin.WithAuthentication].
+//
+//go:fix inline
+func WithAuthentication(next sdkgrpcplugin.Client, opts sdkgrpcplugin.ClientV3Options) (sdkgrpcplugin.Client, error) {
+	return sdkgrpcplugin.WithAuthentication(next, opts)
 }
