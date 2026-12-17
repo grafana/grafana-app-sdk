@@ -30,8 +30,8 @@ type ServeOpts struct {
 	HealthServer pluginproto.HealthServiceServer
 
 	// Authenticator is the authenticator the plugin SDK verifies each request's
-	// access token with (backend.ServeOpts.Authentication, which plugin.Run
-	// sets): its server rejects a request without a single access token, or
+	// access token with (backend.ServeOpts.Authentication in plugin SDK v0):
+	// its server rejects a request without a single access token, or
 	// with a separate ID token, before it reaches a service. The services then
 	// check the requested group and namespaces against the caller's AuthInfo.
 	// Handlers remain responsible for resource authorization and object
