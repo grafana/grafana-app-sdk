@@ -6,6 +6,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"github.com/grafana/grafana-app-sdk/logging"
 	"github.com/grafana/grafana-app-sdk/resource"
 )
 
@@ -73,6 +74,14 @@ func BuildInformerWithSelection(req InformerRequest) (InformerChoice, error) {
 	if err := req.checkProvision(choice.Informer); err != nil {
 		return InformerChoice{}, err
 	}
+	if provided, stated := InformerWatchOptions(choice.Informer); stated {
+		choice.MissingMetadata = req.Options.WatchNeeds.MissingMetadata(provided)
+	}
+	if len(choice.MissingMetadata) > 0 {
+		logging.DefaultLogger.Warn("informer does not announce metadata the kind declares; ignore predicates will"+
+			" not run on those deliveries and handlers fetch the object instead",
+			"kind", req.Kind.GroupVersionKind().String(), "missing", strings.Join(choice.MissingMetadata, "; "))
+	}
 	return choice, nil
 }
 
@@ -82,9 +91,10 @@ func (choice InformerChoice) ReportSelection(kind resource.Kind, report func(Inf
 		return
 	}
 	report(InformerSelection{
-		Kind:      kind.GroupVersionKind(),
-		Mechanism: informerMechanismName(choice.Informer),
-		Fallback:  choice.Fallback,
+		Kind:            kind.GroupVersionKind(),
+		Mechanism:       informerMechanismName(choice.Informer),
+		Fallback:        choice.Fallback,
+		MissingMetadata: choice.MissingMetadata,
 	})
 }
 
@@ -96,6 +106,8 @@ type InformerSelection struct {
 	// Fallback is nil when fallback status is unknown, including for InformerSupplier results.
 	// Use NewInformerSelector to distinguish a fallback from a selected mechanism.
 	Fallback *bool
+	// MissingMetadata names, per channel, metadata the kind declares that the informer does not announce.
+	MissingMetadata []string
 }
 
 const (
