@@ -37,7 +37,14 @@ func New(a app.App, authenticator authn.Authenticator) plugin.PluginSet {
 // DataServiceServer and HealthServiceServer if it implements them. A host that
 // serves grafana-plugin-sdk-go/v3 handlers, such as
 // grpcplugin.NewInProcessClient in that module, serves a with them.
+//
+// If a was made by [NewApp], Handlers returns the handlers it was made from, so
+// a host serves them directly: requests do not pass through a's Mutate,
+// Validate, Convert or CallCustomRoute.
 func Handlers(a app.App) sdkplugin.Handlers {
+	if h, ok := a.(*handlersApp); ok {
+		return h.handlers
+	}
 	handlers := sdkplugin.Handlers{
 		RouteHandler: NewRouteAdapter(a),
 		Admission:    NewAdmissionAdapter(a),
@@ -52,7 +59,8 @@ func Handlers(a app.App) sdkplugin.Handlers {
 	return handlers
 }
 
-// ServeOpts returns grpcplugin.ServeOpts serving the services of [Handlers].
+// ServeOpts returns grpcplugin.ServeOpts serving the services of [Handlers],
+// which are a's own handlers if a was made by [NewApp].
 // Callers must set its Authenticator, or explicitly skip authentication.
 func ServeOpts(a app.App) grpcplugin.ServeOpts {
 	handlers := Handlers(a)

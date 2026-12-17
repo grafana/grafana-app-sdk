@@ -131,3 +131,28 @@ func TestNewAppRunnerWaits(t *testing.T) {
 	cancel()
 	require.NoError(t, NewApp(sdkplugin.Handlers{}, nil).Runner().Run(ctx))
 }
+
+type admissionServer struct {
+	pluginproto.UnimplementedAdmissionServiceServer
+}
+
+type healthServer struct {
+	pluginproto.UnimplementedHealthServiceServer
+}
+
+func TestHandlersUnwrapsNewApp(t *testing.T) {
+	// A host serves the handlers an App was made from, not adapters around the
+	// App that call back into them.
+	handlers := sdkplugin.Handlers{
+		Admission: &admissionServer{},
+		Health:    &healthServer{},
+	}
+	a := NewApp(handlers, nil)
+	require.Equal(t, handlers, Handlers(a))
+
+	opts := ServeOpts(a)
+	require.Same(t, handlers.Admission, opts.AdmissionServer)
+	require.Same(t, handlers.Health, opts.HealthServer)
+	require.Nil(t, opts.ConversionServer, "a service the handlers leave out is not served")
+	require.Nil(t, opts.RouteServer)
+}
