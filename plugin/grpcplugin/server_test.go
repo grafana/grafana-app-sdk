@@ -14,7 +14,6 @@ import (
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/grafana/authlib/authn"
 	"github.com/grafana/authlib/types"
-	"github.com/grafana/grafana-plugin-sdk-go/backend/auth"
 	sdkauth "github.com/grafana/grafana-plugin-sdk-go/v3/auth"
 	pluginproto "github.com/grafana/grafana-plugin-sdk-go/v3/genproto/v3/plugin"
 	sdkgrpcplugin "github.com/grafana/grafana-plugin-sdk-go/v3/plugin/grpcplugin"
@@ -34,8 +33,8 @@ func TestServeOptsPluginSet(t *testing.T) {
 	require.NotEmpty(t, sdkgrpcplugin.ClientPluginSet())
 }
 
-// TestServeOptsOnPluginSDKServer serves PluginSet behind the interceptors of
-// backend.Manage, which verify the access token, and calls it with the plugin
+// TestServeOptsOnPluginSDKServer serves PluginSet behind the plugin SDK's
+// request authenticator, which verifies the access token, and calls it with the plugin
 // SDK's client. The services check the request's namespace against the token,
 // and scope the handler's outgoing API calls to it.
 func TestServeOptsOnPluginSDKServer(t *testing.T) {
@@ -100,12 +99,12 @@ func TestServeOptsOnPluginSDKServer(t *testing.T) {
 	})
 }
 
-// serve registers opts.PluginSet on a gRPC server with the interceptors
-// backend.Manage adds, and returns the plugin SDK's client for it.
+// serve registers opts.PluginSet on a gRPC server with the plugin SDK's request
+// authenticator interceptors, and returns the plugin SDK's client for it.
 func serve(t *testing.T, opts ServeOpts, exchanger authn.TokenExchanger) sdkgrpcplugin.Client {
 	t.Helper()
 	listener := bufconn.Listen(1024 * 1024)
-	authenticator := auth.NewRequestAuthenticator(auth.Settings{Authenticator: opts.Authenticator, InsecureSkipAuthentication: opts.InsecureSkipAuthentication})
+	authenticator := sdkauth.NewRequestAuthenticator(sdkauth.Settings{Authenticator: opts.Authenticator, InsecureSkipAuthentication: opts.InsecureSkipAuthentication})
 	server := grpc.NewServer(
 		grpc.UnaryInterceptor(authenticator.UnaryServerInterceptor()),
 		grpc.StreamInterceptor(authenticator.StreamServerInterceptor()),

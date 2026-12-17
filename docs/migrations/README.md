@@ -21,3 +21,4 @@ Minor version upgrades without a migration doc have no breaking changes or chang
 * [v0.64.x → v0.65.x](v0.65.md)
 * [v0.65.x → v0.66.x](v0.66.md)
 * [v0.66.x → v0.67.x](v0.67.md)
+* [v0.67.x → v0.68.x](v0.68.md)

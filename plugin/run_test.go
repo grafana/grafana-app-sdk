@@ -15,8 +15,13 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/grafana/authlib/authn"
+	sdkapp "github.com/grafana/grafana-plugin-sdk-go/v3/app"
+	sdkauth "github.com/grafana/grafana-plugin-sdk-go/v3/auth"
+	"github.com/grafana/grafana-plugin-sdk-go/v3/buildinfo"
+	"github.com/grafana/grafana-plugin-sdk-go/v3/env"
 	pluginproto "github.com/grafana/grafana-plugin-sdk-go/v3/genproto/v3/plugin"
-	goplugin "github.com/hashicorp/go-plugin"
+	sdkplugin "github.com/grafana/grafana-plugin-sdk-go/v3/plugin"
+	sdkgrpcplugin "github.com/grafana/grafana-plugin-sdk-go/v3/plugin/grpcplugin"
 	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -26,14 +31,10 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 	"k8s.io/client-go/rest"
 
-	"github.com/grafana/grafana-plugin-sdk-go/backend"
-	backendapp "github.com/grafana/grafana-plugin-sdk-go/backend/app"
-	"github.com/grafana/grafana-plugin-sdk-go/backend/auth"
-	"github.com/grafana/grafana-plugin-sdk-go/backend/instancemgmt"
-	"github.com/grafana/grafana-plugin-sdk-go/build/buildinfo"
-
 	"github.com/grafana/grafana-app-sdk/app"
 	"github.com/grafana/grafana-app-sdk/health"
+	"github.com/grafana/grafana-app-sdk/logging"
+	"github.com/grafana/grafana-app-sdk/plugin/appadapter"
 	"github.com/grafana/grafana-app-sdk/resource"
 )
 
@@ -111,82 +112,103 @@ func newFakeProvider(appName string) *fakeProvider {
 	}
 }
 
-// stubManage replaces the package-level manage for the duration of the test,
-// recording the arguments Run passed to it and returning err.
-type manageCall struct {
-	pluginID string
-	appFunc  backendapp.InstanceFactoryFunc
-	opts     backendapp.ManageOpts
+// stubRunPlugin replaces the package-level runPlugin for the duration of the
+// test, recording the plugin SDK Config Run passed to it and returning err.
+type runCall struct {
+	called bool
+	config sdkplugin.Config
 }
 
-func stubManage(t *testing.T, err error) *manageCall {
+func stubRunPlugin(t *testing.T, err error) *runCall {
 	t.Helper()
-	call := &manageCall{}
-	orig := manage
-	manage = func(pluginID string, appFunc backendapp.InstanceFactoryFunc, opts backendapp.ManageOpts) error {
-		call.pluginID = pluginID
-		call.appFunc = appFunc
-		call.opts = opts
+	call := &runCall{}
+	orig := runPlugin
+	runPlugin = func(config sdkplugin.Config) error {
+		call.called = true
+		call.config = config
 		return err
 	}
-	t.Cleanup(func() { manage = orig })
+	t.Cleanup(func() { runPlugin = orig })
 	return call
 }
 
+// runRunners runs the plugin SDK runners in config as the plugin SDK does, then
+// stops them and waits for them to return.
+func runRunners(t *testing.T, config sdkplugin.Config) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for _, r := range config.Runners {
+			go func() { _ = r.Run(ctx) }()
+		}
+	}()
+	<-done
+	// Give the runners a moment to start before stopping them.
+	time.Sleep(10 * time.Millisecond)
+	cancel()
+}
+
+func started(r *fakeRunner) bool {
+	select {
+	case <-r.started:
+		return true
+	case <-time.After(time.Second):
+		return false
+	}
+}
+
+func notStarted(r *fakeRunner) bool {
+	select {
+	case <-r.started:
+		return false
+	default:
+		return true
+	}
+}
+
+var testKubeConfig = rest.Config{Host: "https://example.com"}
+
 func TestRun(t *testing.T) {
-	t.Run("manages the plugin using the manifest app name and a stub instance", func(t *testing.T) {
-		call := stubManage(t, nil)
+	t.Run("serves the app with the plugin SDK, using the manifest app name", func(t *testing.T) {
+		call := stubRunPlugin(t, nil)
 		p := newFakeProvider("my-app")
 
-		if err := Run(p, WithInsecureSkipAuthentication()); err != nil {
+		if err := Run(p); err != nil {
 			t.Fatalf("Run returned error: %v", err)
 		}
 
-		if call.pluginID != "my-app" {
-			t.Errorf("expected pluginID %q, got %q", "my-app", call.pluginID)
+		if call.config.PluginID != "my-app" {
+			t.Errorf("expected pluginID %q, got %q", "my-app", call.config.PluginID)
 		}
-		if call.appFunc == nil {
-			t.Fatal("expected an InstanceFactoryFunc to be passed to Manage")
+		h := call.config.Handlers
+		if h.Admission == nil || h.Conversion == nil || h.RouteHandler == nil {
+			t.Errorf("expected the app's admission, conversion and route handlers, got %+v", h)
 		}
-		// The default instance factory should produce the health-check-only stub.
-		inst, err := call.appFunc(context.Background(), backend.AppInstanceSettings{})
-		if err != nil {
-			t.Fatalf("appFunc returned error: %v", err)
+		if len(call.config.Manifest) != 1 || call.config.Manifest[0].ManifestData.Group != "my-app.grafana.app" {
+			t.Errorf("expected the manifest's API group for authentication, got %+v", call.config.Manifest)
 		}
-		if _, ok := inst.(stubInstance); !ok {
-			t.Errorf("expected stubInstance, got %T", inst)
+		if len(call.config.Targets) != 1 || call.config.Targets[0] != sdkplugin.TargetAll {
+			t.Errorf("expected the plugin SDK to always serve the API, got targets %v", call.config.Targets)
 		}
-		// appadapter registers the plugin v3 services as extra plugins.
-		if len(call.opts.ExtraPlugins) == 0 {
-			t.Error("expected ExtraPlugins to be set by Run")
-		}
-		// The plugin SDK authenticates plugin v2 calls with the resolved
-		// authentication; they get the caller middleware, then the app
-		// settings middleware.
-		if len(call.opts.HandlerMiddlewares) != 2 {
-			t.Errorf("expected 2 handler middlewares, got %d", len(call.opts.HandlerMiddlewares))
-		}
-		if !call.opts.Authentication.InsecureSkipAuthentication {
-			t.Error("expected Run to pass the plugin SDK its authentication settings")
-		}
-		if call.opts.Licensing != nil {
-			t.Error("expected Run to leave Licensing unset")
+		if _, ok := logging.DefaultLogger.(*PluginLogger); !ok {
+			t.Errorf("expected logging.DefaultLogger to write to the plugin SDK's logger, got %T", logging.DefaultLogger)
 		}
 	})
 
 	t.Run("passes manifest data, kube config and specific config to NewApp", func(t *testing.T) {
-		stubManage(t, nil)
+		stubRunPlugin(t, nil)
 		p := newFakeProvider("my-app")
 		p.specificConfig = "specific"
-		kubeConfig := rest.Config{Host: "https://example.com"}
 
-		if err := Run(p, WithKubeConfig(kubeConfig), WithInsecureSkipAuthentication()); err != nil {
+		if err := Run(p, WithKubeConfig(testKubeConfig)); err != nil {
 			t.Fatalf("Run returned error: %v", err)
 		}
 
 		got := p.app.cfg
-		if got.KubeConfig.Host != kubeConfig.Host {
-			t.Errorf("expected kube config host %q, got %q", kubeConfig.Host, got.KubeConfig.Host)
+		if got.KubeConfig.Host != testKubeConfig.Host {
+			t.Errorf("expected kube config host %q, got %q", testKubeConfig.Host, got.KubeConfig.Host)
 		}
 		if got.ManifestData.AppName != "my-app" {
 			t.Errorf("expected manifest data to be passed through, got %+v", got.ManifestData)
@@ -196,231 +218,216 @@ func TestRun(t *testing.T) {
 		}
 	})
 
-	t.Run("runs the app runner and stops it when Manage returns", func(t *testing.T) {
-		stubManage(t, nil)
+	t.Run("serves an app made from plugin SDK handlers with those handlers", func(t *testing.T) {
+		call := stubRunPlugin(t, nil)
+		handlers := sdkplugin.Handlers{Admission: &admitAll{}}
+		p := newFakeProvider("my-app")
+		provider := &handlersProvider{fakeProvider: p, app: appadapter.NewApp(handlers, nil)}
+
+		if err := Run(provider); err != nil {
+			t.Fatalf("Run returned error: %v", err)
+		}
+		if call.config.Handlers != handlers {
+			t.Errorf("expected the app's own handlers, got %+v", call.config.Handlers)
+		}
+	})
+
+	t.Run("gives the plugin SDK the manifest's extra permissions", func(t *testing.T) {
+		call := stubRunPlugin(t, nil)
+		p := newFakeProvider("my-app")
+		p.manifest.ManifestData.ExtraPermissions = &app.Permissions{AccessKinds: []app.KindPermission{{
+			Group: "folder.grafana.app", Resource: "folders", Actions: []app.KindPermissionAction{"get"},
+		}}}
+
+		if err := Run(p); err != nil {
+			t.Fatalf("Run returned error: %v", err)
+		}
+		got := call.config.Manifest[0].ManifestData.ExtraPermissions
+		want := &sdkapp.Permissions{AccessKinds: []sdkapp.KindPermission{{
+			Group: "folder.grafana.app", Resource: "folders", Actions: []sdkapp.KindPermissionAction{"get"},
+		}}}
+		if gotJSON, wantJSON := mustJSON(t, got), mustJSON(t, want); gotJSON != wantJSON {
+			t.Errorf("expected extra permissions %s, got %s", wantJSON, gotJSON)
+		}
+	})
+
+	t.Run("runs the app runner with the plugin", func(t *testing.T) {
+		call := stubRunPlugin(t, nil)
 		p := newFakeProvider("my-app")
 		runner := p.app.runner.(*fakeRunner)
 
-		if err := Run(p, WithKubeConfig(rest.Config{Host: "https://example.com"}), WithInsecureSkipAuthentication()); err != nil {
+		if err := Run(p, WithKubeConfig(testKubeConfig)); err != nil {
 			t.Fatalf("Run returned error: %v", err)
 		}
-
-		select {
-		case <-runner.started:
-		default:
-			t.Error("expected the app runner to have been started")
+		if len(call.config.Runners) != 1 || call.config.Runners[0].Target() != appRunnerTarget {
+			t.Fatalf("expected the app runner, got %v", call.config.Runners)
 		}
-		select {
-		case <-runner.done:
-		default:
-			t.Error("expected the app runner to have been stopped before Run returned")
+		runRunners(t, call.config)
+		if !started(runner) {
+			t.Error("expected the app runner to have been started")
 		}
 	})
 
 	t.Run("runs only the targeted named runner", func(t *testing.T) {
-		stubManage(t, nil)
+		call := stubRunPlugin(t, nil)
 		p := newFakeProvider("my-app")
 		all := p.app.runner.(*fakeRunner)
 		named := newFakeRunner()
 		other := newFakeRunner()
 		p.app.named = map[string]app.Runnable{"one": named, "two": other}
 
-		if err := Run(p, WithKubeConfig(rest.Config{Host: "https://example.com"}), WithInsecureSkipAuthentication(), WithTarget("one")); err != nil {
+		if err := Run(p, WithKubeConfig(testKubeConfig), WithTarget("one")); err != nil {
 			t.Fatalf("Run returned error: %v", err)
 		}
-		for name, r := range map[string]*fakeRunner{"all": all, "two": other} {
-			select {
-			case <-r.started:
-				t.Errorf("expected runner %q not to be started", name)
-			default:
-			}
+		runRunners(t, call.config)
+		if !started(named) {
+			t.Error("expected the targeted runner to have been started")
 		}
-		select {
-		case <-named.done:
-		default:
-			t.Error("expected the targeted runner to have run and stopped")
+		if !notStarted(all) || !notStarted(other) {
+			t.Error("expected only the targeted runner to be started")
 		}
 	})
 
 	t.Run("reads the target from the environment", func(t *testing.T) {
-		stubManage(t, nil)
+		call := stubRunPlugin(t, nil)
 		t.Setenv(EnvVarTarget, "one")
 		p := newFakeProvider("my-app")
 		named := newFakeRunner()
 		p.app.named = map[string]app.Runnable{"one": named}
 
-		if err := Run(p, WithKubeConfig(rest.Config{Host: "https://example.com"}), WithInsecureSkipAuthentication()); err != nil {
+		if err := Run(p, WithKubeConfig(testKubeConfig)); err != nil {
 			t.Fatalf("Run returned error: %v", err)
 		}
-		select {
-		case <-named.started:
-		default:
+		runRunners(t, call.config)
+		if !started(named) {
 			t.Error("expected the targeted runner to have been started")
 		}
 	})
 
 	t.Run("runs multiple targets from a comma-separated environment variable", func(t *testing.T) {
-		stubManage(t, nil)
+		call := stubRunPlugin(t, nil)
 		t.Setenv(EnvVarTarget, " one, two ,one")
 		p := newFakeProvider("my-app")
 		one, two, three := newFakeRunner(), newFakeRunner(), newFakeRunner()
 		p.app.named = map[string]app.Runnable{"one": one, "two": two, "three": three}
 
-		if err := Run(p, WithKubeConfig(rest.Config{Host: "https://example.com"}), WithInsecureSkipAuthentication()); err != nil {
+		if err := Run(p, WithKubeConfig(testKubeConfig)); err != nil {
 			t.Fatalf("Run returned error: %v", err)
 		}
-		for name, r := range map[string]*fakeRunner{"one": one, "two": two} {
-			select {
-			case <-r.started:
-			default:
-				t.Errorf("expected runner %q to have been started", name)
-			}
+		runRunners(t, call.config)
+		if !started(one) || !started(two) {
+			t.Error("expected runners one and two to have been started")
 		}
-		select {
-		case <-three.started:
+		if !notStarted(three) {
 			t.Error("expected runner three not to be started")
-		default:
 		}
 	})
 
-	t.Run("target none runs nothing", func(t *testing.T) {
-		call := stubManage(t, nil)
+	t.Run("target none serves the plugin without runners", func(t *testing.T) {
+		call := stubRunPlugin(t, nil)
 		p := newFakeProvider("my-app")
-		all := p.app.runner.(*fakeRunner)
 
-		if err := Run(p, WithKubeConfig(rest.Config{Host: "https://example.com"}), WithInsecureSkipAuthentication(), WithTarget(TargetNone)); err != nil {
+		if err := Run(p, WithKubeConfig(testKubeConfig), WithTarget(TargetNone)); err != nil {
 			t.Fatalf("Run returned error: %v", err)
 		}
-		select {
-		case <-all.started:
-			t.Error("expected the app runner not to be started")
-		default:
+		if !call.called {
+			t.Error("expected the plugin to be served")
 		}
-		if call.appFunc == nil {
-			t.Error("expected Manage to be called")
+		if len(call.config.Runners) != 0 {
+			t.Errorf("expected no runners, got %v", call.config.Runners)
 		}
 	})
 
 	t.Run("all and none cannot be combined", func(t *testing.T) {
-		stubManage(t, nil)
+		stubRunPlugin(t, nil)
 		for _, targets := range [][]string{{"all", "one"}, {"one", "none"}} {
 			p := newFakeProvider("my-app")
 			p.app.named = map[string]app.Runnable{"one": newFakeRunner()}
-			if err := Run(p, WithInsecureSkipAuthentication(), WithTarget(targets...)); err == nil {
+			if err := Run(p, WithTarget(targets...)); err == nil {
 				t.Errorf("expected an error for targets %v", targets)
 			}
 		}
 	})
 
 	t.Run("target all runs the whole app runner", func(t *testing.T) {
-		stubManage(t, nil)
+		call := stubRunPlugin(t, nil)
 		p := newFakeProvider("my-app")
 		all := p.app.runner.(*fakeRunner)
 
-		if err := Run(p, WithKubeConfig(rest.Config{Host: "https://example.com"}), WithInsecureSkipAuthentication(), WithTarget(TargetAll)); err != nil {
+		if err := Run(p, WithKubeConfig(testKubeConfig), WithTarget(TargetAll)); err != nil {
 			t.Fatalf("Run returned error: %v", err)
 		}
-		select {
-		case <-all.started:
-		default:
+		runRunners(t, call.config)
+		if !started(all) {
 			t.Error("expected the app runner to have been started")
 		}
 	})
 
 	t.Run("returns an error for an unknown target", func(t *testing.T) {
-		call := stubManage(t, nil)
+		call := stubRunPlugin(t, nil)
 		p := newFakeProvider("my-app")
 		p.app.named = map[string]app.Runnable{"one": newFakeRunner()}
 
-		err := Run(p, WithInsecureSkipAuthentication(), WithTarget("nope"))
+		err := Run(p, WithTarget("nope"))
 		if err == nil || !strings.Contains(err.Error(), `unknown target "nope"`) || !strings.Contains(err.Error(), "one") {
 			t.Fatalf("expected unknown target error listing targets, got %v", err)
 		}
-		if call.appFunc != nil {
-			t.Error("expected Manage not to be called")
+		if call.called {
+			t.Error("expected the plugin not to be served")
 		}
 	})
 
-	t.Run("does not start the app runner without a kube config", func(t *testing.T) {
-		stubManage(t, nil)
+	t.Run("does not run the app runner without a kube config", func(t *testing.T) {
+		call := stubRunPlugin(t, nil)
 		// BuildKubeConfig needs a router URL.
-		t.Setenv(auth.EnvVarAPIAccessRouterURL, "")
-		t.Setenv(legacyAPIAccessEnvVars[auth.EnvVarAPIAccessRouterURL], "")
-		p := newFakeProvider("my-app")
-		runner := p.app.runner.(*fakeRunner)
-
-		if err := Run(p, WithInsecureSkipAuthentication()); err != nil {
-			t.Fatalf("Run returned error: %v", err)
-		}
-
-		select {
-		case <-runner.started:
-			t.Error("expected the app runner not to be started")
-		default:
-		}
-	})
-
-	t.Run("honours WithPluginID and WithAppFunc overrides", func(t *testing.T) {
-		call := stubManage(t, nil)
-		p := newFakeProvider("my-app")
-		var appFuncCalled bool
-		appFunc := func(context.Context, backend.AppInstanceSettings) (instancemgmt.Instance, error) {
-			appFuncCalled = true
-			return stubInstance{}, nil
-		}
-
-		err := Run(p, WithPluginID("override-id"), WithAppFunc(appFunc), WithInsecureSkipAuthentication())
-		if err != nil {
-			t.Fatalf("Run returned error: %v", err)
-		}
-
-		if call.pluginID != "override-id" {
-			t.Errorf("expected pluginID %q, got %q", "override-id", call.pluginID)
-		}
-		if _, err := call.appFunc(context.Background(), backend.AppInstanceSettings{}); err != nil {
-			t.Fatalf("appFunc returned error: %v", err)
-		}
-		if !appFuncCalled {
-			t.Error("expected the provided InstanceFactoryFunc to be used")
-		}
-	})
-
-	t.Run("serves plugin v3 with the authenticator", func(t *testing.T) {
-		call := stubManage(t, nil)
-		authenticator := authn.NewAccessTokenAuthenticator(authn.NewUnsafeAccessTokenVerifier(authn.VerifierConfig{}))
-
-		if err := Run(newFakeProvider("my-app"), WithAuthenticator(authenticator)); err != nil {
-			t.Fatalf("Run returned error: %v", err)
-		}
-		if len(call.opts.ExtraPlugins) == 0 {
-			t.Error("expected ExtraPlugins to be set by Run")
-		}
-	})
-
-	t.Run("builds the authenticator from the environment", func(t *testing.T) {
-		call := stubManage(t, nil)
-		t.Setenv(auth.EnvVarGrafanaJWKSURL, "https://auth.example.com/jwks")
+		t.Setenv(env.APIAccessRouterURL, "")
+		t.Setenv(legacyAPIAccessEnvVars[env.APIAccessRouterURL], "")
 
 		if err := Run(newFakeProvider("my-app")); err != nil {
 			t.Fatalf("Run returned error: %v", err)
 		}
-		if len(call.opts.ExtraPlugins) == 0 {
-			t.Error("expected ExtraPlugins to be set by Run")
+		if len(call.config.Runners) != 0 {
+			t.Errorf("expected no runners, got %v", call.config.Runners)
 		}
 	})
 
-	t.Run("authenticates with the manifest-derived plugin ID as an audience", func(t *testing.T) {
-		call := stubManage(t, nil)
+	t.Run("honours WithPluginID", func(t *testing.T) {
+		call := stubRunPlugin(t, nil)
+
+		if err := Run(newFakeProvider("my-app"), WithPluginID("override-id")); err != nil {
+			t.Fatalf("Run returned error: %v", err)
+		}
+		if call.config.PluginID != "override-id" {
+			t.Errorf("expected pluginID %q, got %q", "override-id", call.config.PluginID)
+		}
+	})
+
+	t.Run("defaults the plugin ID to the plugin.json ID from the build", func(t *testing.T) {
+		call := stubRunPlugin(t, nil)
+		orig := buildinfo.GetBuildInfo
+		buildinfo.GetBuildInfo = func() (buildinfo.Info, error) { return buildinfo.Info{PluginID: "my-plugin-json-id"}, nil }
+		t.Cleanup(func() { buildinfo.GetBuildInfo = orig })
+
+		if err := Run(newFakeProvider("my-app")); err != nil {
+			t.Fatalf("Run returned error: %v", err)
+		}
+		if call.config.PluginID != "my-plugin-json-id" {
+			t.Errorf("expected pluginID %q, got %q", "my-plugin-json-id", call.config.PluginID)
+		}
+	})
+
+	t.Run("requests are authenticated with the plugin ID and the API group as audiences", func(t *testing.T) {
+		call := stubRunPlugin(t, nil)
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Setenv(auth.EnvVarGrafanaJWKS, testJWKS(t, jose.JSONWebKey{Key: &key.PublicKey, KeyID: "test", Algorithm: string(jose.ES256), Use: "sig"}))
+		t.Setenv(env.JWKS, testJWKS(t, jose.JSONWebKey{Key: &key.PublicKey, KeyID: "test", Algorithm: string(jose.ES256), Use: "sig"}))
 
 		if err := Run(newFakeProvider("my-app")); err != nil {
 			t.Fatalf("Run returned error: %v", err)
 		}
-		admission := serveAdmission(t, call.opts)
+		admission := serveAdmission(t, call.config)
 
 		for _, tt := range []struct {
 			audience string
@@ -432,7 +439,7 @@ func TestRun(t *testing.T) {
 			{audience: "my-app", want: codes.OK},
 			{audience: "other-app", want: codes.Unauthenticated},
 		} {
-			ctx := metadata.NewOutgoingContext(context.Background(), metadata.Pairs("x-access-token", signTestToken(t, key, "test", tt.audience)))
+			ctx := metadata.NewOutgoingContext(t.Context(), metadata.Pairs("x-access-token", signTestToken(t, key, "test", tt.audience)))
 			req := pluginproto.AdmissionReviewRequest_builder{
 				Kind:        pluginproto.GroupVersionKind_builder{Group: new("my-app.grafana.app"), Version: new("v1")}.Build(),
 				ObjectBytes: []byte(`{"metadata":{"namespace":"stacks-1"}}`),
@@ -444,85 +451,16 @@ func TestRun(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects an invalid signing keys URL even when skipping authentication", func(t *testing.T) {
-		stubManage(t, nil)
-		t.Setenv(auth.EnvVarGrafanaJWKSURL, "ftp://auth.example.com/jwks")
-
-		err := Run(newFakeProvider("my-app"), WithInsecureSkipAuthentication())
-		if err == nil || !strings.Contains(err.Error(), "unsupported scheme") {
-			t.Fatalf("expected an unsupported scheme error, got %v", err)
-		}
-	})
-
-	t.Run("skips authentication when the host asks for local development", func(t *testing.T) {
-		call := stubManage(t, nil)
-		t.Setenv(auth.EnvVarInsecureSkipAuthentication, "true")
-
-		if err := Run(newFakeProvider("my-app")); err != nil {
-			t.Fatalf("Run returned error: %v", err)
-		}
-		if len(call.opts.ExtraPlugins) == 0 {
-			t.Error("expected ExtraPlugins to be set by Run")
-		}
-	})
-
-	t.Run("starts without an authenticator, rejecting plugin v3 requests", func(t *testing.T) {
-		for _, tt := range []struct {
-			name      string
-			skipValue string
-		}{
-			{name: "nothing configured"},
-			// Only "true" skips authentication.
-			{name: "skip not \"true\"", skipValue: "1"},
-		} {
-			t.Run(tt.name, func(t *testing.T) {
-				call := stubManage(t, nil)
-				t.Setenv(auth.EnvVarInsecureSkipAuthentication, tt.skipValue)
-
-				if err := Run(newFakeProvider("my-app")); err != nil {
-					t.Fatalf("Run returned error: %v", err)
-				}
-				admission := serveAdmission(t, call.opts)
-
-				for _, md := range []metadata.MD{nil, metadata.Pairs("x-access-token", "token")} {
-					ctx := metadata.NewOutgoingContext(context.Background(), md)
-					req := pluginproto.AdmissionReviewRequest_builder{
-						Kind: pluginproto.GroupVersionKind_builder{Group: new("my-app.grafana.app")}.Build(),
-					}.Build()
-					_, err := admission.AdmissionReview(ctx, req)
-					if got := status.Code(err); got != codes.FailedPrecondition {
-						t.Errorf("metadata %v: expected %v, got %v (%v)", md, codes.FailedPrecondition, got, err)
-					}
-				}
-			})
-		}
-	})
-
-	t.Run("defaults the plugin ID to the plugin.json ID from the build", func(t *testing.T) {
-		call := stubManage(t, nil)
-		orig := buildinfo.GetBuildInfo
-		buildinfo.GetBuildInfo = func() (buildinfo.Info, error) { return buildinfo.Info{PluginID: "my-plugin-json-id"}, nil }
-		t.Cleanup(func() { buildinfo.GetBuildInfo = orig })
-
-		if err := Run(newFakeProvider("my-app"), WithInsecureSkipAuthentication()); err != nil {
-			t.Fatalf("Run returned error: %v", err)
-		}
-		if call.pluginID != "my-plugin-json-id" {
-			t.Errorf("expected pluginID %q, got %q", "my-plugin-json-id", call.pluginID)
-		}
-	})
-
 	t.Run("errors", func(t *testing.T) {
 		newAppErr := errors.New("new app failed")
-		manageErr := errors.New("manage failed")
+		runErr := errors.New("run failed")
 
 		for _, tt := range []struct {
-			name      string
-			provider  app.Provider
-			opts      []RunOption
-			manageErr error
-			wantErr   error
-			wantMsg   string
+			name     string
+			provider app.Provider
+			runErr   error
+			wantErr  error
+			wantMsg  string
 		}{
 			{
 				name:    "nil provider",
@@ -539,24 +477,16 @@ func TestRun(t *testing.T) {
 				wantErr:  newAppErr,
 			},
 			{
-				name:     "ExtraPlugins already set",
+				name:     "the plugin SDK fails",
 				provider: newFakeProvider("my-app"),
-				opts: []RunOption{WithManageOpts(backendapp.ManageOpts{
-					ExtraPlugins: goplugin.PluginSet{"already-set": nil},
-				})},
-				wantMsg: "ExtraPlugins cannot be overridden",
-			},
-			{
-				name:      "Manage fails",
-				provider:  newFakeProvider("my-app"),
-				manageErr: manageErr,
-				wantErr:   manageErr,
+				runErr:   runErr,
+				wantErr:  runErr,
 			},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
-				stubManage(t, tt.manageErr)
+				stubRunPlugin(t, tt.runErr)
 
-				err := Run(tt.provider, append(tt.opts, WithInsecureSkipAuthentication())...)
+				err := Run(tt.provider)
 				if err == nil {
 					t.Fatal("expected an error")
 				}
@@ -571,20 +501,48 @@ func TestRun(t *testing.T) {
 	})
 }
 
-// serveAdmission serves the v3 plugins over an in-memory gRPC connection,
-// authenticated as the plugin SDK does, and returns an admission client for them.
-func serveAdmission(t *testing.T, opts backendapp.ManageOpts) pluginproto.AdmissionServiceClient {
+type admitAll struct {
+	pluginproto.UnimplementedAdmissionServiceServer
+}
+
+// handlersProvider is a provider whose App is app, such as one made by appadapter.NewApp.
+type handlersProvider struct {
+	*fakeProvider
+	app app.App
+}
+
+func (p *handlersProvider) NewApp(app.Config) (app.App, error) { return p.app, nil }
+
+func mustJSON(t *testing.T, v any) string {
 	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+// serveAdmission serves config's handlers over an in-memory gRPC connection,
+// authenticated as the plugin SDK's RunConfig does: with the signing keys from
+// the environment, and the manifests' API groups and the plugin ID as audiences.
+func serveAdmission(t *testing.T, config sdkplugin.Config) pluginproto.AdmissionServiceClient {
+	t.Helper()
+	var groups []string
+	for _, m := range config.Manifest {
+		groups = append(groups, m.ManifestData.Group)
+	}
+	settings, err := sdkauth.Settings{Audiences: groups}.Resolve(config.PluginID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	listener := bufconn.Listen(1024 * 1024)
-	authenticator := auth.NewRequestAuthenticator(opts.Authentication)
+	authenticator := sdkauth.NewRequestAuthenticator(settings)
 	server := grpc.NewServer(
 		grpc.UnaryInterceptor(authenticator.UnaryServerInterceptor()),
 		grpc.StreamInterceptor(authenticator.StreamServerInterceptor()),
 	)
-	for name, p := range opts.ExtraPlugins {
-		if err := p.(goplugin.GRPCPlugin).GRPCServer(nil, server); err != nil {
-			t.Fatalf("register %s: %v", name, err)
-		}
+	if err := sdkgrpcplugin.RegisterServices(server, config.Handlers, sdkgrpcplugin.ServiceOptions{PluginID: config.PluginID, Authentication: settings}); err != nil {
+		t.Fatal(err)
 	}
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(func() { server.Stop(); _ = listener.Close() })

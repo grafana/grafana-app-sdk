@@ -25,9 +25,13 @@ type ServeOpts struct {
 	RouteServer      pluginproto.RouteServiceServer
 	DataServer       pluginproto.DataServiceServer
 
+	// HealthServer checks the settings resource supplied on a health request.
+	// Without it, a request is answered healthy.
+	HealthServer pluginproto.HealthServiceServer
+
 	// Authenticator is the authenticator the plugin SDK verifies each request's
-	// access token with (backend.ServeOpts.Authentication, which plugin.Run
-	// sets): its server rejects a request without a single access token, or
+	// access token with (backend.ServeOpts.Authentication in plugin SDK v0):
+	// its server rejects a request without a single access token, or
 	// with a separate ID token, before it reaches a service. The services then
 	// check the requested group and namespaces against the caller's AuthInfo.
 	// Handlers remain responsible for resource authorization and object
@@ -60,7 +64,7 @@ const pluginKeyV3 = "v3"
 // Experimental: Plugin protocol v3 is a work in progress and may change or be
 // removed without notice.
 func (opts ServeOpts) PluginSet() plugin.PluginSet {
-	if opts.AdmissionServer == nil && opts.ConversionServer == nil && opts.RouteServer == nil && opts.DataServer == nil {
+	if opts.AdmissionServer == nil && opts.ConversionServer == nil && opts.RouteServer == nil && opts.DataServer == nil && opts.HealthServer == nil {
 		return plugin.PluginSet{}
 	}
 	return plugin.PluginSet{pluginKeyV3: &servicesGRPCPlugin{opts: opts}}
@@ -80,6 +84,7 @@ func (p *servicesGRPCPlugin) GRPCServer(_ *plugin.GRPCBroker, s *grpc.Server) er
 		Conversion:   p.opts.ConversionServer,
 		RouteHandler: p.opts.RouteServer,
 		DataQuery:    p.opts.DataServer,
+		Health:       p.opts.HealthServer,
 	}, sdkgrpcplugin.ServiceOptions{
 		PluginID: p.opts.PluginID,
 		Authentication: sdkauth.Settings{

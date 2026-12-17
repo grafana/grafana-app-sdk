@@ -9,12 +9,13 @@ import (
 )
 
 // newCallerMiddleware checks the access token of each plugin protocol v2 call
-// again with the plugin SDK v3's auth package, after backend.Manage has
-// checked it. backend.Manage records the call's namespace, and whether it had a
-// caller token, for its own clients only; BuildKubeConfig's transport and the
-// v3 services read them from package auth. Without this, a handler's outgoing
-// calls would not be scoped to the call's namespace, and a call whose token
-// could not be verified would act as the plugin.
+// that has one (X-Access-Token) with the plugin SDK v3's auth package, and gives
+// the handler the caller, as the grafana.plugin.v3 services get theirs. The
+// plugin SDK v3's server checks tokens only on grafana.plugin.v3 calls. A call
+// without a token has no caller and acts as the plugin, unless the settings
+// require a token, as they do in server mode. A token that does not verify
+// fails the call. The call's namespace scopes the handler's outgoing calls,
+// such as those made with BuildKubeConfig's transport.
 func newCallerMiddleware(a *auth.RequestAuthenticator) backend.HandlerMiddleware {
 	return backend.HandlerMiddlewareFunc(func(next backend.Handler) backend.Handler {
 		return &callerHandler{BaseHandler: backend.NewBaseHandler(next), auth: a}
