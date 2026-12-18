@@ -11,13 +11,13 @@ import (
 	"github.com/grafana/grafana-app-sdk/resource"
 )
 
-// PageFunc reads one client-go LIST page. The caller binds the kind, namespace
-// and selectors. The lister supplies the limit and continuation token.
+// PageFunc reads one page of a client-go LIST. Your function sets the kind, namespace, and selectors. The lister sets
+// Limit and Continue in the ListOptions.
 type PageFunc func(context.Context, metav1.ListOptions) (runtime.Object, error)
 
-// NewPagedIdentityLister reads all pages of a client-go LIST and projects each
-// item to its namespace, name, resource version, and creation time using the
-// kind's object type. A nonpositive page size uses DefaultListerPageSize.
+// NewPagedIdentityLister returns a ResourceLister that reads every page with read, and keeps only the namespace,
+// name, resourceVersion, and creation time of each object, as objects of the kind. A pageSize of 0 or less uses
+// DefaultListerPageSize. Use it with a typed or dynamic client-go client.
 func NewPagedIdentityLister(kind resource.Kind, read PageFunc, pageSize int64) (ResourceLister, error) {
 	if kind.Schema == nil || read == nil {
 		return nil, errors.New("paged lister requires a kind and page function")

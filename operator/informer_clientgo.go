@@ -13,7 +13,7 @@ import (
 	"github.com/grafana/grafana-app-sdk/resource"
 )
 
-// InformerDeltaSource adapts an Informer to client-go event handlers. See NewDeltaSource.
+// InformerDeltaSource connects an Informer to client-go event handlers. See NewDeltaSource.
 //
 // Experimental: the resource change bus is a work in progress and may change or be removed without notice.
 type InformerDeltaSource struct {
@@ -24,22 +24,18 @@ type InformerDeltaSource struct {
 	syncedCh chan struct{}
 }
 
-// NewDeltaSource adapts an Informer for controllers that use cache.ResourceEventHandler.
-// Its AddEventHandler and Run methods match the signatures on cache.SharedIndexInformer.
+// NewDeltaSource connects informer to controllers that use a client-go cache.ResourceEventHandler. Its
+// AddEventHandler and Run methods have the same signatures as on cache.SharedIndexInformer.
 //
-// The informer must finish its initial callbacks before WaitForSync returns.
-// Registration and RunWithContext reject ConcurrentInformer, which reports
-// its underlying informer's sync before its own workers have finished.
+// The informer must finish its handler calls for the first LIST before WaitForSync returns. A ConcurrentInformer, or
+// an informer that wraps one, does not do this, so AddEventHandler and RunWithContext return an error for it.
 //
-// Two points of the mapping are worth knowing, both following from an SDK informer dispatching to handlers rather
-// than handing deltas to a shared processor:
+// Events map to client-go as follows:
 //
-//   - isInInitialList follows the dispatch context of the first successful LIST.
-//   - a delete the informer's re-list detected is wrapped in cache.DeletedFinalStateUnknown, which is what a
-//     client-go handler reads as "the delete was missed, and the object carried with it may be stale". A delete the
-//     live stream delivered is passed through as the object.
-//
-// An informer which reports DeliveryUnknown delivers plain objects and clears the initial LIST flag.
+//   - OnAdd gets isInInitialList set to true for objects from the first successful LIST.
+//   - A delete found by a LIST arrives as a cache.DeletedFinalStateUnknown tombstone, because its object can be out
+//     of date. A delete from the live stream arrives as the object.
+//   - For an informer that reports DeliveryUnknown, deletes arrive as objects, and isInInitialList is false.
 //
 // Experimental: the resource change bus is a work in progress and may change or be removed without notice.
 func NewDeltaSource(informer Informer) *InformerDeltaSource {
@@ -58,8 +54,7 @@ func NewDeltaSource(informer Informer) *InformerDeltaSource {
 	return d
 }
 
-// AddEventHandler registers a client-go event handler on the informer. Add every handler before Run, as the
-// informers this wraps require.
+// AddEventHandler adds a client-go event handler. Add every handler before you call Run.
 func (d *InformerDeltaSource) AddEventHandler(
 	handler cache.ResourceEventHandler,
 ) (cache.ResourceEventHandlerRegistration, error) {
@@ -75,8 +70,8 @@ func (d *InformerDeltaSource) AddEventHandler(
 	return handlerRegistration{source: d}, nil
 }
 
-// Run runs the informer until stopCh is closed. client-go's signature has nowhere to return an error, so one which
-// stopped the informer is logged; RunWithContext returns it instead.
+// Run runs the informer until stopCh is closed. It logs the error that stopped the informer. Use RunWithContext to
+// get the error instead.
 func (d *InformerDeltaSource) Run(stopCh <-chan struct{}) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -92,16 +87,15 @@ func (d *InformerDeltaSource) Run(stopCh <-chan struct{}) {
 	}
 }
 
-// RunWithContext runs the informer until ctx is done, returning what stopped it. It is Run for a caller which has a
-// context and wants the error.
+// RunWithContext runs the informer until ctx is done, and returns the error that stopped it.
 func (d *InformerDeltaSource) RunWithContext(ctx context.Context) error {
 	if d.syncErr != nil {
 		return d.syncErr
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	// The informers this wraps have no HasSynced of their own, so the sync state a client-go registration reports
-	// is latched here. The goroutine ends with the run, since WaitForSync returns when the context is done.
+	// The wrapped informers have no HasSynced, so record the sync state here. The goroutine ends with the run,
+	// because WaitForSync returns when ctx is done.
 	go func() {
 		if err := d.informer.WaitForSync(ctx); err == nil {
 			d.markSynced()
@@ -110,7 +104,7 @@ func (d *InformerDeltaSource) RunWithContext(ctx context.Context) error {
 	return d.informer.Run(ctx)
 }
 
-// HasSynced reports whether the informer has finished its initial LIST callbacks.
+// HasSynced reports whether the handlers have finished with the first LIST.
 func (d *InformerDeltaSource) HasSynced() bool {
 	select {
 	case <-d.syncedCh:
@@ -132,9 +126,8 @@ func (d *InformerDeltaSource) name() string {
 	return "informer"
 }
 
-// handlerRegistration is what AddEventHandler hands back: the sync state of the informer the handler was registered
-// on. It is not an unregistration handle — the informers this wraps cannot remove a handler — so passing it to
-// anything expecting to deregister with it will not do so.
+// handlerRegistration is what AddEventHandler returns. It reports the informer's sync state. It cannot remove the
+// handler, because the wrapped informers cannot remove handlers.
 type handlerRegistration struct {
 	source *InformerDeltaSource
 }
@@ -149,8 +142,8 @@ func (r handlerRegistration) Name() string { return r.source.name() }
 
 func (r handlerRegistration) Done() <-chan struct{} { return r.source.syncedCh }
 
-// clientGoWatcher calls a client-go event handler for each of the informer's dispatches. The handler cannot return
-// an error — client-go's events are informational — so neither does this.
+// clientGoWatcher calls a client-go event handler for each event. client-go handlers return no error, so these
+// methods always return nil.
 type clientGoWatcher struct {
 	handler cache.ResourceEventHandler
 	mu      sync.Mutex
@@ -176,8 +169,7 @@ func (w *clientGoWatcher) Delete(ctx context.Context, obj resource.Object) error
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if DeliveryFromContext(ctx) == DeliveryRelist {
-		// The informer inferred the delete from a list, so the object it carries predates it — which is exactly what
-		// a tombstone tells a client-go handler.
+		// A LIST found this delete, so the object can be out of date. A tombstone tells a client-go handler that.
 		key, err := cache.MetaNamespaceKeyFunc(obj)
 		if err != nil {
 			key = obj.GetName()

@@ -19,30 +19,30 @@ const (
 	informerRetryJitter          = 0.1
 )
 
-// PeriodicListOptions sets defaults for scheduled LIST delivery. A kind's
-// resync settings and the app's informer settings take precedence.
+// PeriodicListOptions holds defaults for the periodic LIST mechanisms. The kind's WatchNeeds.Resync and the app's
+// InformerOptions win over ResyncInterval and PageSize. Zero values use 5 minutes, DefaultListerPageSize, and
+// DefaultPeriodicRetryInterval.
 type PeriodicListOptions struct {
 	ResyncInterval time.Duration
 	PageSize       int64
 	RetryInterval  time.Duration
 }
 
-// NewPeriodicList offers scheduled delivery of full objects from a paginated LIST.
-// When built for plain handlers through BuildInformer, it applies
-// WatchResyncOptions.Ignore to the current object. Objects being deleted still
-// reach the handler.
+// NewPeriodicList returns a mechanism that provides a resync of full objects to every instance, and no live channel.
+// Each sweep reads every page of a LIST, then delivers every object as an add. It sends no deletes.
+//
+// When BuildInformer builds it for a plain handler, it skips objects for which WatchResyncOptions.Ignore returns
+// true, unless InformerOptions.DisableResyncIgnore is set. Objects being deleted are always delivered.
 func NewPeriodicList(defaults PeriodicListOptions) InformerMechanism {
 	return newPeriodicList(defaults, func(lister *clientLister) periodicListDelivery {
 		return completeListDelivery(lister)
 	})
 }
 
-// NewStreamingPeriodicList offers scheduled full-object delivery one page at a
-// time. It dispatches each page through Add before requesting the next and
-// reports synced once the first complete sweep has been dispatched. A failure
-// on a later page leaves earlier deliveries in place. A retry starts at the
-// first page, so handlers may receive the same objects again.
-// It applies WatchResyncOptions.Ignore the same way as NewPeriodicList.
+// NewStreamingPeriodicList returns a mechanism like NewPeriodicList that delivers one page at a time. It delivers
+// each page before it reads the next, and is synced after the first complete sweep. If a page fails, the objects
+// already delivered stay delivered, and the retry starts again at the first page, so handlers can get the same
+// objects again. It applies WatchResyncOptions.Ignore in the same way as NewPeriodicList.
 func NewStreamingPeriodicList(defaults PeriodicListOptions) InformerMechanism {
 	return newPeriodicList(defaults, func(lister *clientLister) periodicListDelivery {
 		return lister.stream
@@ -84,8 +84,9 @@ func resyncIntervalOr(opts InformerOptions, fallback time.Duration) time.Duratio
 	return fallback
 }
 
-// PeriodicInformerOptions configures a scheduled LIST. EventTimeout bounds each
-// handler's context. A handler must honor cancellation to stop early.
+// PeriodicInformerOptions configures a PeriodicInformer. Zero values use 5 minutes for ResyncInterval and
+// DefaultPeriodicRetryInterval for RetryInterval. EventTimeout limits each handler call. The handler must stop when
+// its context is canceled.
 type PeriodicInformerOptions struct {
 	ResyncInterval time.Duration
 	RetryInterval  time.Duration
@@ -95,8 +96,9 @@ type PeriodicInformerOptions struct {
 
 type periodicListDelivery func(context.Context, func([]resource.Object) error) error
 
-// PeriodicInformer runs one LIST sweep at a time and dispatches objects
-// through Add. Objects removed between sweeps generate no delete event.
+// PeriodicInformer lists objects on a schedule and delivers each one through Add, to one handler call at a time. It
+// sends no delete events: an object deleted between sweeps is simply missing from the next sweep. If a LIST fails, it
+// retries after RetryInterval. It is synced after the first successful sweep.
 type PeriodicInformer struct {
 	kind   resource.Kind
 	list   periodicListDelivery
@@ -111,12 +113,14 @@ type PeriodicInformer struct {
 	stopped  chan struct{}
 }
 
-// NewPeriodicInformer creates an informer whose lister returns full objects.
+// NewPeriodicInformer returns a PeriodicInformer that reads with lister. The lister must return full objects. It does
+// not apply WatchResyncOptions.Ignore.
 func NewPeriodicInformer(kind resource.Kind, lister ResourceLister, opts PeriodicInformerOptions) (*PeriodicInformer, error) {
 	return newPeriodicInformer(kind, completeListDelivery(lister), opts, WatchDetailFullObject)
 }
 
-// NewIdentityPeriodicInformer delivers identities from a complete scheduled LIST.
+// NewIdentityPeriodicInformer returns a PeriodicInformer that delivers identities. The lister must return
+// identities, for example NewIdentityLister or NewPagedIdentityLister.
 func NewIdentityPeriodicInformer(kind resource.Kind, lister ResourceLister, opts PeriodicInformerOptions) (*PeriodicInformer, error) {
 	return newPeriodicInformer(kind, completeListDelivery(lister), opts, WatchDetailIdentity)
 }

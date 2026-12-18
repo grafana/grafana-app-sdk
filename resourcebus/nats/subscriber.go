@@ -1,4 +1,4 @@
-// Package nats provides a resourcebus subscriber over Core NATS.
+// Package nats implements resourcebus.Subscriber with Core NATS.
 //
 // Experimental: this package follows the experimental resourcebus contract.
 package nats
@@ -25,20 +25,20 @@ const (
 	reconnectCheckInterval   = 100 * time.Millisecond
 )
 
-// SubscriberOption configures a NATS resource bus subscriber.
+// SubscriberOption configures NewSubscriber.
 type SubscriberOption func(*subscriber)
 
-// WithSubscriptionErrorHandler reports a terminal subscription error after
-// startup readiness. The handler must be safe to call concurrently and must
-// not block. By default these errors are logged.
+// WithSubscriptionErrorHandler sets handler to receive the error when a ready subscription stops and cannot recover.
+// SubscribeConfig.OnTerminalError is also called. handler can be called concurrently and must not block. Without
+// this option, the error is logged.
 func WithSubscriptionErrorHandler(handler func(error)) SubscriberOption {
 	return func(s *subscriber) { s.onError = handler }
 }
 
-// WithQueueGroupName selects the broker queue name for a named group. Use it
-// to share work with existing subscribers during a migration. The function
-// must return a non-empty NATS queue name that can be quoted without escaping.
-// Use distinct names for overlapping scopes that should each receive a copy.
+// WithQueueGroupName sets how the NATS queue name is built for a named group. Use it to share notifications with
+// existing subscribers, for example during a migration. name must return a non-empty queue name that needs no
+// escaping when quoted. Return different names for overlapping scopes that should each get a copy of every
+// notification.
 func WithQueueGroupName(name func(group string, gvr schema.GroupVersionResource, namespace string) string) SubscriberOption {
 	return func(s *subscriber) {
 		if name != nil {
@@ -47,28 +47,28 @@ func WithQueueGroupName(name func(group string, gvr schema.GroupVersionResource,
 	}
 }
 
-// NewSubscriber adapts a caller-owned connection to the resource bus. A nil
-// connection returns a nil subscriber so informers can fall back to API watches.
-// The caller supplies the subject for each resource and namespace (an empty
-// namespace means all namespaces) and the decoder for published notifications.
-// Decode runs on the delivery path. A decode error drops that message.
-// With a nonempty resourcebus.Group.Name, both default and round-robin delivery
-// join a Core NATS queue group. NATS delivers each matching notification to
-// one member of that group. By default the adapter derives the queue name
-// from the group name, resource, and namespace. An empty group name selects
-// broadcast delivery.
-// SubscribeConfig.OnOverflow, set with resourcebus.WithOnOverflow, runs when
-// the NATS client drops queued messages. OnReconnect runs after NATS reconnects
-// and the adapter checks for subscription errors. Use it to catch up on
-// changes missed during the disconnect.
+// NewSubscriber returns a resourcebus.Subscriber that uses conn. If conn is nil, it returns nil, so the bus
+// mechanisms are skipped and kinds fall back to the API watch.
 //
-// The caller manages the connection, including authentication and shutdown.
-// The connection must enable nats.PermissionErrOnSubscribe(true).
-// The connection's error handler receives capacity rejections as
-// nats.ErrMaxSubscriptionsExceeded and token-limit rejections for queue
-// subscriptions as nats.ErrPermissionViolation. The client reports these errors
-// at the connection level, so WaitReady can succeed and OnReconnect can run
-// even if the broker rejected the subscription.
+// subjectFor returns the NATS subject for a resource and namespace. An empty namespace means every namespace. decode
+// turns a published message into a resourcebus.Event. It runs on the delivery path. If it returns an error, the
+// message is dropped.
+//
+// Delivery:
+//
+//   - With an empty resourcebus.Group.Name, every subscriber gets every notification.
+//   - With a group name, both GroupDeliveryDefault and GroupDeliveryRoundRobin join a NATS queue group, so NATS
+//     sends each notification to one member. By default, the queue name is built from the group name, the resource,
+//     and the namespace. Use WithQueueGroupName to change it.
+//   - SubscribeConfig.OnOverflow is called when the NATS client drops queued messages.
+//   - SubscribeConfig.OnReconnect is called after NATS reconnects and the subscription is checked for errors. Use it
+//     to catch up on changes missed while disconnected.
+//
+// You own conn, including authentication and shutdown. conn must be created with
+// nats.PermissionErrOnSubscribe(true). Some rejections are reported only to the connection's error handler:
+// nats.ErrMaxSubscriptionsExceeded when the broker has too many subscriptions, and nats.ErrPermissionViolation for
+// queue subscriptions over a token limit. In those cases WaitReady can succeed, and OnReconnect can be called, even
+// though the broker rejected the subscription.
 func NewSubscriber(
 	conn *natsclient.Conn,
 	subjectFor func(schema.GroupVersionResource, string) string,
@@ -127,8 +127,8 @@ func (s *subscriber) Subscribe(
 		if queue == "" {
 			return nil, fmt.Errorf("%w: NATS queue group name is empty", resourcebus.ErrSubscriptionRejected)
 		}
-		// The broker formats denied queue names with %q. The client matches the
-		// quoted contents against the original name without unescaping them.
+		// The broker quotes denied queue names with %q, and the client compares them without unescaping. So a name
+		// that needs escaping would never match its permission error.
 		if quoted := strconv.Quote(queue); quoted[1:len(quoted)-1] != queue {
 			return nil, fmt.Errorf("%w: NATS queue group name %q requires escaping in permission errors", resourcebus.ErrSubscriptionRejected, queue)
 		}
@@ -141,8 +141,8 @@ func (s *subscriber) Subscribe(
 	if s.conn.IsReconnecting() {
 		return nil, subscribeError(subject, natsclient.ErrConnectionReconnecting)
 	}
-	// Listen before sending SUB so a reconnect during setup is observed. Status
-	// listeners leave any reconnect callback owned by the caller in place.
+	// Listen before sending SUB, so a reconnect during setup is seen. A status listener does not replace the
+	// caller's own reconnect callback.
 	changes := s.conn.StatusChanged(natsclient.CONNECTED, natsclient.CLOSED)
 	var raw *natsclient.Subscription
 	var err error
@@ -201,8 +201,8 @@ type subscription struct {
 
 var _ resourcebus.Subscription = (*subscription)(nil)
 
-// WaitReady waits for the broker to process the SUB and checks for subscription errors.
-// PermissionErrOnSubscribe exposes per-subscription denials on the sync read.
+// WaitReady waits until the broker has processed the subscription, and returns an error if the broker rejected it.
+// Because the connection uses PermissionErrOnSubscribe, a permission error for this subscription is returned here.
 func (s *subscription) WaitReady(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -221,16 +221,15 @@ func (s *subscription) WaitReady(ctx context.Context) error {
 	}
 }
 
-// Close removes this subscription from the caller-owned connection.
+// Close removes this subscription from the connection. It does not close the connection.
 func (s *subscription) Close() error {
 	s.closeOnce.Do(func() {
 		s.cancel()
 		s.conn.RemoveStatusListener(s.changes)
 		err := s.raw.Unsubscribe()
 		if errors.Is(err, natsclient.ErrConnectionDraining) {
-			// Unsubscribe refuses during a drain. Close stops the only
-			// queue reader, so remove the subscription and its pending
-			// messages immediately to let the connection finish draining.
+			// Unsubscribe fails while the connection drains. Nothing reads this subscription after Close, so remove it
+			// and its pending messages now, so the drain can finish.
 			err = s.raw.AutoUnsubscribe(0)
 		}
 		if !errors.Is(err, natsclient.ErrConnectionClosed) && !errors.Is(err, natsclient.ErrBadSubscription) {
@@ -242,7 +241,7 @@ func (s *subscription) Close() error {
 
 func (s *subscription) deliver(handler func(*natsclient.Msg)) {
 	defer func() { _ = s.Close() }()
-	// Release the NATS subscription on cancellation even during a handler call.
+	// Close the NATS subscription when ctx is canceled, even during a handler call.
 	stopClose := context.AfterFunc(s.ctx, func() { _ = s.Close() })
 	defer stopClose()
 
@@ -273,7 +272,7 @@ func (s *subscription) deliver(handler func(*natsclient.Msg)) {
 			}
 			msg, reconnected, err = s.verifyReconnect(&handledReconnect, s.flush)
 		default:
-			// Bound the wait so idle subscriptions can check reconnects.
+			// Limit the wait, so an idle subscription still checks for reconnects.
 			msg, err = s.nextMessage(reconnectCheckInterval)
 		}
 		if err != nil && !retryableRead(err) {
@@ -297,7 +296,7 @@ func (s *subscription) firstMessage() (*natsclient.Msg, error) {
 	if s.conn.IsReconnecting() || s.conn.Stats().Reconnects != s.openedOn {
 		return nil, natsclient.ErrConnectionReconnecting
 	}
-	// After PONG, this read surfaces permission errors reported for this SUB.
+	// After the PONG, this read returns any permission error for this subscription.
 	msg, err := s.nextMessage(0)
 	if s.conn.IsClosed() {
 		return nil, natsclient.ErrConnectionClosed
@@ -324,8 +323,7 @@ func (s *subscription) verifyReconnect(handled *uint64, flush func() error) (*na
 		if s.ctx.Err() != nil || s.conn.IsClosed() {
 			return nil, false, err
 		}
-		// A disconnect clears pending PONG waits. A newer connection will
-		// trigger its own check through the next CONNECTED event.
+		// A disconnect cancels the PONG wait. The next CONNECTED event starts a new check.
 		if !s.connectedOn(reconnect) {
 			return nil, false, nil
 		}
@@ -343,10 +341,10 @@ func (s *subscription) verifyReconnect(handled *uint64, flush func() error) (*na
 	if !s.connectedOn(reconnect) {
 		return nil, false, nil
 	}
-	// PONG orders the permission result before this read. Only the delivery
-	// goroutine reads the subscription, so a queued message stays in order.
+	// The PONG guarantees that any permission error arrives before this read. Only the delivery goroutine reads the
+	// subscription, so queued messages stay in order.
 	msg, err := s.nextMessage(0)
-	// A newer reconnect can clear the permission result from this PONG.
+	// A later reconnect can clear the permission result of this PONG.
 	if !s.connectedOn(reconnect) {
 		return msg, false, nil
 	}
@@ -367,9 +365,8 @@ func (s *subscription) nextMessage(timeout time.Duration) (*natsclient.Msg, erro
 		return msg, err
 	}
 
-	// Replaying a SUB clears nats.go's permission state but can leave a
-	// denial in the error queue that wakes NextMsg. NextMsgWithContext
-	// checks the subscription state without reading that queue.
+	// Sending the SUB again clears nats.go's permission state, but can leave a denial in the error queue that wakes
+	// NextMsg. NextMsgWithContext checks the subscription state without reading that queue.
 	reconnect := s.conn.Stats().Reconnects
 	ctx, cancel := context.WithTimeout(s.ctx, reconnectCheckInterval)
 	defer cancel()
@@ -390,7 +387,7 @@ func (s *subscription) notifyDrops(seen *int) {
 	if s.ctx.Err() != nil || s.onOverflow == nil {
 		return
 	}
-	// A successful enqueue can clear the slow-consumer flag before a read.
+	// A later successful enqueue can clear the slow-consumer flag, so compare drop counts instead.
 	dropped, err := s.raw.Dropped()
 	if err != nil || dropped <= *seen {
 		return
@@ -453,9 +450,9 @@ func validateGroup(group resourcebus.Group) error {
 }
 
 func queueName(group string, gvr schema.GroupVersionResource, namespace string) string {
-	// NATS balances across matching subscriptions with the same queue name,
-	// including overlapping wildcard subjects. Include the subscription scope
-	// so an all-namespaces subscriber and a namespaced one each get a copy.
+	// NATS shares notifications across all matching subscriptions with the same queue name, including overlapping
+	// wildcard subjects. Include the scope in the name, so a subscriber for all namespaces and one for a single
+	// namespace each get a copy.
 	scope := fmt.Appendf(nil, "%q/%q/%q/%q/%q", group, gvr.Group, gvr.Version, gvr.Resource, namespace)
 	return fmt.Sprintf("resourcebus.%x", sha256.Sum256(scope))
 }

@@ -2,36 +2,31 @@ package operator
 
 import "context"
 
-// Delivery is how an event reached a ResourceWatcher. An informer which can tell the difference sets it on the
-// context it dispatches with, so a watcher that cares reads it with DeliveryFromContext and one that does not is
-// unaffected.
+// Delivery is how an event reached a ResourceWatcher. Informers that know it put it in the handler's context. Read
+// it with DeliveryFromContext.
 //
-// The distinction is load-bearing for instrumentation which attributes an event to its cause: a live event is one the
-// change source announced, while a re-list event is the informer's own diff of a list against its snapshot.
-// Measuring the delay between a notification and a reconcile's read of it, say, is only meaningful for the first.
-//
-// The delivered object does not necessarily carry the announced version — a delete delivers the last-known object,
-// and a hydrated read delivers whatever the API returned — so instrumentation which needs the version the
-// announcement was made at reads it with AnnouncedVersionFromContext rather than off the object.
+// Use it for logs and metrics. For example, the time from a notification to a reconcile only makes sense for a
+// DeliveryLive event. To get the version in the notification, use AnnouncedVersionFromContext, not the delivered
+// object: a delete carries the last known object, and a GET returns whatever version the API has.
 //
 // Experimental: the resource change bus is a work in progress and may change or be removed without notice.
 type Delivery string
 
 const (
-	// DeliveryUnknown is the zero value, reported for an informer which does not distinguish the two. A watch-backed
-	// informer is in this case: a resync replays its cache rather than re-listing, so what it dispatches is neither.
+	// DeliveryUnknown is the zero value. Informers that do not record the delivery report it, including the API
+	// watch, whose resync replays its cache instead of listing.
 	DeliveryUnknown Delivery = ""
-	// DeliveryLive is an event the change source announced.
+	// DeliveryLive is an event that the change source (such as a bus) announced.
 	DeliveryLive Delivery = "live"
-	// DeliveryRelist is an event the informer derived from a list: a change the live stream did not deliver here, a
-	// re-delivery of an unchanged object, or the initial list.
+	// DeliveryRelist is an event that the informer found in a LIST: the first LIST, an unchanged object delivered
+	// again, or a change that the live stream did not deliver.
 	DeliveryRelist Delivery = "relist"
 )
 
 type deliveryContextKey struct{}
 
-// DeliveryFromContext reports how the event being handled reached the watcher, or DeliveryUnknown outside a dispatch
-// and for an informer which does not distinguish.
+// DeliveryFromContext returns how the current event reached the watcher. It returns DeliveryUnknown outside a
+// handler call, and for informers that do not record it.
 //
 // Experimental: the resource change bus is a work in progress and may change or be removed without notice.
 func DeliveryFromContext(ctx context.Context) Delivery {
@@ -42,8 +37,8 @@ func DeliveryFromContext(ctx context.Context) Delivery {
 	return delivery
 }
 
-// ContextWithDelivery returns ctx carrying how an event reached a watcher. Informers call it before dispatching; an
-// informer implemented outside the SDK uses it to expose the same signal.
+// ContextWithDelivery returns a copy of ctx that records delivery. Call it before you call a handler, if you write
+// your own informer.
 //
 // Experimental: the resource change bus is a work in progress and may change or be removed without notice.
 func ContextWithDelivery(ctx context.Context, delivery Delivery) context.Context {
@@ -52,11 +47,8 @@ func ContextWithDelivery(ctx context.Context, delivery Delivery) context.Context
 
 type announcedVersionContextKey struct{}
 
-// AnnouncedVersionFromContext reports the resource version the change source announced the event at, which is not
-// in general the version the delivered object carries: a delete delivers the last-known object, and a hydrated read
-// delivers whatever the API returned, either of which may be older or newer than the announcement.
-//
-// It is empty for a re-list delivery, which no announcement caused, and outside a dispatch.
+// AnnouncedVersionFromContext returns the resourceVersion in the notification for the current event. It can differ
+// from the version of the delivered object. It is empty for a DeliveryRelist event, and outside a handler call.
 //
 // Experimental: the resource change bus is a work in progress and may change or be removed without notice.
 func AnnouncedVersionFromContext(ctx context.Context) string {
@@ -67,7 +59,7 @@ func AnnouncedVersionFromContext(ctx context.Context) string {
 	return version
 }
 
-// ContextWithAnnouncedVersion returns ctx carrying the version a live event was announced at.
+// ContextWithAnnouncedVersion returns a copy of ctx that records the resourceVersion in a live notification.
 //
 // Experimental: the resource change bus is a work in progress and may change or be removed without notice.
 func ContextWithAnnouncedVersion(ctx context.Context, resourceVersion string) context.Context {
