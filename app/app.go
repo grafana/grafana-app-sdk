@@ -7,10 +7,13 @@ import (
 	"net/http"
 	"net/url"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"go.opentelemetry.io/otel/trace"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 
 	"github.com/grafana/grafana-app-sdk/health"
+	"github.com/grafana/grafana-app-sdk/logging"
 	"github.com/grafana/grafana-app-sdk/metrics"
 	"github.com/grafana/grafana-app-sdk/resource"
 )
@@ -87,6 +90,16 @@ type Config struct {
 	ManifestData ManifestData
 	// SpecificConfig is app-specific config (as opposed to generic config)
 	SpecificConfig SpecificConfig
+	// Logger, Registerer and Tracer are optional, process-wide services a runner shares with the app.
+	// Apps built with FromDefinition use them instead of globals. When Registerer is set, the app registers
+	// its metrics on it and returns none from PrometheusCollectors, so the runner must not register them again.
+	Logger     logging.Logger
+	Registerer prometheus.Registerer
+	Tracer     trace.Tracer
+	// Clients is an optional ClientGenerator the runner shares with the app.
+	Clients resource.ClientGenerator
+	// Capabilities are what the runner's environment provides, keyed by name. See Runtime.Provide.
+	Capabilities map[Capability]any
 }
 
 // SpecificConfig is app-specific configuration which can vary from app to app
