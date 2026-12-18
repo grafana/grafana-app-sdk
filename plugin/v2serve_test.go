@@ -49,7 +49,7 @@ func (i *v2Instance) CheckHealth(context.Context, *backend.CheckHealthRequest) (
 	return &backend.CheckHealthResult{Status: backend.HealthStatusOk, Message: "instance ok"}, nil
 }
 
-// serveV2 runs Run with WithAppFunc and serves the RegisterServices it gives the plugin SDK on an in-memory
+// serveV2 runs Run with WithAppFunc and serves the RegisterGRPCServices it gives the plugin SDK on an in-memory
 // gRPC server, with the authentication the plugin SDK resolves from the environment.
 func serveV2(t *testing.T, opts ...RunOption) (*grpc.ClientConn, *int, *v2Instance) {
 	t.Helper()
@@ -62,13 +62,13 @@ func serveV2(t *testing.T, opts ...RunOption) (*grpc.ClientConn, *int, *v2Instan
 		return instance, nil
 	}
 	require.NoError(t, Run(newFakeProvider(v2TestPluginID), append(opts, WithAppFunc(factory))...))
-	require.NotNil(t, call.config.RegisterServices)
+	require.NotNil(t, call.config.RegisterGRPCServices)
 
-	settings, err := sdkauth.Settings{Audiences: []string{"my-app.grafana.app"}}.Resolve(call.config.PluginID)
+	settings, err := sdkauth.Settings{Audiences: []string{"my-app.ext.grafana.app"}}.Resolve(call.config.Manifest.ID)
 	require.NoError(t, err)
 	listener := bufconn.Listen(1024 * 1024)
 	server := grpc.NewServer()
-	require.NoError(t, call.config.RegisterServices(server, settings))
+	require.NoError(t, call.config.RegisterGRPCServices(server, settings))
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(func() { server.Stop(); _ = listener.Close() })
 	conn, err := grpc.NewClient("passthrough:///bufnet", grpc.WithTransportCredentials(insecure.NewCredentials()),
@@ -113,7 +113,7 @@ func TestRunWithAppFunc(t *testing.T) {
 	t.Run("without WithAppFunc, no v2 services", func(t *testing.T) {
 		call := stubRunPlugin(t, nil)
 		require.NoError(t, Run(newFakeProvider(v2TestPluginID)))
-		require.Nil(t, call.config.RegisterServices)
+		require.Nil(t, call.config.RegisterGRPCServices)
 	})
 
 	t.Run("v2 calls reach the instance for the app settings", func(t *testing.T) {

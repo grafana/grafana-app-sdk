@@ -33,17 +33,17 @@ type dataHealthApp struct {
 func TestHandlersBindsOptionalServices(t *testing.T) {
 	app := &dataHealthApp{}
 	handlers := Handlers(app)
-	require.Same(t, app, handlers.DataQuery)
-	require.Same(t, app, handlers.Health)
+	require.Same(t, app, handlers.QueryChunkedData)
+	require.Same(t, app, handlers.CheckHealth)
 	require.NotNil(t, handlers.Admission)
 	require.NotNil(t, handlers.Conversion)
-	require.NotNil(t, handlers.RouteHandler)
+	require.NotNil(t, handlers.CallRoute)
 
 	opts := ServeOpts(app)
 	require.Same(t, app, opts.HealthServer)
 
 	handlers = Handlers(&fakeApp{})
-	require.Nil(t, handlers.DataQuery)
-	require.Nil(t, handlers.Health)
+	require.Nil(t, handlers.QueryChunkedData)
+	require.Nil(t, handlers.CheckHealth)
 	require.Nil(t, ServeOpts(&fakeApp{}).HealthServer)
 }

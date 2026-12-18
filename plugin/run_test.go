@@ -105,7 +105,7 @@ var _ app.Provider = (*fakeProvider)(nil)
 func newFakeProvider(appName string) *fakeProvider {
 	return &fakeProvider{
 		manifest: app.Manifest{
-			ManifestData: &app.ManifestData{AppName: appName, Group: appName + ".grafana.app"},
+			ManifestData: &app.ManifestData{AppName: appName, Group: appName + ".ext.grafana.app"},
 			Location:     app.ManifestLocation{Type: app.ManifestLocationEmbedded},
 		},
 		app: &fakeApp{runner: newFakeRunner()},
@@ -113,17 +113,29 @@ func newFakeProvider(appName string) *fakeProvider {
 }
 
 // stubRunPlugin replaces the package-level runPlugin for the duration of the
-// test, recording the plugin SDK Config Run passed to it and returning err.
+// test, recording the plugin SDK RunOpts Run passed to it and returning err. It fails the test if
+// the plugin SDK would reject the manifest or its runnables.
 type runCall struct {
 	called bool
-	config sdkplugin.Config
+	config sdkplugin.RunOpts
 }
 
 func stubRunPlugin(t *testing.T, err error) *runCall {
 	t.Helper()
 	call := &runCall{}
 	orig := runPlugin
-	runPlugin = func(config sdkplugin.Config) error {
+	runPlugin = func(config sdkplugin.RunOpts) error {
+		if err := config.Manifest.Validate(); err != nil {
+			t.Errorf("the plugin SDK rejects the manifest: %v", err)
+		}
+		if len(config.Manifest.Runnables) != len(config.Runnables) {
+			t.Errorf("expected the manifest to declare each runnable, got %v for %v", config.Manifest.Runnables, config.Runnables)
+		}
+		for i, r := range config.Runnables {
+			if i < len(config.Manifest.Runnables) && config.Manifest.Runnables[i].Target != r.Target() {
+				t.Errorf("expected the manifest to declare runnable %q, got %q", r.Target(), config.Manifest.Runnables[i].Target)
+			}
+		}
 		call.called = true
 		call.config = config
 		return err
@@ -134,13 +146,13 @@ func stubRunPlugin(t *testing.T, err error) *runCall {
 
 // runRunners runs the plugin SDK runners in config as the plugin SDK does, then
 // stops them and waits for them to return.
-func runRunners(t *testing.T, config sdkplugin.Config) {
+func runRunners(t *testing.T, config sdkplugin.RunOpts) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for _, r := range config.Runners {
+		for _, r := range config.Runnables {
 			go func() { _ = r.Run(ctx) }()
 		}
 	}()
@@ -179,18 +191,18 @@ func TestRun(t *testing.T) {
 			t.Fatalf("Run returned error: %v", err)
 		}
 
-		if call.config.PluginID != "my-app" {
-			t.Errorf("expected pluginID %q, got %q", "my-app", call.config.PluginID)
+		if call.config.Manifest.ID != "my-app" {
+			t.Errorf("expected pluginID %q, got %q", "my-app", call.config.Manifest.ID)
 		}
 		h := call.config.Handlers
-		if h.Admission == nil || h.Conversion == nil || h.RouteHandler == nil {
+		if h.Admission == nil || h.Conversion == nil || h.CallRoute == nil {
 			t.Errorf("expected the app's admission, conversion and route handlers, got %+v", h)
 		}
-		if len(call.config.Manifest) != 1 || call.config.Manifest[0].ManifestData.Group != "my-app.grafana.app" {
+		if len(call.config.Manifest.APIs) != 1 || call.config.Manifest.APIs[0].Group != "my-app.ext.grafana.app" {
 			t.Errorf("expected the manifest's API group for authentication, got %+v", call.config.Manifest)
 		}
-		if len(call.config.Targets) != 1 || call.config.Targets[0] != sdkplugin.TargetAll {
-			t.Errorf("expected the plugin SDK to always serve the API, got targets %v", call.config.Targets)
+		if !call.config.Manifest.Server {
+			t.Error("expected the manifest to declare the plugin's gRPC server")
 		}
 		if _, ok := logging.DefaultLogger.(*PluginLogger); !ok {
 			t.Errorf("expected logging.DefaultLogger to write to the plugin SDK's logger, got %T", logging.DefaultLogger)
@@ -242,7 +254,7 @@ func TestRun(t *testing.T) {
 		if err := Run(p); err != nil {
 			t.Fatalf("Run returned error: %v", err)
 		}
-		got := call.config.Manifest[0].ManifestData.ExtraPermissions
+		got := call.config.Manifest.APIs[0].ExtraPermissions
 		want := &sdkapp.Permissions{AccessKinds: []sdkapp.KindPermission{{
 			Group: "folder.grafana.app", Resource: "folders", Actions: []sdkapp.KindPermissionAction{"get"},
 		}}}
@@ -259,8 +271,8 @@ func TestRun(t *testing.T) {
 		if err := Run(p, WithKubeConfig(testKubeConfig)); err != nil {
 			t.Fatalf("Run returned error: %v", err)
 		}
-		if len(call.config.Runners) != 1 || call.config.Runners[0].Target() != appRunnerTarget {
-			t.Fatalf("expected the app runner, got %v", call.config.Runners)
+		if len(call.config.Runnables) != 1 || call.config.Runnables[0].Target() != appRunnerTarget {
+			t.Fatalf("expected the app runner, got %v", call.config.Runnables)
 		}
 		runRunners(t, call.config)
 		if !started(runner) {
@@ -333,8 +345,8 @@ func TestRun(t *testing.T) {
 		if !call.called {
 			t.Error("expected the plugin to be served")
 		}
-		if len(call.config.Runners) != 0 {
-			t.Errorf("expected no runners, got %v", call.config.Runners)
+		if len(call.config.Runnables) != 0 {
+			t.Errorf("expected no runners, got %v", call.config.Runnables)
 		}
 	})
 
@@ -386,8 +398,8 @@ func TestRun(t *testing.T) {
 		if err := Run(newFakeProvider("my-app")); err != nil {
 			t.Fatalf("Run returned error: %v", err)
 		}
-		if len(call.config.Runners) != 0 {
-			t.Errorf("expected no runners, got %v", call.config.Runners)
+		if len(call.config.Runnables) != 0 {
+			t.Errorf("expected no runners, got %v", call.config.Runnables)
 		}
 	})
 
@@ -397,8 +409,8 @@ func TestRun(t *testing.T) {
 		if err := Run(newFakeProvider("my-app"), WithPluginID("override-id")); err != nil {
 			t.Fatalf("Run returned error: %v", err)
 		}
-		if call.config.PluginID != "override-id" {
-			t.Errorf("expected pluginID %q, got %q", "override-id", call.config.PluginID)
+		if call.config.Manifest.ID != "override-id" {
+			t.Errorf("expected pluginID %q, got %q", "override-id", call.config.Manifest.ID)
 		}
 	})
 
@@ -411,8 +423,8 @@ func TestRun(t *testing.T) {
 		if err := Run(newFakeProvider("my-app")); err != nil {
 			t.Fatalf("Run returned error: %v", err)
 		}
-		if call.config.PluginID != "my-plugin-json-id" {
-			t.Errorf("expected pluginID %q, got %q", "my-plugin-json-id", call.config.PluginID)
+		if call.config.Manifest.ID != "my-plugin-json-id" {
+			t.Errorf("expected pluginID %q, got %q", "my-plugin-json-id", call.config.Manifest.ID)
 		}
 	})
 
@@ -434,14 +446,14 @@ func TestRun(t *testing.T) {
 			want     codes.Code
 		}{
 			// The API group is accepted for requests to that group.
-			{audience: "my-app.grafana.app", want: codes.OK},
+			{audience: "my-app.ext.grafana.app", want: codes.OK},
 			// The plugin ID covers every API group the plugin serves.
 			{audience: "my-app", want: codes.OK},
 			{audience: "other-app", want: codes.Unauthenticated},
 		} {
 			ctx := metadata.NewOutgoingContext(t.Context(), metadata.Pairs("x-access-token", signTestToken(t, key, "test", tt.audience)))
 			req := pluginproto.AdmissionReviewRequest_builder{
-				Kind:        pluginproto.GroupVersionKind_builder{Group: new("my-app.grafana.app"), Version: new("v1")}.Build(),
+				Kind:        pluginproto.GroupVersionKind_builder{Group: new("my-app.ext.grafana.app"), Version: new("v1")}.Build(),
 				ObjectBytes: []byte(`{"metadata":{"namespace":"stacks-1"}}`),
 			}.Build()
 			_, err := admission.AdmissionReview(ctx, req)
@@ -523,15 +535,15 @@ func mustJSON(t *testing.T, v any) string {
 }
 
 // serveAdmission serves config's handlers over an in-memory gRPC connection,
-// authenticated as the plugin SDK's RunConfig does: with the signing keys from
+// authenticated as the plugin SDK's RunOpts.Run does: with the signing keys from
 // the environment, and the manifests' API groups and the plugin ID as audiences.
-func serveAdmission(t *testing.T, config sdkplugin.Config) pluginproto.AdmissionServiceClient {
+func serveAdmission(t *testing.T, config sdkplugin.RunOpts) pluginproto.AdmissionServiceClient {
 	t.Helper()
 	var groups []string
-	for _, m := range config.Manifest {
-		groups = append(groups, m.ManifestData.Group)
+	for _, m := range config.Manifest.APIs {
+		groups = append(groups, m.Group)
 	}
-	settings, err := sdkauth.Settings{Audiences: groups}.Resolve(config.PluginID)
+	settings, err := sdkauth.Settings{Audiences: groups}.Resolve(config.Manifest.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -541,7 +553,7 @@ func serveAdmission(t *testing.T, config sdkplugin.Config) pluginproto.Admission
 		grpc.UnaryInterceptor(authenticator.UnaryServerInterceptor()),
 		grpc.StreamInterceptor(authenticator.StreamServerInterceptor()),
 	)
-	if err := sdkgrpcplugin.RegisterServices(server, config.Handlers, sdkgrpcplugin.ServiceOptions{PluginID: config.PluginID, Authentication: settings}); err != nil {
+	if err := sdkgrpcplugin.RegisterServices(server, config.Handlers, sdkgrpcplugin.ServiceOptions{PluginID: config.Manifest.ID, Authentication: settings}); err != nil {
 		t.Fatal(err)
 	}
 	go func() { _ = server.Serve(listener) }()

@@ -46,15 +46,15 @@ func Handlers(a app.App) sdkplugin.Handlers {
 		return h.handlers
 	}
 	handlers := sdkplugin.Handlers{
-		RouteHandler: NewRouteAdapter(a),
-		Admission:    NewAdmissionAdapter(a),
-		Conversion:   NewConversionAdapter(a),
+		CallRoute:  NewRouteAdapter(a),
+		Admission:  NewAdmissionAdapter(a),
+		Conversion: NewConversionAdapter(a),
 	}
 	if data, ok := a.(pluginproto.DataServiceServer); ok {
-		handlers.DataQuery = data
+		handlers.QueryChunkedData = data
 	}
 	if health, ok := a.(pluginproto.HealthServiceServer); ok {
-		handlers.Health = health
+		handlers.CheckHealth = health
 	}
 	return handlers
 }
@@ -65,10 +65,10 @@ func Handlers(a app.App) sdkplugin.Handlers {
 func ServeOpts(a app.App) grpcplugin.ServeOpts {
 	handlers := Handlers(a)
 	return grpcplugin.ServeOpts{
-		RouteServer:      handlers.RouteHandler,
+		RouteServer:      handlers.CallRoute,
 		AdmissionServer:  handlers.Admission,
 		ConversionServer: handlers.Conversion,
-		DataServer:       handlers.DataQuery,
-		HealthServer:     handlers.Health,
+		DataServer:       handlers.QueryChunkedData,
+		HealthServer:     handlers.CheckHealth,
 	}
 }

@@ -20,7 +20,7 @@ import (
 	"github.com/grafana/grafana-app-sdk/resource"
 )
 
-// v2Services returns the plugin SDK v3 Config.RegisterServices that serve the instances of appFunc
+// v2Services returns the plugin SDK v3 RunOpts.RegisterGRPCServices that serve the instances of appFunc
 // over plugin protocol v2, with plugin SDK v0, next to the App's grafana.plugin.v3 services.
 // Each v2 call reaches the instance for its app settings, as with plugin SDK v0's
 // backendapp.Manage. Its access token, when it has one, is checked with the plugin SDK v3's
