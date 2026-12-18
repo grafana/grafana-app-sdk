@@ -80,11 +80,11 @@ var _ plugin.GRPCPlugin = (*servicesGRPCPlugin)(nil)
 
 func (p *servicesGRPCPlugin) GRPCServer(_ *plugin.GRPCBroker, s *grpc.Server) error {
 	return sdkgrpcplugin.RegisterServices(s, sdkplugin.Handlers{
-		Admission:    p.opts.AdmissionServer,
-		Conversion:   p.opts.ConversionServer,
-		RouteHandler: p.opts.RouteServer,
-		DataQuery:    p.opts.DataServer,
-		Health:       p.opts.HealthServer,
+		Admission:        p.opts.AdmissionServer,
+		Conversion:       p.opts.ConversionServer,
+		CallRoute:        p.opts.RouteServer,
+		QueryChunkedData: p.opts.DataServer,
+		CheckHealth:      p.opts.HealthServer,
 	}, sdkgrpcplugin.ServiceOptions{
 		PluginID: p.opts.PluginID,
 		Authentication: sdkauth.Settings{

@@ -148,7 +148,7 @@ func (a *handlersApp) Convert(ctx context.Context, req app.ConversionRequest) (*
 
 // CallCustomRoute serves a route with the app's route handler.
 func (a *handlersApp) CallCustomRoute(ctx context.Context, w app.CustomRouteResponseWriter, req *app.CustomRouteRequest) error {
-	if a.handlers.RouteHandler == nil {
+	if a.handlers.CallRoute == nil {
 		return app.ErrCustomRouteNotFound
 	}
 	id := req.ResourceIdentifier
@@ -176,7 +176,7 @@ func (a *handlersApp) CallCustomRoute(ctx context.Context, w app.CustomRouteResp
 		call.Resource = parent.Build()
 	}
 	stream := &routeWriter{ctx: ctx, w: w}
-	if err := a.handlers.RouteHandler.CallRoute(call.Build(), stream); err != nil {
+	if err := a.handlers.CallRoute.CallRoute(call.Build(), stream); err != nil {
 		return err
 	}
 	if !stream.started {

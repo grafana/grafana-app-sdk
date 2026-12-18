@@ -7,7 +7,7 @@
 // ServeOpts.PluginSet registers them with go-plugin for a plugin served by
 // plugin SDK v0's backend.Manage, whose interceptors verify the token first.
 // plugin.Run in this module does not use it: it serves an App with the plugin
-// SDK v3's plugin.RunConfig.
+// SDK v3's plugin.RunOpts.Run.
 // The client functions here call the plugin SDK's, and go fix -inline moves
 // callers to them.
 //

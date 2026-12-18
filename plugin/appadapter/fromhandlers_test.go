@@ -111,7 +111,7 @@ func TestNewAppCustomRoute(t *testing.T) {
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write(body)
 	})
-	a := NewApp(sdkplugin.Handlers{RouteHandler: routes.NewRouteHandler(mux)}, nil)
+	a := NewApp(sdkplugin.Handlers{CallRoute: routes.NewHandler(mux)}, nil)
 	u, err := url.Parse("/apis/test.grafana.app/v1alpha1/namespaces/default/foos/foo/echo")
 	require.NoError(t, err)
 	w := httptest.NewRecorder()
@@ -144,15 +144,15 @@ func TestHandlersUnwrapsNewApp(t *testing.T) {
 	// A host serves the handlers an App was made from, not adapters around the
 	// App that call back into them.
 	handlers := sdkplugin.Handlers{
-		Admission: &admissionServer{},
-		Health:    &healthServer{},
+		Admission:   &admissionServer{},
+		CheckHealth: &healthServer{},
 	}
 	a := NewApp(handlers, nil)
 	require.Equal(t, handlers, Handlers(a))
 
 	opts := ServeOpts(a)
 	require.Same(t, handlers.Admission, opts.AdmissionServer)
-	require.Same(t, handlers.Health, opts.HealthServer)
+	require.Same(t, handlers.CheckHealth, opts.HealthServer)
 	require.Nil(t, opts.ConversionServer, "a service the handlers leave out is not served")
 	require.Nil(t, opts.RouteServer)
 }
