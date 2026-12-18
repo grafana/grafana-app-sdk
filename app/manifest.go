@@ -285,7 +285,7 @@ func (m *ManifestData) Validate() error {
 	if !hasPreferredVersion && m.PreferredVersion != "" {
 		errs = multierror.Append(errs, fmt.Errorf("unknown preferred version: %q", m.PreferredVersion))
 	}
-	return multierror.Append(errs, m.validateKindRoutes(), m.validateRoles(), m.validateEmbed()).ErrorOrNil()
+	return multierror.Append(errs, m.validateKindNames(), m.validateKindRoutes(), m.validateRoles(), m.validateEmbed()).ErrorOrNil()
 }
 
 func (m *ManifestData) validateKindRoutes() error {
