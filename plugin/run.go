@@ -2,7 +2,6 @@ package plugin
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -19,6 +18,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/grafana/grafana-app-sdk/app"
+	"github.com/grafana/grafana-app-sdk/app/pluginmanifest"
 	"github.com/grafana/grafana-app-sdk/logging"
 	"github.com/grafana/grafana-app-sdk/plugin/appadapter"
 )
@@ -128,7 +128,7 @@ func Run(provider app.Provider, opts ...RunOption) error {
 		return err
 	}
 
-	sdkManifest, err := pluginSDKManifest(manifestData)
+	sdkManifest, err := pluginmanifest.FromAppManifests(sdkapp.PluginManifest{ID: cfg.pluginID, Server: true}, *manifestData)
 	if err != nil {
 		return err
 	}
@@ -164,7 +164,7 @@ func Run(provider app.Provider, opts ...RunOption) error {
 
 	runners := cfg.runners(runner)
 	return runPlugin(sdkplugin.RunOpts{
-		Manifest: pluginManifest(cfg.pluginID, sdkManifest, runners),
+		Manifest: pluginManifest(sdkManifest, runners),
 		Handlers: appadapter.Handlers(a),
 		// RegisterGRPCServices is deprecated in the plugin SDK: it exists only for WithAppFunc.
 		RegisterGRPCServices: cfg.services(), //nolint:staticcheck
@@ -174,10 +174,9 @@ func Run(provider app.Provider, opts ...RunOption) error {
 
 // pluginManifest returns the plugin SDK manifest: the plugin's ID, the App's API group, a gRPC
 // server, and the App's runner if Run starts it.
-func pluginManifest(pluginID string, api sdkapp.ManifestData, runners []sdkplugin.Runnable) sdkplugin.Manifest {
-	manifest := sdkplugin.Manifest{ID: pluginID, APIs: []sdkapp.ManifestData{api}, Server: true}
+func pluginManifest(manifest sdkapp.PluginManifest, runners []sdkplugin.Runnable) sdkapp.PluginManifest {
 	for _, r := range runners {
-		manifest.Runnables = append(manifest.Runnables, sdkplugin.ManifestRunnable{
+		manifest.Runnables = append(manifest.Runnables, sdkapp.Runnable{
 			Target:      r.Target(),
 			Description: "The App's runner, with the runnables selected by GF_APP_TARGET",
 		})
@@ -225,24 +224,6 @@ type appRunner struct {
 func (appRunner) Target() string { return appRunnerTarget }
 
 func (appRunner) HealthCheck(context.Context) error { return nil }
-
-// pluginSDKManifest returns the plugin SDK's form of the parts of manifestData it reads: the API group, which
-// it accepts as a token audience, and the extra permissions, which in server mode it checks the access policy
-// grants before the plugin is ready.
-func pluginSDKManifest(manifestData *app.ManifestData) (sdkapp.ManifestData, error) {
-	data := &sdkapp.ManifestData{AppName: manifestData.AppName, Group: manifestData.Group}
-	if manifestData.ExtraPermissions != nil {
-		raw, err := json.Marshal(manifestData.ExtraPermissions)
-		if err != nil {
-			return sdkapp.ManifestData{}, fmt.Errorf("reading the manifest's extra permissions: %w", err)
-		}
-		data.ExtraPermissions = &sdkapp.Permissions{}
-		if err := json.Unmarshal(raw, data.ExtraPermissions); err != nil {
-			return sdkapp.ManifestData{}, fmt.Errorf("reading the manifest's extra permissions: %w", err)
-		}
-	}
-	return *data, nil
-}
 
 const (
 	// TargetAll is the target which runs all of the App's runnables. It is the default.

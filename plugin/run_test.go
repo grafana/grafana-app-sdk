@@ -244,6 +244,19 @@ func TestRun(t *testing.T) {
 		}
 	})
 
+	t.Run("passes API declarations through the converter", func(t *testing.T) {
+		call := stubRunPlugin(t, nil)
+		p := newFakeProvider("my-app")
+		p.manifest.ManifestData.Versions = []app.ManifestVersion{{Name: "v1", Served: true, Kinds: []app.ManifestVersionKind{{Kind: "Widget", Plural: "Widgets", Resource: "widgets", Scope: "Namespaced"}}}}
+		if err := Run(p); err != nil {
+			t.Fatal(err)
+		}
+		versions := call.config.Manifest.APIs[0].Versions
+		if len(versions) != 1 || len(versions[0].Kinds) != 1 || versions[0].Kinds[0].Resource != "widgets" {
+			t.Fatalf("missing API declarations: %+v", versions)
+		}
+	})
+
 	t.Run("gives the plugin SDK the manifest's extra permissions", func(t *testing.T) {
 		call := stubRunPlugin(t, nil)
 		p := newFakeProvider("my-app")
@@ -254,8 +267,8 @@ func TestRun(t *testing.T) {
 		if err := Run(p); err != nil {
 			t.Fatalf("Run returned error: %v", err)
 		}
-		got := call.config.Manifest.APIs[0].ExtraPermissions
-		want := &sdkapp.Permissions{AccessKinds: []sdkapp.KindPermission{{
+		got := call.config.Manifest.Access
+		want := sdkapp.PluginAccess{Kinds: []sdkapp.KindPermission{{
 			Group: "folder.grafana.app", Resource: "folders", Actions: []sdkapp.KindPermissionAction{"get"},
 		}}}
 		if gotJSON, wantJSON := mustJSON(t, got), mustJSON(t, want); gotJSON != wantJSON {
@@ -406,25 +419,25 @@ func TestRun(t *testing.T) {
 	t.Run("honours WithPluginID", func(t *testing.T) {
 		call := stubRunPlugin(t, nil)
 
-		if err := Run(newFakeProvider("my-app"), WithPluginID("override-id")); err != nil {
+		if err := Run(newFakeProvider("my-app"), WithPluginID("override-app")); err != nil {
 			t.Fatalf("Run returned error: %v", err)
 		}
-		if call.config.Manifest.ID != "override-id" {
-			t.Errorf("expected pluginID %q, got %q", "override-id", call.config.Manifest.ID)
+		if call.config.Manifest.ID != "override-app" {
+			t.Errorf("expected pluginID %q, got %q", "override-app", call.config.Manifest.ID)
 		}
 	})
 
 	t.Run("defaults the plugin ID to the plugin.json ID from the build", func(t *testing.T) {
 		call := stubRunPlugin(t, nil)
 		orig := buildinfo.GetBuildInfo
-		buildinfo.GetBuildInfo = func() (buildinfo.Info, error) { return buildinfo.Info{PluginID: "my-plugin-json-id"}, nil }
+		buildinfo.GetBuildInfo = func() (buildinfo.Info, error) { return buildinfo.Info{PluginID: "my-plugin-json-app"}, nil }
 		t.Cleanup(func() { buildinfo.GetBuildInfo = orig })
 
 		if err := Run(newFakeProvider("my-app")); err != nil {
 			t.Fatalf("Run returned error: %v", err)
 		}
-		if call.config.Manifest.ID != "my-plugin-json-id" {
-			t.Errorf("expected pluginID %q, got %q", "my-plugin-json-id", call.config.Manifest.ID)
+		if call.config.Manifest.ID != "my-plugin-json-app" {
+			t.Errorf("expected pluginID %q, got %q", "my-plugin-json-app", call.config.Manifest.ID)
 		}
 	})
 

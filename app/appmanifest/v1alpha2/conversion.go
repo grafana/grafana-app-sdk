@@ -39,6 +39,16 @@ func (s *AppManifestSpec) ToManifestData() (app.ManifestData, error) {
 			Served: true,
 			Kinds:  make([]app.ManifestVersionKind, len(version.Kinds)),
 		}
+		if version.Rewrite != nil {
+			if version.Served != nil || len(version.Kinds) > 0 || version.Routes != nil || version.Openapi != nil {
+				return app.ManifestData{}, fmt.Errorf("rewrite version %q must only declare name and rewrite", version.Name)
+			}
+			if *version.Rewrite == "" {
+				return app.ManifestData{}, fmt.Errorf("rewrite version %q has an empty target", version.Name)
+			}
+			data.Versions[idx] = app.ManifestVersion{Name: version.Name, Rewrite: *version.Rewrite}
+			continue
+		}
 		if version.Served != nil {
 			v.Served = *version.Served
 		}
@@ -55,6 +65,19 @@ func (s *AppManifestSpec) ToManifestData() (app.ManifestData, error) {
 				k.UserReadable = *kind.UserReadable
 			}
 			k.FolderScoped = kind.FolderScoped
+			if kind.Query != nil {
+				k.Query = &app.ManifestVersionKindQuery{Endpoint: kind.Query.Endpoint}
+			}
+			if kind.Health != nil {
+				k.Health = &app.ManifestVersionKindHealth{Endpoint: kind.Health.Endpoint}
+				if kind.Health.Details != nil {
+					var err error
+					k.Health.Details, err = app.VersionSchemaFromMap(maps.Clone(map[string]any(*kind.Health.Details)), "HealthCheckDetails")
+					if err != nil {
+						return app.ManifestData{}, fmt.Errorf("health.details for %s: %w", kind.Kind, err)
+					}
+				}
+			}
 			if kind.Storage != nil {
 				k.Storage = &app.ManifestVersionKindStorage{ListKeys: kind.Storage.ListKeys}
 			}
@@ -382,7 +405,7 @@ func (s *AppManifestSpec) ToManifestData() (app.ManifestData, error) {
 }
 
 // SpecFromManifestData is a function which converts an instance of app.ManifestData
-// to this specific version of the AppManifestSpec (v1alpha1).
+// to this specific version of the AppManifestSpec (v1alpha2).
 // nolint:gocognit,funlen,gocyclo
 func SpecFromManifestData(data app.ManifestData) (*AppManifestSpec, error) {
 	manifestSpec := AppManifestSpec{
@@ -402,6 +425,13 @@ func SpecFromManifestData(data app.ManifestData) (*AppManifestSpec, error) {
 	}
 	// Versions
 	for _, version := range data.Versions {
+		if version.Rewrite != "" {
+			if err := data.Validate(); err != nil {
+				return nil, err
+			}
+			manifestSpec.Versions = append(manifestSpec.Versions, AppManifestManifestVersion{Name: version.Name, Rewrite: &version.Rewrite})
+			continue
+		}
 		ver := AppManifestManifestVersion{
 			Name:   version.Name,
 			Served: &version.Served,
@@ -415,6 +445,24 @@ func SpecFromManifestData(data app.ManifestData) (*AppManifestSpec, error) {
 				Conversion:       &kind.Conversion,
 				UserReadable:     &kind.UserReadable,
 				FolderScoped:     kind.FolderScoped,
+			}
+			if kind.Query != nil {
+				endpoint := kind.Query.Endpoint
+				if endpoint == nil {
+					endpoint = new(true)
+				}
+				k.Query = &AppManifestManifestVersionKindQuery{Endpoint: endpoint}
+			}
+			if kind.Health != nil {
+				endpoint := kind.Health.Endpoint
+				if endpoint == nil {
+					endpoint = new(true)
+				}
+				k.Health = &AppManifestManifestVersionKindHealth{Endpoint: endpoint}
+				if kind.Health.Details != nil {
+					details := AppManifestManifestVersionKindSchema(kind.Health.Details.AsOpenAPI3SchemasMap())
+					k.Health.Details = &details
+				}
 			}
 			if kind.Storage != nil {
 				k.Storage = &AppManifestManifestVersionKindStorage{ListKeys: kind.Storage.ListKeys}

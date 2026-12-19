@@ -1,0 +1,62 @@
+package pluginmanifest
+
+import (
+	"bytes"
+	"encoding/json/v2"
+	"io"
+
+	sdkapp "github.com/grafana/grafana-plugin-sdk-go/v3/app"
+
+	"github.com/grafana/grafana-app-sdk/app"
+	wire "github.com/grafana/grafana-app-sdk/app/appmanifest/v1alpha2"
+	"github.com/grafana/grafana-app-sdk/app/pluginmanifest/internal/manifestutil"
+)
+
+// FromAppManifests appends app-sdk declarations to caller-supplied plugin properties.
+// It does not modify the inputs. Operator installation metadata is not imported.
+func FromAppManifests(properties sdkapp.PluginManifest, manifests ...app.ManifestData) (sdkapp.PluginManifest, error) {
+	readers := make([]io.Reader, 0, len(manifests))
+	for _, manifest := range manifests {
+		if err := manifest.Validate(); err != nil {
+			return sdkapp.PluginManifest{}, err
+		}
+		spec, err := wire.SpecFromManifestData(manifest)
+		if err != nil {
+			return sdkapp.PluginManifest{}, err
+		}
+		raw, err := json.Marshal(struct {
+			APIVersion string                `json:"apiVersion"`
+			Kind       string                `json:"kind"`
+			Spec       *wire.AppManifestSpec `json:"spec"`
+		}{wire.GroupVersion.String(), "AppManifest", spec})
+		if err != nil {
+			return sdkapp.PluginManifest{}, err
+		}
+		readers = append(readers, bytes.NewReader(raw))
+	}
+	return ImportAppManifests(properties, readers...)
+}
+
+// ToAppManifests projects one app-sdk declaration per API group. Plugin-only
+// properties and IAM grants are omitted; this is not a lossless round trip.
+func ToAppManifests(manifest sdkapp.PluginManifest) ([]app.ManifestData, error) {
+	documents, err := ExportAppManifests(manifest)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]app.ManifestData, 0, len(documents))
+	for _, raw := range documents {
+		var doc struct {
+			Spec wire.AppManifestSpec `json:"spec"`
+		}
+		if err := json.Unmarshal(raw, &doc, manifestutil.JSONNumbers); err != nil {
+			return nil, err
+		}
+		data, err := doc.Spec.ToManifestData()
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, data)
+	}
+	return result, nil
+}
