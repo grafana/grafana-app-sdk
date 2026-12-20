@@ -18,7 +18,7 @@ func TestReadManifestNormalizesRoutes(t *testing.T) {
 			}
 			input := `{
     "apiVersion":"apps.grafana.app/v1alpha2","kind":"AppManifest",
-     "spec":{"appName":"example-app","group":"example-app","versions":[{
+     "spec":{"appName":"example-app","group":"example.ext.grafana.app","versions":[{
       "name":"v1","served":true,
       "routes":{
        "cluster":{"cluster":{"get":{"operationId":"cluster"}}},
@@ -32,9 +32,9 @@ func TestReadManifestNormalizesRoutes(t *testing.T) {
       ]
      }]}}
    `
-			manifest, err := ImportAppManifests(app.PluginManifest{ID: "example-app"}, strings.NewReader(input))
+			manifest, err := ImportAppManifests(WithSettings(app.PluginManifest{ID: "example-app"}), strings.NewReader(input))
 			require.NoError(t, err)
-			version := manifest.APIs[0].Versions[0]
+			version := manifest.APIs[len(manifest.APIs)-1].Versions[0]
 			for _, kind := range version.Kinds {
 				require.Nil(t, kind.Routes)
 			}
@@ -64,8 +64,8 @@ func TestReadManifestNormalizesRoutes(t *testing.T) {
 }
 
 func TestLegacyKindRouteStillRejectsBuiltinSubresources(t *testing.T) {
-	raw := `{"apiVersion":"apps.grafana.app/v1alpha2","kind":"AppManifest","spec":{"appName":"example-app","group":"example-app","versions":[{"name":"v1","kinds":[{"kind":"Widget","resource":"widgets","scope":"Namespaced","routes":{"/status":{"get":{}}}}]}]}}`
-	manifest, err := ImportAppManifests(app.PluginManifest{ID: "example-app"}, strings.NewReader(raw))
+	raw := `{"apiVersion":"apps.grafana.app/v1alpha2","kind":"AppManifest","spec":{"appName":"example-app","group":"example.ext.grafana.app","versions":[{"name":"v1","kinds":[{"kind":"Widget","resource":"widgets","scope":"Namespaced","routes":{"/status":{"get":{}}}}]}]}}`
+	manifest, err := ImportAppManifests(WithSettings(app.PluginManifest{ID: "example-app"}), strings.NewReader(raw))
 	require.ErrorContains(t, err, `built-in "status" subresource`)
 	require.Empty(t, manifest.APIs)
 }

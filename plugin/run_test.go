@@ -432,7 +432,7 @@ func TestRun(t *testing.T) {
 		call := stubRunPlugin(t, nil)
 		// BuildKubeConfig needs a router URL.
 		t.Setenv(env.APIAccessRouterURL, "")
-		t.Setenv(legacyAPIAccessEnvVars[env.APIAccessRouterURL], "")
+		t.Setenv(legacyEnv[env.APIAccessRouterURL], "")
 
 		if err := Run(newFakeProvider("my-app")); err != nil {
 			t.Fatalf("Run returned error: %v", err)

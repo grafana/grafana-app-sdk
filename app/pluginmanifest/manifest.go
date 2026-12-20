@@ -19,6 +19,10 @@ import (
 
 // ImportAppManifests appends legacy AppManifest documents to a copy of m.
 // The caller supplies plugin properties: an AppManifest cannot describe them.
+// An app plugin (ID ending in "-app") must also declare the Settings kind in the
+// group named by its ID, which app-sdk left to Grafana. Pass the properties that
+// the plugin SDK's plugin.DeriveManifestFromPluginJSON derives from plugin.json,
+// which hold that group.
 // This is a temporary migration helper. Native APIs belong in plugin.api.json.
 // A failure returns no manifest; m and its API definitions are never modified.
 func ImportAppManifests(m sdkapp.PluginManifest, readers ...io.Reader) (sdkapp.PluginManifest, error) {
@@ -60,7 +64,8 @@ func ImportAppManifests(m sdkapp.PluginManifest, readers ...io.Reader) (sdkapp.P
 
 // ExportAppManifests returns one legacy AppManifest document per API, in API order.
 // This temporary compatibility projection omits plugin properties, runnables and
-// legacy IAM grants. It is not a lossless round trip. A plugin with no APIs exports
+// legacy IAM grants, and an app plugin's settings group when it holds only the
+// Settings kind: Grafana derives that group from plugin.json. It is not a lossless round trip. A plugin with no APIs exports
 // an empty slice. Output is deterministic for unchanged declarations.
 // New consumers should use the PluginManifest instead.
 func ExportAppManifests(m sdkapp.PluginManifest) ([]jsontext.Value, error) {
@@ -69,6 +74,9 @@ func ExportAppManifests(m sdkapp.PluginManifest) ([]jsontext.Value, error) {
 	}
 	documents := make([]jsontext.Value, 0, len(m.APIs))
 	for _, api := range m.APIs {
+		if onlySettings(m.ID, api) {
+			continue
+		}
 		spec, err := legacy.SpecFromManifestData(legacyForGroup(m, api))
 		if err != nil {
 			return nil, fmt.Errorf("group %q: %w", api.Group, err)
@@ -120,4 +128,20 @@ type legacyDocument struct {
 	Spec       map[string]any `json:"spec"`
 	Metadata   jsontext.Value `json:"metadata,omitempty"`
 	Status     jsontext.Value `json:"status,omitempty"`
+}
+
+// onlySettings reports whether api is the group named by the plugin ID and holds
+// only the Settings kind.
+func onlySettings(pluginID string, api sdkapp.GroupDefinition) bool {
+	if api.Group != pluginID {
+		return false
+	}
+	for _, version := range api.Versions {
+		for _, kind := range version.Kinds {
+			if kind.Kind != sdkapp.SettingsKind {
+				return false
+			}
+		}
+	}
+	return true
 }

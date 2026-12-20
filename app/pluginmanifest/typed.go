@@ -15,6 +15,7 @@ import (
 )
 
 // FromAppManifests appends app-sdk declarations to caller-supplied plugin properties.
+// An app plugin's properties hold its settings group (see ImportAppManifests).
 // It does not modify the inputs. Operator installation metadata is not imported.
 func FromAppManifests(properties sdkapp.PluginManifest, manifests ...app.ManifestData) (sdkapp.PluginManifest, error) {
 	readers := make([]io.Reader, 0, len(manifests))
@@ -52,8 +53,8 @@ func FromAppManifests(properties sdkapp.PluginManifest, manifests ...app.Manifes
 	return ImportAppManifests(properties, readers...)
 }
 
-// ToAppManifests projects one app-sdk declaration per API group. Plugin-only
-// properties and IAM grants are omitted; this is not a lossless round trip.
+// ToAppManifests projects one app-sdk declaration per API group, as ExportAppManifests
+// does. Plugin-only properties and IAM grants are omitted; this is not a lossless round trip.
 func ToAppManifests(manifest sdkapp.PluginManifest) ([]app.ManifestData, error) {
 	documents, err := ExportAppManifests(manifest)
 	if err != nil {
@@ -61,13 +62,16 @@ func ToAppManifests(manifest sdkapp.PluginManifest) ([]app.ManifestData, error) 
 	}
 	result := make([]app.ManifestData, 0, len(documents))
 	for i, raw := range documents {
-		group := manifest.APIs[i].Group
 		var doc struct {
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
 			Spec wire.AppManifestSpec `json:"spec"`
 		}
 		if err := json.Unmarshal(raw, &doc, manifestjson.JSONNumbers); err != nil {
-			return nil, fmt.Errorf("group %q: %w", group, err)
+			return nil, fmt.Errorf("AppManifest[%d]: %w", i, err)
 		}
+		group := doc.Metadata.Name
 		data, err := doc.Spec.ToManifestData()
 		if err != nil {
 			return nil, fmt.Errorf("group %q: %w", group, err)

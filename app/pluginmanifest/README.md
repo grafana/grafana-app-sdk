@@ -8,12 +8,15 @@ PluginManifests. New plugins should declare native PluginManifests.
 - `ExportAppManifests(manifest)` returns one versioned JSON document per API group.
 - `ToAppManifests(manifest)` returns one app-sdk `app.ManifestData` per API group.
 
-Import requires explicit plugin properties, including a valid plugin ID. API groups
-must be owned by that plugin. Roles are promoted to the plugin root with explicit
+Import requires explicit plugin properties, including a valid plugin ID. An app
+plugin's properties also hold its settings group, the `Settings` kind in the group named
+by its ID: derive them from plugin.json with the plugin SDK's `plugin.DeriveManifestFromPluginJSON`.
+API groups must be owned by that plugin. Roles are promoted to the plugin root with explicit
 groups. External access grants are unioned across all imported groups because the
 process receives a single CAP token. Inputs are not mutated; errors return no result.
 
-Export omits plugin-only properties such as runnables and IAM grants. It is a temporary
+Export omits plugin-only properties such as runnables and IAM grants, and a group that
+holds only the Settings kind, which Grafana derives from plugin.json. It is a temporary
 projection for older consumers, not a lossless round trip. Operator installation
 metadata is not imported. Legacy role route lists and additional role bindings fail
 with migration instructions rather than being silently dropped.
@@ -38,13 +41,15 @@ watchers and reconcilers. For a plugin building its own native `RunOpts`, the
 initialized `*simple.App` implements the native Runnable interface for informer migration:
 
 ```go
-manifest, err := pluginmanifest.FromAppManifests(sdkapp.PluginManifest{
-    ID:     "my-app",
-    Server: true, // the plugin serves the adapted handlers
-    Runnables: []sdkapp.Runnable{{
-        Target: a.Target(), Description: "Existing app-sdk watchers and reconcilers",
-    }},
-}, *provider.Manifest().ManifestData)
+// The plugin ID, the server flag and the settings group, from plugin.json.
+properties, err := sdkplugin.DeriveManifestFromPluginJSON(bytes.NewReader(pluginJSON))
+if err != nil {
+    return err
+}
+properties.Runnables = []sdkapp.Runnable{{
+    Target: a.Target(), Description: "Existing app-sdk watchers and reconcilers",
+}}
+manifest, err := pluginmanifest.FromAppManifests(properties, *provider.Manifest().ManifestData)
 if err != nil {
     return err
 }
@@ -55,8 +60,8 @@ opts := sdkplugin.RunOpts{
 }
 ```
 
-`a` is an initialized `*simple.App`. `sdkapp` and `sdkplugin` are the plugin SDK v3
-packages. A plugin that generates `plugin.api.json` declares the runnable there instead and
+`a` is an initialized `*simple.App`, and `pluginJSON` the plugin's plugin.json. `sdkapp` and
+`sdkplugin` are the plugin SDK v3 packages. A plugin that generates `plugin.api.json` declares the runnable there instead and
 loads the manifest with `LocalPluginManifest()`. Its target is `"informers"`. Direct `Run` starts only its configured
 informers and their watchers and reconcilers; `HealthCheck` checks only those
 informers. Runners added through `AddRunnable` or `AddNamedRunnable` are excluded.
