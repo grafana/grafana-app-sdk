@@ -45,6 +45,9 @@ type Event struct {
 	// consumers which need to order changes must document their own assumption about its format,
 	// and degrade when it does not hold.
 	ResourceVersion string
+	// Metadata is what the publisher sent of the object's metadata. Nil means unknown, not empty: a consumer that
+	// needs a value fetches the object.
+	Metadata *Metadata
 }
 
 // ErrSubscriptionRejected identifies a permanent subscription failure, such

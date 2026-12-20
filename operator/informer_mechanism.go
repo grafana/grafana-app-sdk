@@ -25,6 +25,8 @@ type InformerChoice struct {
 	Informer Informer
 	// Fallback is nil when the supplier did not provide fallback status.
 	Fallback *bool
+	// MissingMetadata is set by BuildInformerWithSelection. See InformerSelection.MissingMetadata.
+	MissingMetadata []string
 }
 
 // InformerMechanism is a way of watching a kind which says what it gives that kind's handlers, so several can be

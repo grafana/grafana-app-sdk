@@ -3,6 +3,8 @@ package operator
 import (
 	"fmt"
 	"time"
+
+	"github.com/grafana/grafana-app-sdk/resourcebus"
 )
 
 // WatchOptions is what a kind's handlers need of the changes they are watched by, and what a watch mechanism
@@ -31,6 +33,13 @@ type WatchLiveOptions struct {
 	// IgnoreUnchanged leaves out an update it reports unchanged from the previous object the update carries. Adds and
 	// deletes are always delivered. It is a request: a mechanism that doesn't apply it delivers every update.
 	IgnoreUnchanged WatchUnchangedFunc
+	// Metadata is the extra metadata an identity delivery carries on top of the baseline and the default metadata:
+	// what a mechanism announces, or what a kind's handlers read. A delivery at WatchDetailMetadata or more carries
+	// everything, so it is ignored there. It takes no part in SatisfiedBy: a gap is reported by MissingMetadata.
+	//
+	// Declare what Ignore and IgnoreUnchanged read. A predicate that reads outside metadata, such as
+	// AlreadyObserved on a status field, needs WatchDetailFullObject whatever is announced.
+	Metadata MetadataSet
 }
 
 // WatchResyncOptions is one mechanism's periodic re-delivery of every object, or what a kind's handlers need of it.
@@ -58,6 +67,9 @@ type WatchResyncOptions struct {
 	// it reports unchanged. Leave it nil if handlers use the resync to repair drift. It is a request: only a
 	// PreviousComparer applies it, and any other mechanism delivers every object.
 	IgnoreUnchanged WatchUnchangedFunc
+	// Metadata is WatchLiveOptions.Metadata for identity re-deliveries. A mechanism that resyncs by listing whole
+	// objects carries every key and leaves it unset.
+	Metadata MetadataSet
 }
 
 // SatisfiedBy reports whether a mechanism providing provided can serve handlers needing o. A channel the need leaves
@@ -106,10 +118,43 @@ func (o WatchOptions) RefusedDeliveries(provided WatchOptions) []string {
 	return refused
 }
 
+// MissingMetadata names, per channel provided delivers on, the metadata o declares that provided's deliveries do not
+// announce. A gap does not refuse the mechanism: its deliveries still arrive, Ignore and IgnoreUnchanged do not run on
+// them, and handlers fetch the object. BuildInformer logs the gaps as a warning.
+func (o WatchOptions) MissingMetadata(provided WatchOptions) []string {
+	floorLive, floorResync := o.deliveryFloors()
+	haveLive, haveResync := provided.channels()
+	var missing []string
+	if haveLive != nil {
+		if gap := missingKeys(haveLive.detail(), haveLive.Metadata, floorLive.metadata); !gap.IsZero() {
+			missing = append(missing, "Live: "+gap.String())
+		}
+	}
+	if haveResync != nil {
+		if gap := missingKeys(haveResync.detail(), haveResync.Metadata, floorResync.metadata); !gap.IsZero() {
+			missing = append(missing, "Resync: "+gap.String())
+		}
+	}
+	return missing
+}
+
+// missingKeys returns what needed names that deliveries at detail announcing announced do not carry. Whole objects
+// and whole metadata carry everything; anything less, including a detail this build does not recognize, carries only
+// what it announces and the default metadata.
+func missingKeys(detail WatchDetail, announced, needed MetadataSet) MetadataSet {
+	switch detail {
+	case WatchDetailFullObject, WatchDetailMetadata:
+		return MetadataSet{}
+	default:
+		return needed.Missing(announced.Union(resourcebus.DefaultMetadata()))
+	}
+}
+
 // deliveryFloor is the least a delivery on one channel must carry to reach a kind's handlers.
 type deliveryFloor struct {
-	detail  WatchDetail
-	sharded bool
+	detail   WatchDetail
+	sharded  bool
+	metadata MetadataSet
 }
 
 // deliveryFloors reads each channel's floor off o: what o declared for it, or for a channel o leaves nil, what o
@@ -117,10 +162,10 @@ type deliveryFloor struct {
 func (o WatchOptions) deliveryFloors() (live, resync deliveryFloor) {
 	needLive, needResync := o.channels()
 	if needLive != nil {
-		live = deliveryFloor{needLive.detail(), needLive.distribution() == WatchDistributionSharded}
+		live = deliveryFloor{needLive.detail(), needLive.distribution() == WatchDistributionSharded, needLive.Metadata}
 	}
 	if needResync != nil {
-		resync = deliveryFloor{needResync.detail(), needResync.distribution() == WatchDistributionSharded}
+		resync = deliveryFloor{needResync.detail(), needResync.distribution() == WatchDistributionSharded, needResync.Metadata}
 	}
 	if needLive == nil {
 		live = resync
@@ -154,6 +199,7 @@ func (o WatchOptions) WithDefaults() WatchOptions {
 			Distribution:    live.distribution(),
 			Ignore:          live.Ignore,
 			IgnoreUnchanged: live.IgnoreUnchanged,
+			Metadata:        live.Metadata,
 		}
 	}
 	if resync != nil {
@@ -164,6 +210,7 @@ func (o WatchOptions) WithDefaults() WatchOptions {
 			ListPageSize:    resync.ListPageSize,
 			Ignore:          resync.Ignore,
 			IgnoreUnchanged: resync.IgnoreUnchanged,
+			Metadata:        resync.Metadata,
 		}
 	}
 	return defaulted
@@ -174,14 +221,21 @@ func (o WatchOptions) String() string {
 	live, resync := o.channels()
 	described := "live=none"
 	if live != nil {
-		described = fmt.Sprintf("live=%s/%s%s", live.detail(), live.distribution(),
-			ignoreMarks(live.Ignore, live.IgnoreUnchanged))
+		described = fmt.Sprintf("live=%s/%s%s%s", live.detail(), live.distribution(),
+			metadataMark(live.Metadata), ignoreMarks(live.Ignore, live.IgnoreUnchanged))
 	}
 	if resync == nil {
 		return described + " resync=none"
 	}
-	return fmt.Sprintf("%s resync=%s/%s%s", described, resync.detail(), resync.distribution(),
-		ignoreMarks(resync.Ignore, resync.IgnoreUnchanged))
+	return fmt.Sprintf("%s resync=%s/%s%s%s", described, resync.detail(), resync.distribution(),
+		metadataMark(resync.Metadata), ignoreMarks(resync.Ignore, resync.IgnoreUnchanged))
+}
+
+func metadataMark(metadata MetadataSet) string {
+	if metadata.IsZero() {
+		return ""
+	}
+	return "+(" + metadata.String() + ")"
 }
 
 func ignoreMarks(ignore WatchIgnoreFunc, ignoreUnchanged WatchUnchangedFunc) string {
