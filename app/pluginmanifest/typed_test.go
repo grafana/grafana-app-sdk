@@ -91,3 +91,14 @@ func TestTypedConversionRejectsConflictingRoleGrant(t *testing.T) {
 	_, err := pluginmanifest.FromAppManifests(sdkapp.PluginManifest{ID: "sample-app"}, input)
 	require.ErrorContains(t, err, "both permissionSet and verbs")
 }
+
+func TestTypedImportIdentifiesInvalidInput(t *testing.T) {
+	first := app.ManifestData{AppName: "sample-app", Group: "first.ext.grafana.app", Versions: []app.ManifestVersion{{Name: "v1", Served: true}}}
+	second := first
+	second.Group = "second.ext.grafana.app"
+	second.PreferredVersion = "missing"
+	result, err := pluginmanifest.FromAppManifests(sdkapp.PluginManifest{ID: "sample-app"}, first, second)
+	require.ErrorContains(t, err, `AppManifest[1] group "second.ext.grafana.app"`)
+	require.ErrorContains(t, err, "unknown preferred version")
+	require.Equal(t, sdkapp.PluginManifest{}, result)
+}

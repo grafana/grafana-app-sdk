@@ -3,6 +3,7 @@ package pluginmanifest
 import (
 	"bytes"
 	"encoding/json/v2"
+	"fmt"
 	"io"
 
 	"github.com/grafana/grafana-app-sdk/app/internal/manifestjson"
@@ -17,13 +18,13 @@ import (
 // It does not modify the inputs. Operator installation metadata is not imported.
 func FromAppManifests(properties sdkapp.PluginManifest, manifests ...app.ManifestData) (sdkapp.PluginManifest, error) {
 	readers := make([]io.Reader, 0, len(manifests))
-	for _, manifest := range manifests {
+	for index, manifest := range manifests {
 		if err := manifest.Validate(); err != nil {
-			return sdkapp.PluginManifest{}, err
+			return sdkapp.PluginManifest{}, fmt.Errorf("AppManifest[%d] group %q: %w", index, manifest.Group, err)
 		}
 		spec, err := wire.SpecFromManifestData(manifest)
 		if err != nil {
-			return sdkapp.PluginManifest{}, err
+			return sdkapp.PluginManifest{}, fmt.Errorf("AppManifest[%d] group %q: %w", index, manifest.Group, err)
 		}
 		// Convert kind routes at the adapter boundary without changing the existing
 		// AppManifest generator's field ordering.
@@ -32,7 +33,7 @@ func FromAppManifests(properties sdkapp.PluginManifest, manifests ...app.Manifes
 				if len(kind.Routes) > 0 {
 					paths, err := manifestjson.PathsToMap(kind.Routes)
 					if err != nil {
-						return sdkapp.PluginManifest{}, err
+						return sdkapp.PluginManifest{}, fmt.Errorf("AppManifest[%d] group %q: %w", index, manifest.Group, err)
 					}
 					spec.Versions[i].Kinds[j].Routes = paths
 				}
@@ -44,7 +45,7 @@ func FromAppManifests(properties sdkapp.PluginManifest, manifests ...app.Manifes
 			Spec       *wire.AppManifestSpec `json:"spec"`
 		}{wire.GroupVersion.String(), "AppManifest", spec})
 		if err != nil {
-			return sdkapp.PluginManifest{}, err
+			return sdkapp.PluginManifest{}, fmt.Errorf("AppManifest[%d] group %q: %w", index, manifest.Group, err)
 		}
 		readers = append(readers, bytes.NewReader(raw))
 	}

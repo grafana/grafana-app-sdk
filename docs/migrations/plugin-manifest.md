@@ -5,6 +5,9 @@ Use `app/pluginmanifest` to convert legacy AppManifest v1alpha2 JSON or
 explicitly. Export yields one AppManifest per API group and omits plugin-only
 properties; it is not a lossless round trip.
 
+Exports use stable JSON key ordering. Typed import errors identify the input index
+and API group. Nil readers return an indexed error without a partial manifest.
+
 Import rejects unknown legacy fields, conflicting permissionSet/verbs grants,
 role route lists, and additional bindings. Resolve these declarations before
 migration rather than silently dropping them. Preferred-version defaults skip

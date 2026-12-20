@@ -140,8 +140,8 @@ func TestImportDefaultsPreferredToConcreteVersion(t *testing.T) {
 func TestImportRejectsLossyDeclarations(t *testing.T) {
 	for name, spec := range map[string]string{
 		"unknown role field": `"roles":{"reader":{"title":"Reader","description":"Read","unknownGrant":true}}`,
- "unknown field":     `"unknownCapability":true`,
-		"conflicting grant": `"roles":{"reader":{"title":"Reader","description":"Read","kinds":[{"kind":"Widget","permissionSet":"viewer","verbs":["delete"]}]}}`,
+		"unknown field":      `"unknownCapability":true`,
+		"conflicting grant":  `"roles":{"reader":{"title":"Reader","description":"Read","kinds":[{"kind":"Widget","permissionSet":"viewer","verbs":["delete"]}]}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			raw := `{"apiVersion":"apps.grafana.app/v1alpha2","kind":"AppManifest","spec":{"appName":"test-app","group":"test-app","versions":[],` + spec + `}}`
@@ -170,4 +170,31 @@ func TestImportAppExamplesBookmark(t *testing.T) {
 	restored, err := appcompat.ImportAppManifests(sdkapp.PluginManifest{ID: manifest.ID}, bytes.NewReader(documents[0]))
 	require.NoError(t, err)
 	require.Equal(t, manifest, restored)
+}
+
+func TestExportIsDeterministic(t *testing.T) {
+	raw, err := os.ReadFile("testdata/bookmark.json")
+	require.NoError(t, err)
+	manifest, err := appcompat.ImportAppManifests(sdkapp.PluginManifest{ID: "example-bookmark-app"}, bytes.NewReader(raw))
+	require.NoError(t, err)
+	first, err := appcompat.ExportAppManifests(manifest)
+	require.NoError(t, err)
+	for range 32 {
+		next, err := appcompat.ExportAppManifests(manifest)
+		require.NoError(t, err)
+		require.Len(t, next, len(first))
+		for i := range first {
+			require.Equal(t, string(first[i]), string(next[i]), "unchanged declarations must produce identical generated files")
+		}
+	}
+}
+
+func TestImportRejectsNilReader(t *testing.T) {
+	documents, err := appcompat.ExportAppManifests(migrationManifest())
+	require.NoError(t, err)
+	properties := sdkapp.PluginManifest{ID: "test-app"}
+	result, err := appcompat.ImportAppManifests(properties, bytes.NewReader(documents[0]), nil)
+	require.ErrorContains(t, err, "AppManifest[1]: reader is nil")
+	require.Equal(t, sdkapp.PluginManifest{}, result)
+	require.Empty(t, properties.APIs)
 }
