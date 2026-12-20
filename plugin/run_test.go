@@ -198,8 +198,13 @@ func TestRun(t *testing.T) {
 		if h.Admission == nil || h.Conversion == nil || h.CallRoute == nil {
 			t.Errorf("expected the app's admission, conversion and route handlers, got %+v", h)
 		}
-		if len(call.config.Manifest.APIs) != 1 || call.config.Manifest.APIs[0].Group != "my-app.ext.grafana.app" {
-			t.Errorf("expected the manifest's API group for authentication, got %+v", call.config.Manifest)
+		if len(call.config.Manifest.APIs) != 2 || apiGroup(call.config.Manifest, "my-app.ext.grafana.app") == nil {
+			t.Errorf("expected the settings group and the manifest's API group for authentication, got %+v", call.config.Manifest)
+		}
+		settings := apiGroup(call.config.Manifest, "my-app")
+		if settings == nil || len(settings.Versions) != 1 || len(settings.Versions[0].Kinds) != 1 ||
+			settings.Versions[0].Kinds[0].Kind != "Settings" || settings.Versions[0].Kinds[0].Resource != "app" {
+			t.Errorf("expected the app's Settings kind in the group named by its ID, got %+v", settings)
 		}
 		if !call.config.Manifest.Server {
 			t.Error("expected the manifest to declare the plugin's gRPC server")
@@ -251,7 +256,11 @@ func TestRun(t *testing.T) {
 		if err := Run(p); err != nil {
 			t.Fatal(err)
 		}
-		versions := call.config.Manifest.APIs[0].Versions
+		api := apiGroup(call.config.Manifest, "my-app.ext.grafana.app")
+		if api == nil {
+			t.Fatalf("missing the app's API group: %+v", call.config.Manifest.APIs)
+		}
+		versions := api.Versions
 		if len(versions) != 1 || len(versions[0].Kinds) != 1 || versions[0].Kinds[0].Resource != "widgets" {
 			t.Fatalf("missing API declarations: %+v", versions)
 		}
@@ -618,4 +627,14 @@ func signTestToken(t *testing.T, key *ecdsa.PrivateKey, keyID, audience string) 
 		t.Fatal(err)
 	}
 	return token
+}
+
+// apiGroup returns the manifest's API group named group, or nil.
+func apiGroup(m sdkapp.PluginManifest, group string) *sdkapp.GroupDefinition {
+	for i := range m.APIs {
+		if m.APIs[i].Group == group {
+			return &m.APIs[i]
+		}
+	}
+	return nil
 }

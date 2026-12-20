@@ -1,6 +1,8 @@
 package plugin
 
 import (
+	"bytes"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"os"
@@ -132,7 +134,11 @@ func Run(provider app.Provider, opts ...RunOption) error {
 	// bindings, which a PluginManifest cannot express, from stopping the app.
 	runtimeData := *manifestData
 	runtimeData.Roles, runtimeData.RoleBindings = nil, nil
-	sdkManifest, err := pluginmanifest.FromAppManifests(sdkapp.PluginManifest{ID: cfg.pluginID, Server: true}, runtimeData)
+	properties, err := pluginProperties(cfg.pluginID)
+	if err != nil {
+		return err
+	}
+	sdkManifest, err := pluginmanifest.FromAppManifests(properties, runtimeData)
 	if err != nil {
 		return err
 	}
@@ -336,4 +342,18 @@ type runConfig struct {
 	pluginID   string
 	targets    []string
 	appFunc    backendapp.InstanceFactoryFunc
+}
+
+// pluginProperties returns the plugin's properties for the plugin SDK's manifest. Every app
+// plugin declares the Settings kind in the group named by its ID, which an AppManifest does not
+// hold, so an app gets the one Grafana derives from plugin.json.
+func pluginProperties(id string) (sdkapp.PluginManifest, error) {
+	if !strings.HasSuffix(id, "-app") {
+		return sdkapp.PluginManifest{ID: id, Server: true}, nil
+	}
+	pluginJSON, err := json.Marshal(map[string]any{"id": id, "type": "app", "backend": true})
+	if err != nil {
+		return sdkapp.PluginManifest{}, err
+	}
+	return sdkplugin.DeriveManifestFromPluginJSON(bytes.NewReader(pluginJSON))
 }
