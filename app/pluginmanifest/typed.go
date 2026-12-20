@@ -5,11 +5,12 @@ import (
 	"encoding/json/v2"
 	"io"
 
+	"github.com/grafana/grafana-app-sdk/app/internal/manifestjson"
+
 	sdkapp "github.com/grafana/grafana-plugin-sdk-go/v3/app"
 
 	"github.com/grafana/grafana-app-sdk/app"
 	wire "github.com/grafana/grafana-app-sdk/app/appmanifest/v1alpha2"
-	"github.com/grafana/grafana-app-sdk/app/pluginmanifest/internal/manifestutil"
 )
 
 // FromAppManifests appends app-sdk declarations to caller-supplied plugin properties.
@@ -23,6 +24,19 @@ func FromAppManifests(properties sdkapp.PluginManifest, manifests ...app.Manifes
 		spec, err := wire.SpecFromManifestData(manifest)
 		if err != nil {
 			return sdkapp.PluginManifest{}, err
+		}
+		// Convert kind routes at the adapter boundary without changing the existing
+		// AppManifest generator's field ordering.
+		for i, version := range manifest.Versions {
+			for j, kind := range version.Kinds {
+				if len(kind.Routes) > 0 {
+					paths, err := manifestjson.PathsToMap(kind.Routes)
+					if err != nil {
+						return sdkapp.PluginManifest{}, err
+					}
+					spec.Versions[i].Kinds[j].Routes = paths
+				}
+			}
 		}
 		raw, err := json.Marshal(struct {
 			APIVersion string                `json:"apiVersion"`
@@ -49,7 +63,7 @@ func ToAppManifests(manifest sdkapp.PluginManifest) ([]app.ManifestData, error) 
 		var doc struct {
 			Spec wire.AppManifestSpec `json:"spec"`
 		}
-		if err := json.Unmarshal(raw, &doc, manifestutil.JSONNumbers); err != nil {
+		if err := json.Unmarshal(raw, &doc, manifestjson.JSONNumbers); err != nil {
 			return nil, err
 		}
 		data, err := doc.Spec.ToManifestData()

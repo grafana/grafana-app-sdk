@@ -6,6 +6,10 @@
 // for hosts that install apps as app-sdk Apps, such as Grafana's embedded API
 // server.
 //
+// [Runnable] adapts an App runner, including configured watchers and reconcilers,
+// for the plugin SDK's RunOpts.Runnables. The app-sdk owns the watch clients; the
+// plugin SDK owns startup, cancellation and health checks.
+//
 // Experimental: Plugin protocol v3 is a work in progress and may change or be
 // removed without notice.
 package appadapter

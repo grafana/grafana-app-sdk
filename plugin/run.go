@@ -1,7 +1,6 @@
 package plugin
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -213,17 +212,8 @@ func (cfg *runConfig) runners(runner app.Runnable) []sdkplugin.Runnable {
 		logging.DefaultLogger.Info("not starting the app runner: no kube config for api access", "pluginId", cfg.pluginID)
 		return nil
 	}
-	return []sdkplugin.Runnable{appRunner{runner}}
+	return []sdkplugin.Runnable{appadapter.Runnable(appRunnerTarget, runner)}
 }
-
-// appRunner runs an App's runner as a plugin SDK runner.
-type appRunner struct {
-	app.Runnable
-}
-
-func (appRunner) Target() string { return appRunnerTarget }
-
-func (appRunner) HealthCheck(context.Context) error { return nil }
 
 const (
 	// TargetAll is the target which runs all of the App's runnables. It is the default.

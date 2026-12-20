@@ -1,6 +1,7 @@
 package app
 
 import (
+	jsonv1 "encoding/json"
 	"encoding/json/v2"
 	"fmt"
 )
@@ -14,7 +15,7 @@ func (v ManifestVersion) MarshalJSON() ([]byte, error) {
 		}{v.Name, v.Rewrite})
 	}
 	type plain ManifestVersion
-	return json.Marshal(plain(v))
+	return json.Marshal(plain(v), jsonv1.DefaultOptionsV1())
 }
 
 //nolint:staticcheck // Rewrite declarations cannot carry deprecated route fields either.

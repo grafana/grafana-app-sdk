@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/grafana/grafana-app-sdk/app/internal/manifestjson"
+
 	"k8s.io/kube-openapi/pkg/spec3"
 	"k8s.io/kube-openapi/pkg/validation/spec"
 
@@ -239,6 +241,7 @@ func (s *AppManifestSpec) ToManifestData() (app.ManifestData, error) {
 					return app.ManifestData{}, err
 				}
 			}
+			manifestjson.PreserveOperationExtensions(k.Routes, kind.Routes)
 			v.Kinds[kidx] = k
 		}
 
@@ -288,6 +291,7 @@ func (s *AppManifestSpec) ToManifestData() (app.ManifestData, error) {
 			if err := json.Unmarshal(raw, &v.OpenAPI); err != nil {
 				return app.ManifestData{}, err
 			}
+			manifestjson.PreserveOperationExtensions(v.OpenAPI.Paths, version.Openapi.Paths)
 			// paths is always serialized (it is required), so normalize an empty map back to nil
 			if len(v.OpenAPI.Paths) == 0 {
 				v.OpenAPI.Paths = nil
@@ -297,8 +301,13 @@ func (s *AppManifestSpec) ToManifestData() (app.ManifestData, error) {
 	}
 	if s.PreferredVersion != nil {
 		data.PreferredVersion = *s.PreferredVersion
-	} else if len(s.Versions) > 0 {
-		data.PreferredVersion = s.Versions[len(s.Versions)-1].Name
+	} else {
+		// Preserve the legacy last-version default, but aliases cannot be preferred.
+		for _, version := range s.Versions {
+			if version.Rewrite == nil {
+				data.PreferredVersion = version.Name
+			}
+		}
 	}
 	// Permissions
 	if s.ExtraPermissions != nil && (s.ExtraPermissions.AccessKinds != nil || s.ExtraPermissions.DelegatedAccessKinds != nil) {
@@ -606,6 +615,7 @@ func SpecFromManifestData(data app.ManifestData) (*AppManifestSpec, error) {
 			if err := decoder.Decode(&ver.Openapi); err != nil {
 				return nil, err
 			}
+			manifestjson.RestoreOperationExtensions(ver.Openapi.Paths, version.OpenAPI.Paths)
 			// paths is required by the schema, so never serialize it as null
 			if ver.Openapi.Paths == nil {
 				ver.Openapi.Paths = map[string]any{}
@@ -672,6 +682,9 @@ func SpecFromManifestData(data app.ManifestData) (*AppManifestSpec, error) {
 				Routes:      make([]string, len(v.Routes)),
 			}
 			for idx, knd := range v.Kinds {
+				if knd.PermissionSet != nil && len(knd.Verbs) > 0 {
+					return nil, fmt.Errorf("role %q kind %q must not declare both permissionSet and verbs", k, knd.Kind)
+				}
 				if knd.PermissionSet != nil {
 					converted.Kinds[idx] = AppManifestRoleKindWithPermissionSet{
 						Kind:          knd.Kind,

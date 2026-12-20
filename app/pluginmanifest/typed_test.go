@@ -1,8 +1,12 @@
 package pluginmanifest_test
 
 import (
+	jsonv1 "encoding/json"
 	"encoding/json/v2"
 	"testing"
+
+	"k8s.io/kube-openapi/pkg/spec3"
+	"k8s.io/kube-openapi/pkg/validation/spec"
 
 	sdkapp "github.com/grafana/grafana-plugin-sdk-go/v3/app"
 	"github.com/stretchr/testify/require"
@@ -67,4 +71,23 @@ func TestTypedConversionRejectsInvalidRewrite(t *testing.T) {
 			require.Error(t, err)
 		})
 	}
+}
+
+func TestTypedConversionPreservesOpenAPINumbersAndAliases(t *testing.T) {
+	input := app.ManifestData{AppName: "sample-app", Group: "sample-app", Versions: []app.ManifestVersion{
+		{Name: "v1", Served: true, OpenAPI: app.ManifestVersionOpenAPI{Paths: map[string]spec3.PathProps{"/number": {Get: &spec3.Operation{Extensions: spec.Extensions{"x-number": jsonv1.Number("9007199254740993")}}}}}},
+		{Name: "v0", Rewrite: "v1"},
+	}}
+	manifest, err := pluginmanifest.FromAppManifests(sdkapp.PluginManifest{ID: "sample-app"}, input)
+	require.NoError(t, err)
+	restored, err := pluginmanifest.ToAppManifests(manifest)
+	require.NoError(t, err)
+	require.Equal(t, "v1", restored[0].PreferredVersion)
+	require.Equal(t, jsonv1.Number("9007199254740993"), restored[0].Versions[0].OpenAPI.Paths["/number"].Get.Extensions["x-number"])
+}
+
+func TestTypedConversionRejectsConflictingRoleGrant(t *testing.T) {
+	input := app.ManifestData{AppName: "sample-app", Group: "sample-app", Versions: []app.ManifestVersion{{Name: "v1", Served: true, Kinds: []app.ManifestVersionKind{{Kind: "Widget", Plural: "Widgets", Resource: "widgets", Scope: "Namespaced"}}}}, Roles: map[string]app.ManifestRole{"reader": {Kinds: []app.ManifestRoleKind{{Kind: "Widget", PermissionSet: new("viewer"), Verbs: []string{"delete"}}}}}}
+	_, err := pluginmanifest.FromAppManifests(sdkapp.PluginManifest{ID: "sample-app"}, input)
+	require.ErrorContains(t, err, "both permissionSet and verbs")
 }

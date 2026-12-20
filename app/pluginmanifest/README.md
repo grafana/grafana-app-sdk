@@ -30,3 +30,41 @@ grafana-plugin-sdk manifest --plugin-dir src --app-manifest app-sdk-manifest.jso
 
 An existing `plugin.api.json` is validated without modification. Pass `--update` to
 explicitly replace its matching API groups. The original AppManifest is preserved.
+
+## Retaining watchers during migration
+
+For an existing app, `plugin.Run(provider)` continues to initialize and run its
+watchers and reconcilers. For a plugin building its own native `RunOpts`, the
+initialized `*simple.App` implements the native Runnable interface for informer migration:
+
+```go
+manifest.Server = true // The plugin serves the adapted handlers.
+manifest.Runnables = append(manifest.Runnables, sdkapp.Runnable{
+    Target: a.Target(), Description: "Existing app-sdk watchers and reconcilers",
+})
+opts := sdkplugin.RunOpts{
+    Manifest: manifest,
+    Handlers: appadapter.Handlers(a),
+    Runnables: []sdkplugin.Runnable{a},
+}
+```
+
+`a` is an initialized `*simple.App`. `sdkapp` and `sdkplugin` are the plugin SDK v3
+packages. Its target is `"informers"`. Direct `Run` starts only its configured
+informers and their watchers and reconcilers; `HealthCheck` checks only those
+informers. Runners added through `AddRunnable` or `AddNamedRunnable` are excluded.
+Keep the original watcher registrations and API client configuration.
+
+`Runner().Run` retains its existing behavior of running all background work.
+Use `appadapter.Runnable(target, runner)` when adapting a different app-sdk runner
+or choosing another target. Do not start the App's informer runnable alongside
+its whole runner or the named informer runner, which would start informers twice.
+Match each target in the native manifest to the runnable's target.
+
+Keep the adapted watcher implementation and its app-sdk resource types unchanged.
+Do not apply the native source rewriter to those packages; use explicit package
+patterns for the code being ported. Using app-sdk `plugin.Run` requires no native
+source rewrite of the existing App.
+
+This compatibility path keeps app-sdk and its watch clients in the binary. It does
+not introduce native watches or leader election into the plugin SDK.

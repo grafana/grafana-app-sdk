@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/grafana/grafana-app-sdk/app/internal/manifestjson"
+
 	wire "github.com/grafana/grafana-app-sdk/app/appmanifest/v1alpha2"
 
 	"k8s.io/kube-openapi/pkg/spec3"
@@ -297,22 +299,27 @@ func ToManifestData(s *wire.AppManifestSpec) (ManifestData, error) {
 			}
 		}
 		if version.Openapi != nil {
-			manifestutil.PreserveOperationExtensions(v.OpenAPI.Paths, version.Openapi.Paths)
+			manifestjson.PreserveOperationExtensions(v.OpenAPI.Paths, version.Openapi.Paths)
 		}
 		if version.Routes != nil {
-			manifestutil.PreserveOperationExtensions(routes.Namespaced, version.Routes.Namespaced)
-			manifestutil.PreserveOperationExtensions(routes.Cluster, version.Routes.Cluster)
+			manifestjson.PreserveOperationExtensions(routes.Namespaced, version.Routes.Namespaced)
+			manifestjson.PreserveOperationExtensions(routes.Cluster, version.Routes.Cluster)
 		}
 		for i, kind := range version.Kinds {
-			manifestutil.PreserveOperationExtensions(v.Kinds[i].Routes, kind.Routes)
+			manifestjson.PreserveOperationExtensions(v.Kinds[i].Routes, kind.Routes)
 		}
 		manifestutil.NormalizeLegacyRoutes(&v, routes)
 		data.Versions[idx] = v
 	}
 	if s.PreferredVersion != nil {
 		data.PreferredVersion = *s.PreferredVersion
-	} else if len(s.Versions) > 0 {
-		data.PreferredVersion = s.Versions[len(s.Versions)-1].Name
+	} else {
+		// Preserve the legacy last-version default, but aliases cannot be preferred.
+		for _, version := range s.Versions {
+			if version.Rewrite == nil {
+				data.PreferredVersion = version.Name
+			}
+		}
 	}
 	// Permissions
 	if s.ExtraPermissions != nil && (s.ExtraPermissions.AccessKinds != nil || s.ExtraPermissions.DelegatedAccessKinds != nil) {
@@ -579,10 +586,11 @@ func SpecFromManifestData(data ManifestData) (*wire.AppManifestSpec, error) {
 			}
 			// Routes
 			if kind.Routes != nil {
-				k.Routes = make(map[string]any)
-				for path := range kind.Routes {
-					k.Routes[path] = kind.Routes[path]
+				routes, err := manifestjson.PathsToMap(kind.Routes)
+				if err != nil {
+					return nil, err
 				}
+				k.Routes = routes
 			}
 			ver.Kinds = append(ver.Kinds, k)
 		}
@@ -592,9 +600,10 @@ func SpecFromManifestData(data ManifestData) (*wire.AppManifestSpec, error) {
 				return nil, err
 			}
 			// Preserve large integers instead of rounding them through float64.
-			if err := json.Unmarshal(raw, &ver.Openapi, jsonv1.DefaultOptionsV1(), manifestutil.JSONNumbers); err != nil {
+			if err := json.Unmarshal(raw, &ver.Openapi, jsonv1.DefaultOptionsV1(), manifestjson.JSONNumbers); err != nil {
 				return nil, err
 			}
+			manifestjson.RestoreOperationExtensions(ver.Openapi.Paths, version.OpenAPI.Paths)
 			// paths is required by the schema, so never serialize it as null
 			if ver.Openapi.Paths == nil {
 				ver.Openapi.Paths = map[string]any{}

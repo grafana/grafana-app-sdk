@@ -8,11 +8,11 @@ import (
 	"io"
 	"slices"
 
+	"github.com/grafana/grafana-app-sdk/app/internal/manifestjson"
+
 	"github.com/grafana/grafana-app-sdk/app/pluginmanifest/internal/legacy"
 
 	sdkapp "github.com/grafana/grafana-plugin-sdk-go/v3/app"
-
-	"github.com/grafana/grafana-app-sdk/app/pluginmanifest/internal/manifestutil"
 
 	appv1alpha2 "github.com/grafana/grafana-app-sdk/app/appmanifest/v1alpha2"
 )
@@ -31,7 +31,7 @@ func ImportAppManifests(m sdkapp.PluginManifest, readers ...io.Reader) (sdkapp.P
 	m.Roles = m.Roles.DeepCopy()
 	for i, reader := range readers {
 		var document legacyDocument
-		if err := json.UnmarshalRead(reader, &document, manifestutil.JSONNumbers, json.RejectUnknownMembers(true)); err != nil {
+		if err := json.UnmarshalRead(reader, &document, manifestjson.JSONNumbers, json.RejectUnknownMembers(true)); err != nil {
 			return sdkapp.PluginManifest{}, fmt.Errorf("AppManifest[%d]: %w", i, err)
 		}
 		api, err := readAppManifest(document)
@@ -97,7 +97,7 @@ func readAppManifest(group legacyDocument) (legacy.ManifestData, error) {
 			return legacy.ManifestData{}, err
 		}
 		var spec appv1alpha2.AppManifestSpec
-		if err := json.Unmarshal(data, &spec, manifestutil.JSONNumbers); err != nil {
+		if err := json.Unmarshal(data, &spec, manifestjson.JSONNumbers, json.RejectUnknownMembers(true)); err != nil {
 			return legacy.ManifestData{}, err
 		}
 		converted, err := legacy.ToManifestData(&spec)
