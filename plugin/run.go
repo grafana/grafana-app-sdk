@@ -25,7 +25,7 @@ import (
 )
 
 // Run serves an App as a Grafana plugin with the plugin SDK v3
-// (github.com/grafana/grafana-plugin-sdk-go/v3/plugin.RunOpts.Run). It creates
+// (github.com/grafana/grafana-plugin-sdk-go/v3/plugin.Run). It creates
 // the App from provider, serves its admission, conversion, routes and any data
 // and health services over the grafana.plugin.v3 protocol (see
 // appadapter.Handlers), and runs its runner.
@@ -39,6 +39,11 @@ import (
 //
 // Run sets logging.DefaultLogger to the plugin SDK's logger, so the App's logs
 // are written where Grafana reads the plugin's logs.
+//
+// The plugin SDK loads its process settings before Run creates the App: a file
+// given with --config, cfg: properties, and the environment. --config-check
+// validates them and exits without creating the App. To give the App typed
+// settings of its own, use RunWithConfig.
 //
 // The plugin ID must be a lowercase DNS subdomain ending in "-app" or "-datasource".
 // The App's API group must equal it, end in ".ext.grafana.app", or equal
@@ -94,20 +99,55 @@ import (
 // instance settings as resource.RouteRequestInfo (see
 // resource.RouteRequestInfoFrom).
 func Run(provider app.Provider, opts ...RunOption) error {
+	return RunWithConfig(func(sdkplugin.StandardConfig) app.Provider { return provider }, opts...)
+}
+
+// RunWithConfig is Run for an App with process settings of its own. The plugin SDK
+// loads T from the [app] section of the --config file, cfg:app.* properties and
+// GF_PLUGIN_APP_* or GF_PLUGIN_<PLUGIN_ID>_APP_* variables, applies its defaults
+// and Validate method, and then RunWithConfig creates the App from provider(cfg).
+// Pass the result to app.SpecificConfig, for example, to reach the App's factory:
+//
+//	type Config struct {
+//		GatewayURL string        `required:"true"`
+//		Timeout    time.Duration `default:"30s"`
+//	}
+//
+//	func main() {
+//		err := plugin.RunWithConfig(func(cfg Config) app.Provider {
+//			return simple.NewAppProvider(manifestdata.LocalManifest(), cfg, newApp)
+//		})
+//		...
+//	}
+//
+// T is a struct with exported fields, or the type generated from plugin.config in CUE.
+// See the plugin SDK's configuration guide (docs/configuration.md) for the field tags and
+// how Grafana's [plugin.<id>] settings map to them. These are settings for the whole
+// process; settings that differ per app instance stay in the app's settings resource.
+func RunWithConfig[T any](provider func(T) app.Provider, opts ...RunOption) error {
 	var cfg runConfig
 	for _, o := range opts {
 		o(&cfg)
 	}
+	if provider == nil {
+		return errors.New("provider cannot be nil")
+	}
+	return start(func(settings T) (sdkplugin.RunOpts, error) {
+		return cfg.configure(provider(settings))
+	})
+}
 
+// configure creates the App from provider and returns the plugin SDK options that serve it.
+func (cfg *runConfig) configure(provider app.Provider) (sdkplugin.RunOpts, error) {
 	// Forward logs into the plugin logger stream so they appear cleanly in Grafana logs.
 	logging.DefaultLogger = NewLogger(sdklogging.DefaultLogger)
 
 	if provider == nil {
-		return errors.New("provider cannot be nil")
+		return sdkplugin.RunOpts{}, errors.New("provider cannot be nil")
 	}
 	manifestData := provider.Manifest().ManifestData
 	if manifestData == nil {
-		return errors.New("embedded manifest required")
+		return sdkplugin.RunOpts{}, errors.New("embedded manifest required")
 	}
 
 	// If the pluginID was not given, use the plugin.json ID that the plugin SDK
@@ -126,7 +166,7 @@ func Run(provider app.Provider, opts ...RunOption) error {
 	}
 	runnerTargets, err := resolveTargets(cfg.targets)
 	if err != nil {
-		return err
+		return sdkplugin.RunOpts{}, err
 	}
 
 	// The plugin SDK does not use roles at runtime: Grafana registers them from the
@@ -136,11 +176,11 @@ func Run(provider app.Provider, opts ...RunOption) error {
 	runtimeData.Roles, runtimeData.RoleBindings = nil, nil
 	properties, err := pluginProperties(cfg.pluginID)
 	if err != nil {
-		return err
+		return sdkplugin.RunOpts{}, err
 	}
 	sdkManifest, err := pluginmanifest.FromAppManifests(properties, runtimeData)
 	if err != nil {
-		return err
+		return sdkplugin.RunOpts{}, err
 	}
 
 	if cfg.kubeConfig == nil {
@@ -164,22 +204,22 @@ func Run(provider app.Provider, opts ...RunOption) error {
 	}
 	a, err := provider.NewApp(appConfig)
 	if err != nil {
-		return err
+		return sdkplugin.RunOpts{}, err
 	}
 
 	runner, err := selectRunner(a, runnerTargets)
 	if err != nil {
-		return err
+		return sdkplugin.RunOpts{}, err
 	}
 
 	runners := cfg.runners(runner)
-	return runPlugin(sdkplugin.RunOpts{
+	return sdkplugin.RunOpts{
 		Manifest: pluginManifest(sdkManifest, runners),
 		Handlers: appadapter.Handlers(a),
 		// RegisterGRPCServices is deprecated in the plugin SDK: it exists only for WithAppFunc.
 		RegisterGRPCServices: cfg.services(), //nolint:staticcheck
 		Runnables:            runners,
-	})
+	}, nil
 }
 
 // pluginManifest returns the plugin SDK manifest: the plugin's ID, the App's API group, a gRPC
@@ -203,12 +243,23 @@ func (cfg *runConfig) services() func(*grpc.Server, sdkauth.Settings) error {
 	return v2Services(cfg.appFunc)
 }
 
-// runPlugin runs opts with the plugin SDK, indirected so that tests can run Run without a plugin host.
-// Run selects the App's runnables itself from GF_APP_TARGET, and always serves the API, so it
-// launches every target: the plugin SDK would otherwise read GF_APP_TARGET as its own runner names.
-var runPlugin = func(opts sdkplugin.RunOpts) error {
-	return opts.Run(sdkplugin.WithTargets(sdkplugin.TargetAll))
+// start runs configure with the plugin SDK. Run selects the App's runnables itself from
+// GF_APP_TARGET, and always serves the API, so it launches every target: the plugin SDK would
+// otherwise read GF_APP_TARGET as its own runner names.
+func start[T any](configure func(T) (sdkplugin.RunOpts, error)) error {
+	if runPlugin != nil {
+		opts, err := sdkplugin.ConfigureDefaults(configure)
+		if err != nil {
+			return err
+		}
+		return runPlugin(opts)
+	}
+	return sdkplugin.Run(configure, sdkplugin.WithTargets(sdkplugin.TargetAll))
 }
+
+// runPlugin, when tests set it, receives the options built from T's defaults instead of the
+// plugin SDK starting them, so that tests can run Run without a plugin host.
+var runPlugin func(opts sdkplugin.RunOpts) error
 
 // appRunnerTarget names the App's runner for the plugin SDK, which runs and stops it with the plugin.
 const appRunnerTarget = "app"

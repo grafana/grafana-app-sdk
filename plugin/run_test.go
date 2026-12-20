@@ -638,3 +638,41 @@ func apiGroup(m sdkapp.PluginManifest, group string) *sdkapp.GroupDefinition {
 	}
 	return nil
 }
+
+// testSettings is an App's process settings, loaded by the plugin SDK.
+type testSettings struct {
+	GatewayURL string        `default:"http://gateway"`
+	Timeout    time.Duration `default:"30s"`
+}
+
+func TestRunWithConfig(t *testing.T) {
+	t.Run("creates the App from the loaded settings", func(t *testing.T) {
+		call := stubRunPlugin(t, nil)
+		p := newFakeProvider("my-app")
+		var got testSettings
+		err := RunWithConfig(func(cfg testSettings) app.Provider {
+			got = cfg
+			p.specificConfig = cfg
+			return p
+		})
+		if err != nil {
+			t.Fatalf("RunWithConfig returned error: %v", err)
+		}
+		if !call.called {
+			t.Fatal("expected the plugin SDK to run the plugin")
+		}
+		if want := (testSettings{GatewayURL: "http://gateway", Timeout: 30 * time.Second}); got != want {
+			t.Errorf("expected settings %+v, got %+v", want, got)
+		}
+		if p.app.cfg.SpecificConfig != got {
+			t.Errorf("expected the App's SpecificConfig to be the settings, got %#v", p.app.cfg.SpecificConfig)
+		}
+	})
+
+	t.Run("rejects a nil provider function", func(t *testing.T) {
+		stubRunPlugin(t, nil)
+		if err := RunWithConfig[testSettings](nil); err == nil {
+			t.Fatal("expected an error")
+		}
+	})
+}
