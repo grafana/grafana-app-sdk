@@ -29,7 +29,9 @@ and starts with `plugin.RunWithConfig(func(cfg Config) app.Provider { ... })`. T
 `Config` from the `[app]` section and `GF_PLUGIN_APP_*` variables, applies its defaults and
 `Validate` method, and the function passes it on, for example as the provider's
 `app.SpecificConfig`. See the plugin SDK's configuration guide for the names. The App's kube config
-still comes from the `GF_API_ACCESS_*` variables.
+still comes from the `GF_API_ACCESS_*` variables only. `BuildKubeConfig` and `WithKubeConfig` are
+deprecated: for new clients of Grafana's APIs, use the plugin SDK's `grafanaclient.New` and
+`resourceclient.NewClientRegistry`, which read the same settings as the rest of the plugin.
 
 The App's runner reports its health checks to the plugin SDK, which includes them in `/healthz`
 while the gRPC server runs.

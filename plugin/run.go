@@ -57,12 +57,11 @@ import (
 // skips verification for local development. The plugin still starts without
 // either.
 //
-// If the App needs to talk to the Kubernetes API server, the rest.Config
-// can be overridden via WithKubeConfig. Without one from WithKubeConfig or
-// BuildKubeConfig, the App's runner is not started, since its informers and
-// other runnables have no API server to talk to:
-//
-//	err = plugin.Run(myapp.Provider(), plugin.WithKubeConfig(kubeConfig))
+// Run gives the App a kube config built from the GF_API_ACCESS_* variables
+// (see BuildKubeConfig), or the one from WithKubeConfig, both deprecated. Without
+// one, the App's runner is not started, since its informers and other runnables
+// have no API server to talk to. New code that calls Grafana's APIs uses the
+// plugin SDK's grafanaclient and resourceclient instead.
 //
 // An App that implements app.NamedRunnerProvider (simple.App does, see
 // simple.App.AddNamedRunnable) can run just some of its named runnables, for
@@ -353,6 +352,13 @@ var ErrNoSigningKeys = sdkauth.ErrNoSigningKeys
 // WithKubeConfig sets the rest.Config used to communicate with the Kubernetes API server.
 // If not provided, Run will attempt to build one via BuildKubeConfig, and
 // without either, the App's runner is not started.
+//
+// Deprecated: Run builds the App's kube config from the GF_API_ACCESS_* variables
+// without it. For other clients, prefer the plugin SDK's clients for Grafana's APIs:
+// grafanaclient.New and resourceclient.NewClientRegistry in
+// github.com/grafana/grafana-plugin-sdk-go/v3. They read the same settings as the rest
+// of the plugin, including a --config file and cfg: properties, which a kube config
+// built here does not.
 func WithKubeConfig(kubeConfig rest.Config) RunOption {
 	return func(cfg *runConfig) {
 		cfg.kubeConfig = &kubeConfig
