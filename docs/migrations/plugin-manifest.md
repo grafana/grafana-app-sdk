@@ -1,26 +1,29 @@
 # Plugin manifests and incremental v3 migration
 
-Use `app/pluginmanifest` to convert legacy AppManifest v1alpha2 JSON or
-`app.ManifestData` into plugin SDK v3 declarations. Supply plugin-level properties
-explicitly. Export yields one AppManifest per API group and omits plugin-only
-properties; it is not a lossless round trip.
+Use `app/pluginmanifest` to convert AppManifest v1alpha2 JSON or `app.ManifestData` into plugin
+SDK v3 declarations. Supply the plugin-level properties, such as the plugin ID, yourself. Export
+yields one AppManifest per API group and omits plugin-only properties; it is not a lossless round
+trip. Exported JSON has stable key order, so unchanged declarations produce identical files.
 
-Exports use stable JSON key ordering. Typed import errors identify the input index
-and API group. Nil readers return an indexed error without a partial manifest.
+Import rejects declarations a PluginManifest cannot hold rather than dropping them: unknown
+fields, a role kind with both `permissionSet` and `verbs`, role route lists, and
+`roleBindings.additional`. Resolve these before converting. When no preferred version is set,
+the last version that is not a `rewrite` alias is preferred. Errors name the input's index and
+API group, and a failed import returns no manifest.
 
-Import rejects unknown legacy fields, conflicting permissionSet/verbs grants,
-role route lists, and additional bindings. Resolve these declarations before
-migration rather than silently dropping them. Preferred-version defaults skip
-rewrite aliases. Ordinary ManifestVersion JSON keeps its prior encoding.
+## `plugin.Run`
 
-The v3 runner integration now forwards complete API declarations through the
-converter, so invalid or unsupported declarations fail before the app starts.
-Plugin IDs must end in `-app` or `-datasource`.
+`plugin.Run(provider)` converts the App's manifest with the same package, so invalid API
+declarations stop the plugin before it starts. Roles are left out of that conversion: Grafana
+registers them from the plugin's manifest files, and the plugin SDK does not use them at runtime.
+The plugin ID must end in `-app` or `-datasource`.
 
-Existing watchers can run through `plugin.Run(provider)`. Plugins assembling
-native `RunOpts` can register an initialized `*simple.App` as the `"informers"`
-runnable. Its Run and HealthCheck cover only informers, excluding added runners.
-`Runner().Run` still starts all background work. Use `plugin/appadapter.Runnable`
-for other app-sdk runners or custom target names. This retains app-sdk's watcher setup and
-clients while delegating lifecycle and health checks to the plugin SDK.
-See [conversion and adapter examples](../../app/pluginmanifest/README.md).
+The App's runner reports its health checks to the plugin SDK, which includes them in `/healthz`
+while the gRPC server runs.
+
+## Keeping watchers
+
+Existing watchers and reconcilers keep running under `plugin.Run(provider)`. A plugin that
+builds its own plugin SDK `RunOpts` can register the initialized `*simple.App` as the
+`informers` runnable, which runs and checks only its informers, or wrap any app-sdk runner with
+`plugin/appadapter.Runnable`. See [conversion and adapter examples](../../app/pluginmanifest/README.md).

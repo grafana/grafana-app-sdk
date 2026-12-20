@@ -38,19 +38,26 @@ watchers and reconcilers. For a plugin building its own native `RunOpts`, the
 initialized `*simple.App` implements the native Runnable interface for informer migration:
 
 ```go
-manifest.Server = true // The plugin serves the adapted handlers.
-manifest.Runnables = append(manifest.Runnables, sdkapp.Runnable{
-    Target: a.Target(), Description: "Existing app-sdk watchers and reconcilers",
-})
+manifest, err := pluginmanifest.FromAppManifests(sdkapp.PluginManifest{
+    ID:     "my-app",
+    Server: true, // the plugin serves the adapted handlers
+    Runnables: []sdkapp.Runnable{{
+        Target: a.Target(), Description: "Existing app-sdk watchers and reconcilers",
+    }},
+}, *provider.Manifest().ManifestData)
+if err != nil {
+    return err
+}
 opts := sdkplugin.RunOpts{
-    Manifest: manifest,
-    Handlers: appadapter.Handlers(a),
+    Manifest:  manifest,
+    Handlers:  appadapter.Handlers(a),
     Runnables: []sdkplugin.Runnable{a},
 }
 ```
 
 `a` is an initialized `*simple.App`. `sdkapp` and `sdkplugin` are the plugin SDK v3
-packages. Its target is `"informers"`. Direct `Run` starts only its configured
+packages. A plugin that generates `plugin.api.json` declares the runnable there instead and
+loads the manifest with `LocalPluginManifest()`. Its target is `"informers"`. Direct `Run` starts only its configured
 informers and their watchers and reconcilers; `HealthCheck` checks only those
 informers. Runners added through `AddRunnable` or `AddNamedRunnable` are excluded.
 Keep the original watcher registrations and API client configuration.

@@ -432,12 +432,14 @@ func SpecFromManifestData(data app.ManifestData) (*AppManifestSpec, error) {
 	if data.PreferredVersion != "" {
 		manifestSpec.PreferredVersion = &data.PreferredVersion
 	}
-	// Versions
+	// Versions. A rewrite alias is valid only against its sibling versions.
+	if slices.ContainsFunc(data.Versions, func(v app.ManifestVersion) bool { return v.Rewrite != "" }) {
+		if err := data.Validate(); err != nil {
+			return nil, err
+		}
+	}
 	for _, version := range data.Versions {
 		if version.Rewrite != "" {
-			if err := data.Validate(); err != nil {
-				return nil, err
-			}
 			manifestSpec.Versions = append(manifestSpec.Versions, AppManifestManifestVersion{Name: version.Name, Rewrite: &version.Rewrite})
 			continue
 		}

@@ -60,16 +60,17 @@ func ToAppManifests(manifest sdkapp.PluginManifest) ([]app.ManifestData, error) 
 		return nil, err
 	}
 	result := make([]app.ManifestData, 0, len(documents))
-	for _, raw := range documents {
+	for i, raw := range documents {
+		group := manifest.APIs[i].Group
 		var doc struct {
 			Spec wire.AppManifestSpec `json:"spec"`
 		}
 		if err := json.Unmarshal(raw, &doc, manifestjson.JSONNumbers); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("group %q: %w", group, err)
 		}
 		data, err := doc.Spec.ToManifestData()
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("group %q: %w", group, err)
 		}
 		result = append(result, data)
 	}
