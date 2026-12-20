@@ -1208,6 +1208,36 @@
                                                                 "default": false,
                                                                 "description": "userReadable controls whether end users may get/list cluster-scoped resources of this kind.\nOnly meaningful when scope is \"Cluster\"; for namespaced kinds the field is ignored.",
                                                                 "type": "boolean"
+                                                            },
+                                                            "watch": {
+                                                                "description": "#ManifestVersionKindWatch declares what a kind's change notifications carry. Experimental.",
+                                                                "properties": {
+                                                                    "metadata": {
+                                                                        "description": "#ManifestVersionKindWatchMetadata adds metadata to the baseline every notification carries. List keys\nmost important first: an oversized notification is cropped from the end.",
+                                                                        "properties": {
+                                                                            "annotations": {
+                                                                                "description": "annotations are extra annotation keys to send.",
+                                                                                "items": {
+                                                                                    "type": "string"
+                                                                                },
+                                                                                "type": "array"
+                                                                            },
+                                                                            "finalizers": {
+                                                                                "description": "finalizers sends the whole finalizer list.",
+                                                                                "type": "boolean"
+                                                                            },
+                                                                            "labels": {
+                                                                                "description": "labels are extra label keys to send.",
+                                                                                "items": {
+                                                                                    "type": "string"
+                                                                                },
+                                                                                "type": "array"
+                                                                            }
+                                                                        },
+                                                                        "type": "object"
+                                                                    }
+                                                                },
+                                                                "type": "object"
                                                             }
                                                         },
                                                         "required": [

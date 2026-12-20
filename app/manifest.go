@@ -676,8 +676,61 @@ type ManifestVersionKind struct {
 	Search *ManifestVersionKindSearch `json:"search,omitempty" yaml:"search,omitempty"`
 	// Embed defines the embedding document independently of search fields.
 	Embed *ManifestVersionKindEmbed `json:"embed,omitempty" yaml:"embed,omitempty"`
+	// Watch declares what this kind's change notifications carry.
+	Watch *ManifestVersionKindWatch `json:"watch,omitempty" yaml:"watch,omitempty"`
 	// Extensions declares how other Grafana features, such as provisioning and user interfaces, treat this kind.
 	Extensions *ManifestVersionKindExtensions `json:"extensions,omitempty" yaml:"extensions,omitempty"`
+}
+
+// ManifestVersionKindWatch declares what a kind's change notifications carry.
+//
+// Experimental: this section may change in a minor release.
+type ManifestVersionKindWatch struct {
+	// Metadata adds to the baseline every notification carries.
+	Metadata *ManifestVersionKindWatchMetadata `json:"metadata,omitempty" yaml:"metadata,omitempty"`
+}
+
+// ManifestVersionKindWatchMetadata adds metadata to the baseline every notification carries: namespace, name,
+// resourceVersion, generation, creation and deletion timestamps, and the grafana.app/folder, grafana.app/managedBy
+// and grafana.app/managerId annotations. Each key costs payload on every notification, so list only what handlers
+// read, most important first: an oversized notification is cropped from the end, and a cropped key reads as unknown.
+type ManifestVersionKindWatchMetadata struct {
+	// Labels are extra label keys to send.
+	Labels []string `json:"labels,omitempty" yaml:"labels,omitempty"`
+	// Annotations are extra annotation keys to send.
+	Annotations []string `json:"annotations,omitempty" yaml:"annotations,omitempty"`
+	// Finalizers sends the whole finalizer list. Off by default: the deletion timestamp already marks a delete.
+	Finalizers bool `json:"finalizers,omitempty" yaml:"finalizers,omitempty"`
+}
+
+// WatchMetadata returns each resource's watch metadata, unioned across versions, so a platform can register it
+// per resource. Resources that declare none are absent.
+func (m ManifestData) WatchMetadata() map[schema.GroupResource]ManifestVersionKindWatchMetadata {
+	out := map[schema.GroupResource]ManifestVersionKindWatchMetadata{}
+	for _, version := range m.Versions {
+		for _, kind := range version.Kinds {
+			if kind.Watch == nil || kind.Watch.Metadata == nil {
+				continue
+			}
+			gr := schema.GroupResource{Group: m.Group, Resource: kind.Resource}
+			merged := out[gr]
+			merged.Labels = appendUnique(merged.Labels, kind.Watch.Metadata.Labels)
+			merged.Annotations = appendUnique(merged.Annotations, kind.Watch.Metadata.Annotations)
+			merged.Finalizers = merged.Finalizers || kind.Watch.Metadata.Finalizers
+			out[gr] = merged
+		}
+	}
+	return out
+}
+
+// appendUnique adds the values of next which dst does not already have, preserving order.
+func appendUnique(dst, next []string) []string {
+	for _, value := range next {
+		if !slices.Contains(dst, value) {
+			dst = append(dst, value)
+		}
+	}
+	return dst
 }
 
 // ManifestVersionKindSecureValue describes a secure value used by a kind.

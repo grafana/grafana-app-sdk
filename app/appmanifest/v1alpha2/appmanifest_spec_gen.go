@@ -96,6 +96,8 @@ type AppManifestManifestVersionKind struct {
 	Search *AppManifestManifestVersionKindSearch `json:"search,omitempty"`
 	// embed defines the embedding document independently of search fields.
 	Embed *AppManifestManifestVersionKindEmbed `json:"embed,omitempty"`
+	// watch declares what this kind's change notifications carry.
+	Watch *AppManifestManifestVersionKindWatch `json:"watch,omitempty"`
 	// extensions declares how other Grafana features, such as provisioning, treat this kind.
 	Extensions *AppManifestManifestVersionKindExtensions `json:"extensions,omitempty"`
 	// Conversion indicates whether this kind supports custom conversion behavior exposed by the Convert method in the App.
@@ -409,6 +411,45 @@ func NewAppManifestManifestVersionKindEmbedField() *AppManifestManifestVersionKi
 // OpenAPIModelName returns the OpenAPI model name for AppManifestManifestVersionKindEmbedField.
 func (AppManifestManifestVersionKindEmbedField) OpenAPIModelName() string {
 	return "com.github.grafana.grafana-app-sdk.app.appmanifest.v1alpha2.AppManifestManifestVersionKindEmbedField"
+}
+
+// #ManifestVersionKindWatch declares what a kind's change notifications carry. Experimental.
+// +k8s:openapi-gen=true
+type AppManifestManifestVersionKindWatch struct {
+	// metadata adds to the baseline every notification carries.
+	Metadata *AppManifestManifestVersionKindWatchMetadata `json:"metadata,omitempty"`
+}
+
+// NewAppManifestManifestVersionKindWatch creates a new AppManifestManifestVersionKindWatch object.
+func NewAppManifestManifestVersionKindWatch() *AppManifestManifestVersionKindWatch {
+	return &AppManifestManifestVersionKindWatch{}
+}
+
+// OpenAPIModelName returns the OpenAPI model name for AppManifestManifestVersionKindWatch.
+func (AppManifestManifestVersionKindWatch) OpenAPIModelName() string {
+	return "com.github.grafana.grafana-app-sdk.app.appmanifest.v1alpha2.AppManifestManifestVersionKindWatch"
+}
+
+// #ManifestVersionKindWatchMetadata adds metadata to the baseline every notification carries. List keys
+// most important first: an oversized notification is cropped from the end.
+// +k8s:openapi-gen=true
+type AppManifestManifestVersionKindWatchMetadata struct {
+	// labels are extra label keys to send.
+	Labels []string `json:"labels,omitempty"`
+	// annotations are extra annotation keys to send.
+	Annotations []string `json:"annotations,omitempty"`
+	// finalizers sends the whole finalizer list.
+	Finalizers *bool `json:"finalizers,omitempty"`
+}
+
+// NewAppManifestManifestVersionKindWatchMetadata creates a new AppManifestManifestVersionKindWatchMetadata object.
+func NewAppManifestManifestVersionKindWatchMetadata() *AppManifestManifestVersionKindWatchMetadata {
+	return &AppManifestManifestVersionKindWatchMetadata{}
+}
+
+// OpenAPIModelName returns the OpenAPI model name for AppManifestManifestVersionKindWatchMetadata.
+func (AppManifestManifestVersionKindWatchMetadata) OpenAPIModelName() string {
+	return "com.github.grafana.grafana-app-sdk.app.appmanifest.v1alpha2.AppManifestManifestVersionKindWatchMetadata"
 }
 
 // TODO: allow untyped keys for app-defined extensions, such as "kgatlas.ext.grafana.app", next to the typed ones.

@@ -935,6 +935,10 @@
                                         "default": false,
                                         "description": "userReadable controls whether end users may get/list cluster-scoped resources of this kind.\nOnly meaningful when scope is \"Cluster\"; for namespaced kinds the field is ignored.",
                                         "type": "boolean"
+                                    },
+                                    "watch": {
+                                        "$ref": "#/components/schemas/ManifestVersionKindWatch",
+                                        "description": "watch declares what this kind's change notifications carry."
                                     }
                                 },
                                 "required": [
@@ -1109,6 +1113,42 @@
                                     "route": {
                                         "description": "route is the path of the page of one resource, such as \"/a/my-app/widgets/{name}\".\nUser interfaces replace {name} with the name of the resource.",
                                         "type": "string"
+                                    }
+                                },
+                                "type": "object"
+                            },
+                            "ManifestVersionKindWatch": {
+                                "additionalProperties": false,
+                                "description": "#ManifestVersionKindWatch declares what a kind's change notifications carry. Experimental.",
+                                "properties": {
+                                    "metadata": {
+                                        "$ref": "#/components/schemas/ManifestVersionKindWatchMetadata",
+                                        "description": "metadata adds to the baseline every notification carries."
+                                    }
+                                },
+                                "type": "object"
+                            },
+                            "ManifestVersionKindWatchMetadata": {
+                                "additionalProperties": false,
+                                "description": "#ManifestVersionKindWatchMetadata adds metadata to the baseline every notification carries. List keys\nmost important first: an oversized notification is cropped from the end.",
+                                "properties": {
+                                    "annotations": {
+                                        "description": "annotations are extra annotation keys to send.",
+                                        "items": {
+                                            "type": "string"
+                                        },
+                                        "type": "array"
+                                    },
+                                    "finalizers": {
+                                        "description": "finalizers sends the whole finalizer list.",
+                                        "type": "boolean"
+                                    },
+                                    "labels": {
+                                        "description": "labels are extra label keys to send.",
+                                        "items": {
+                                            "type": "string"
+                                        },
+                                        "type": "array"
                                     }
                                 },
                                 "type": "object"
