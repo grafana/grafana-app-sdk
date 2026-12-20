@@ -276,6 +276,23 @@ func TestRun(t *testing.T) {
 		}
 	})
 
+	t.Run("starts apps whose roles a PluginManifest cannot express", func(t *testing.T) {
+		call := stubRunPlugin(t, nil)
+		p := newFakeProvider("my-app")
+		p.manifest.ManifestData.Roles = map[string]app.ManifestRole{"reader": {Title: "Reader", Routes: []string{"getHello"}}}
+		p.manifest.ManifestData.RoleBindings = &app.ManifestRoleBindings{Additional: map[string][]string{"team:1": {"reader"}}}
+
+		if err := Run(p); err != nil {
+			t.Fatalf("Run returned error: %v", err)
+		}
+		if roles := call.config.Manifest.Roles; len(roles.Declare) != 0 || roles.Bindings != nil {
+			t.Errorf("expected no roles in the runtime manifest, got %+v", roles)
+		}
+		if p.manifest.ManifestData.Roles == nil || p.manifest.ManifestData.RoleBindings == nil {
+			t.Error("Run modified the provider's manifest")
+		}
+	})
+
 	t.Run("runs the app runner with the plugin", func(t *testing.T) {
 		call := stubRunPlugin(t, nil)
 		p := newFakeProvider("my-app")

@@ -127,7 +127,12 @@ func Run(provider app.Provider, opts ...RunOption) error {
 		return err
 	}
 
-	sdkManifest, err := pluginmanifest.FromAppManifests(sdkapp.PluginManifest{ID: cfg.pluginID, Server: true}, *manifestData)
+	// The plugin SDK does not use roles at runtime: Grafana registers them from the
+	// plugin's manifest files. Leaving them out keeps role route lists and additional
+	// bindings, which a PluginManifest cannot express, from stopping the app.
+	runtimeData := *manifestData
+	runtimeData.Roles, runtimeData.RoleBindings = nil, nil
+	sdkManifest, err := pluginmanifest.FromAppManifests(sdkapp.PluginManifest{ID: cfg.pluginID, Server: true}, runtimeData)
 	if err != nil {
 		return err
 	}
