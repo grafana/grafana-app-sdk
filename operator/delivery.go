@@ -30,16 +30,17 @@ const (
 
 type deliveryContextKey struct{}
 
+type eventDelivery struct {
+	source       Delivery
+	allowsIgnore bool
+}
+
 // DeliveryFromContext reports how the event being handled reached the watcher, or DeliveryUnknown outside a dispatch
 // and for an informer which does not distinguish.
 //
 // Experimental: the resource change bus is a work in progress and may change or be removed without notice.
 func DeliveryFromContext(ctx context.Context) Delivery {
-	delivery, ok := ctx.Value(deliveryContextKey{}).(Delivery)
-	if !ok {
-		return DeliveryUnknown
-	}
-	return delivery
+	return eventDeliveryFromContext(ctx).source
 }
 
 // ContextWithDelivery returns ctx carrying how an event reached a watcher. Informers call it before dispatching; an
@@ -47,7 +48,27 @@ func DeliveryFromContext(ctx context.Context) Delivery {
 //
 // Experimental: the resource change bus is a work in progress and may change or be removed without notice.
 func ContextWithDelivery(ctx context.Context, delivery Delivery) context.Context {
-	return context.WithValue(ctx, deliveryContextKey{}, delivery)
+	return context.WithValue(ctx, deliveryContextKey{}, eventDelivery{source: delivery})
+}
+
+// ContextWithPeriodicList marks deliveries from a periodic LIST. Set fullObject
+// only when the delivery contains full objects and may use handler-scoped Ignore
+// predicates; leave it false for keys-only or recovery deliveries. A handler's
+// Ignore applies to the object of a marked add and the new object of a marked
+// update.
+func ContextWithPeriodicList(ctx context.Context, fullObject bool) context.Context {
+	return contextWithPeriodicList(ctx, fullObject)
+}
+
+func contextWithPeriodicList(ctx context.Context, allowsIgnore bool) context.Context {
+	return context.WithValue(ctx, deliveryContextKey{}, eventDelivery{source: DeliveryRelist, allowsIgnore: allowsIgnore})
+}
+
+func eventDeliveryFromContext(ctx context.Context) eventDelivery {
+	if delivery, ok := ctx.Value(deliveryContextKey{}).(eventDelivery); ok {
+		return delivery
+	}
+	return eventDelivery{}
 }
 
 type announcedVersionContextKey struct{}

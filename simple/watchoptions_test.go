@@ -1,6 +1,7 @@
 package simple
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -188,23 +189,22 @@ func TestAppPassesResyncIgnoreToSupplierWhenHandlersShareAKind(t *testing.T) {
 		},
 	}
 	for _, tt := range []struct {
-		name          string
-		kinds         []AppUnmanagedKind
-		disableIgnore bool
+		name  string
+		kinds []AppUnmanagedKind
 	}{
 		{name: "only plain", kinds: []AppUnmanagedKind{plain}},
-		{name: "plain registered first", kinds: []AppUnmanagedKind{plain, opinionated}, disableIgnore: true},
-		{name: "opinionated registered first", kinds: []AppUnmanagedKind{opinionated, plain}, disableIgnore: true},
+		{name: "plain registered first", kinds: []AppUnmanagedKind{plain, opinionated}},
+		{name: "opinionated registered first", kinds: []AppUnmanagedKind{opinionated, plain}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			var supplierSawIgnore bool
+			var supplierSawIgnore, supplierLeavesFilterToApp bool
 			_, err := NewApp(AppConfig{
 				UnmanagedKinds: tt.kinds,
 				InformerConfig: AppInformerConfig{
 					InformerSupplier: func(_ resource.Kind, _ resource.ClientGenerator, opts operator.InformerOptions) (operator.Informer, error) {
 						if opts.ListWatchOptions.Namespace == "plain" {
 							supplierSawIgnore = opts.WatchNeeds.Resync.Ignore != nil
-							assert.Equal(t, tt.disableIgnore, opts.DisableResyncIgnore)
+							supplierLeavesFilterToApp = opts.DisableResyncIgnore
 						}
 						return &statedInformer{provides: operator.WatchOptions{Resync: &operator.WatchResyncOptions{}}}, nil
 					},
@@ -212,9 +212,98 @@ func TestAppPassesResyncIgnoreToSupplierWhenHandlersShareAKind(t *testing.T) {
 			})
 			require.NoError(t, err)
 			assert.True(t, supplierSawIgnore, "the supplier receives the declared predicate")
+			assert.Equal(t, len(tt.kinds) > 1, supplierLeavesFilterToApp, "only shared handlers require the app to apply filtering")
 			assert.NotNil(t, resync.Ignore, "preserve the caller's declaration")
 		})
 	}
+}
+
+func TestAppAppliesPeriodicIgnoreOnlyToTheHandlerThatDeclaredIt(t *testing.T) {
+	for _, disableIgnore := range []bool{false, true} {
+		name := "apply filter to its watcher"
+		if disableIgnore {
+			name = "disable filter for a custom supplier"
+		}
+		t.Run(name, func(t *testing.T) {
+			testAppPeriodicIgnore(t, disableIgnore)
+		})
+	}
+}
+
+func testAppPeriodicIgnore(t *testing.T, disableIgnore bool) {
+	t.Helper()
+	kind := testKind()
+	obj := kind.ZeroValue()
+	obj.SetName("only-listed-in-team-a")
+	obj.SetNamespace("team-a")
+
+	var filtered, delivered []string
+	var periodic operator.Informer
+	_, err := NewApp(AppConfig{
+		InformerConfig: AppInformerConfig{
+			InformerOptions: operator.InformerOptions{DisableResyncIgnore: disableIgnore},
+			InformerSupplier: func(kind resource.Kind, _ resource.ClientGenerator, opts operator.InformerOptions) (operator.Informer, error) {
+				lister, err := operator.NewClientLister(periodicListClient{object: obj}, kind, operator.ClientListerOptions{
+					ListWatchOptions: opts.ListWatchOptions,
+				})
+				if err != nil {
+					return nil, err
+				}
+				informer, err := operator.NewPeriodicInformer(kind, lister, operator.PeriodicInformerOptions{})
+				if opts.ListWatchOptions.Namespace == "team-a" {
+					periodic = informer
+				}
+				return informer, err
+			},
+		},
+		UnmanagedKinds: []AppUnmanagedKind{
+			{Kind: kind, Watcher: &Watcher{AddFunc: func(_ context.Context, obj resource.Object) error {
+				filtered = append(filtered, obj.GetName())
+				return nil
+			}}, ReconcileOptions: UnmanagedKindReconcileOptions{
+				Namespace: "team-a",
+				WatchNeeds: operator.WatchOptions{Resync: &operator.WatchResyncOptions{
+					Ignore: func(resource.Object) bool { return true },
+				}},
+			}},
+			{Kind: kind, Watcher: &Watcher{AddFunc: func(_ context.Context, obj resource.Object) error {
+				delivered = append(delivered, obj.GetName())
+				return nil
+			}}, ReconcileOptions: UnmanagedKindReconcileOptions{
+				Namespace:  "team-b",
+				WatchNeeds: operator.WatchOptions{Resync: &operator.WatchResyncOptions{}},
+			}},
+		},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, periodic)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	done := make(chan error, 1)
+	go func() { done <- periodic.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		assert.NoError(t, <-done)
+	})
+	require.NoError(t, periodic.WaitForSync(ctx))
+	if disableIgnore {
+		assert.Equal(t, []string{"only-listed-in-team-a"}, filtered)
+	} else {
+		assert.Empty(t, filtered)
+	}
+	assert.Equal(t, []string{"only-listed-in-team-a"}, delivered)
+}
+
+type periodicListClient struct {
+	resource.Client
+	object resource.Object
+}
+
+func (c periodicListClient) ListInto(_ context.Context, namespace string, _ resource.ListOptions, list resource.ListObject) error {
+	if namespace == c.object.GetNamespace() {
+		list.SetItems([]resource.Object{c.object})
+	}
+	return nil
 }
 
 func TestApp_WatchOptions(t *testing.T) {
