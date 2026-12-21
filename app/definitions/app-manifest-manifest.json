@@ -817,6 +817,10 @@
                                         "$ref": "#/components/schemas/ManifestVersionOpenAPI",
                                         "description": "Define custom routes (cluster, namespaced, and sub-resources) and additional schemas"
                                     },
+                                    "rewrite": {
+                                        "description": "Rewrite names an identical concrete version; runtime rewriting is not implemented here.",
+                                        "type": "string"
+                                    },
                                     "routes": {
                                         "$ref": "#/components/schemas/ManifestVersionRoutes",
                                         "description": "Routes is a section defining version-level custom resource routes.\nThese routes are registered at the same level as kinds, and thus should not conflict with existing kinds.\nDeprecated: routes are now exposed under the openapi property"
@@ -828,8 +832,7 @@
                                     }
                                 },
                                 "required": [
-                                    "name",
-                                    "kinds"
+                                    "name"
                                 ],
                                 "type": "object"
                             },
@@ -870,6 +873,9 @@
                                         "description": "folderScoped controls whether resources of this kind are scoped to folders.\nOnly meaningful when scope is \"Namespaced\"; for cluster-scoped kinds the field is ignored.\nDefaults to true (folder-scoped).",
                                         "type": "boolean"
                                     },
+                                    "health": {
+                                        "$ref": "#/components/schemas/ManifestVersionKindHealth"
+                                    },
                                     "kind": {
                                         "description": "Kind is the name of the kind. This should begin with a capital letter and be CamelCased",
                                         "type": "string"
@@ -881,6 +887,9 @@
                                     "plural": {
                                         "description": "Plural is the human readable plural version of `kind`. This is optional and defaults to the kind + \"s\" if not present.",
                                         "type": "string"
+                                    },
+                                    "query": {
+                                        "$ref": "#/components/schemas/ManifestVersionKindQuery"
                                     },
                                     "resource": {
                                         "description": "Resource is the lowercase plural used as the resource in the k8s GroupVersionResource URL.\nThis is optional and defaults to the lowercase of plural if not present.",
@@ -995,6 +1004,19 @@
                                 },
                                 "type": "object"
                             },
+                            "ManifestVersionKindHealth": {
+                                "additionalProperties": false,
+                                "properties": {
+                                    "details": {
+                                        "$ref": "#/components/schemas/ManifestVersionKindSchema"
+                                    },
+                                    "endpoint": {
+                                        "default": true,
+                                        "type": "boolean"
+                                    }
+                                },
+                                "type": "object"
+                            },
                             "ManifestVersionKindNamingStrategy": {
                                 "additionalProperties": false,
                                 "description": "#ManifestVersionKindNamingStrategy declares what the name of an object of a kind means.",
@@ -1048,6 +1070,20 @@
                                         "type": "boolean"
                                     }
                                 },
+                                "type": "object"
+                            },
+                            "ManifestVersionKindQuery": {
+                                "additionalProperties": false,
+                                "properties": {
+                                    "endpoint": {
+                                        "default": true,
+                                        "type": "boolean"
+                                    }
+                                },
+                                "type": "object"
+                            },
+                            "ManifestVersionKindSchema": {
+                                "additionalProperties": true,
                                 "type": "object"
                             },
                             "ManifestVersionKindSearch": {

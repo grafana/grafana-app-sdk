@@ -78,20 +78,9 @@ func TestTokenExchangeAudiences(t *testing.T) {
 	}
 }
 
-// legacyAPIAccessEnvVars are the names the API access variables replace,
-// which the plugin SDK still reads when the new names are unset.
-var legacyAPIAccessEnvVars = map[string]string{ //nolint:gosec // variable names, not credentials
-	env.APIAccessRouterURL:        "API_ACCESS_ROUTER_URL",
-	env.APIAccessCAFile:           "API_ACCESS_CA_FILE",
-	env.APIAccessInsecureTLS:      "API_ACCESS_INSECURE_TLS",
-	env.APIAccessCAPToken:         "API_ACCESS_CAP_TOKEN",
-	env.APIAccessTokenExchangeURL: "API_ACCESS_TOKEN_EXCHANGE_URL",
-	env.APIAccessBearerToken:      "API_ACCESS_BEARER_TOKEN",
-}
-
 func setKubeConfigEnv(t *testing.T) {
 	t.Helper()
-	for key, legacy := range legacyAPIAccessEnvVars {
+	for key, legacy := range legacyEnv {
 		t.Setenv(key, "")
 		t.Setenv(legacy, "")
 	}

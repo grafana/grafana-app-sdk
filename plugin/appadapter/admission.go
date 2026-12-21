@@ -37,21 +37,30 @@ func NewAdmissionAdapter(a app.App) *AdmissionAdapter {
 
 // AdmissionReview implements [pluginproto.AdmissionServiceServer] by translating
 // the request into an app.AdmissionRequest and delegating to the app-sdk
-// App's Validate and Mutate.
+// App's Validate and Mutate. Warnings from [Warn] are returned, also with a
+// denial.
 func (a *AdmissionAdapter) AdmissionReview(ctx context.Context, req *pluginproto.AdmissionReviewRequest) (*pluginproto.AdmissionReviewResponse, error) {
 	gvk := req.GetKind()
 	kind, ok := findManagedKind(a.app, gvk.GetGroup(), gvk.GetVersion(), gvk.GetKind())
 	if !ok {
 		return unmanagedKindResponse(a.app, gvk), nil
 	}
+	ctx, warned := withWarnings(ctx)
+	rsp := a.review(ctx, kind, req)
+	rsp.SetWarnings(warned())
+	return rsp, nil
+}
+
+func (a *AdmissionAdapter) review(ctx context.Context, kind resource.Kind, req *pluginproto.AdmissionReviewRequest) *pluginproto.AdmissionReviewResponse {
+	gvk := req.GetKind()
 
 	obj, err := decodeObject(kind, req.GetObjectBytes())
 	if err != nil {
-		return admissionErrorResponse(err), nil
+		return admissionErrorResponse(err)
 	}
 	oldObj, err := decodeObject(kind, req.GetOldObjectBytes())
 	if err != nil {
-		return admissionErrorResponse(err), nil
+		return admissionErrorResponse(err)
 	}
 
 	admissionReq := &app.AdmissionRequest{
@@ -59,6 +68,7 @@ func (a *AdmissionAdapter) AdmissionReview(ctx context.Context, req *pluginproto
 		Kind:      gvk.GetKind(),
 		Group:     gvk.GetGroup(),
 		Version:   gvk.GetVersion(),
+		UserInfo:  admissionUserInfo(ctx),
 		Object:    obj,
 		OldObject: oldObj,
 	}
@@ -69,22 +79,22 @@ func (a *AdmissionAdapter) AdmissionReview(ctx context.Context, req *pluginproto
 	// Mutate first, so that validation sees the object as it will be stored.
 	mutated, err := a.app.Mutate(ctx, admissionReq)
 	if err != nil && !errors.Is(err, app.ErrNotImplemented) {
-		return admissionErrorResponse(err), nil
+		return admissionErrorResponse(err)
 	}
 	if mutated != nil && mutated.UpdatedObject != nil {
 		objectBytes, err := encodeObject(kind, mutated.UpdatedObject)
 		if err != nil {
-			return admissionErrorResponse(err), nil
+			return admissionErrorResponse(err)
 		}
 		admissionReq.Object = mutated.UpdatedObject
 		rsp.SetObjectBytes(objectBytes)
 	}
 
 	if err := a.app.Validate(ctx, admissionReq); err != nil && !errors.Is(err, app.ErrNotImplemented) {
-		return admissionErrorResponse(err), nil
+		return admissionErrorResponse(err)
 	}
 
-	return rsp, nil
+	return rsp
 }
 
 // findManagedKind looks up the resource.Kind managed by a that matches the
@@ -150,7 +160,11 @@ func unmanagedKindResponse(a app.App, gvk *pluginproto.GroupVersionKind) *plugin
 	for i, k := range managed {
 		kinds[i] = k.GroupVersionKind().String()
 	}
+	return noKindResponse(gvk, kinds)
+}
 
+// noKindResponse denies the admission of a kind that is not in kinds, the kinds served.
+func noKindResponse(gvk *pluginproto.GroupVersionKind, kinds []string) *pluginproto.AdmissionReviewResponse {
 	causes := []*pluginproto.StatusCause{
 		newStatusCause("the manifest requires mutation/validation, but the kind is not managed by this plugin"),
 		newStatusCause(fmt.Sprintf("managed kinds: %v", kinds)),

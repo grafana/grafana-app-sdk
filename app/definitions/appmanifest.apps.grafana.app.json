@@ -1013,6 +1013,19 @@
                                                                 "description": "folderScoped controls whether resources of this kind are scoped to folders.\nOnly meaningful when scope is \"Namespaced\"; for cluster-scoped kinds the field is ignored.\nDefaults to true (folder-scoped).",
                                                                 "type": "boolean"
                                                             },
+                                                            "health": {
+                                                                "properties": {
+                                                                    "details": {
+                                                                        "type": "object",
+                                                                        "x-kubernetes-preserve-unknown-fields": true
+                                                                    },
+                                                                    "endpoint": {
+                                                                        "default": true,
+                                                                        "type": "boolean"
+                                                                    }
+                                                                },
+                                                                "type": "object"
+                                                            },
                                                             "kind": {
                                                                 "description": "Kind is the name of the kind. This should begin with a capital letter and be CamelCased",
                                                                 "type": "string"
@@ -1057,6 +1070,15 @@
                                                             "plural": {
                                                                 "description": "Plural is the human readable plural version of `kind`. This is optional and defaults to the kind + \"s\" if not present.",
                                                                 "type": "string"
+                                                            },
+                                                            "query": {
+                                                                "properties": {
+                                                                    "endpoint": {
+                                                                        "default": true,
+                                                                        "type": "boolean"
+                                                                    }
+                                                                },
+                                                                "type": "object"
                                                             },
                                                             "resource": {
                                                                 "description": "Resource is the lowercase plural used as the resource in the k8s GroupVersionResource URL.\nThis is optional and defaults to the lowercase of plural if not present.",
@@ -1253,6 +1275,10 @@
                                                     ],
                                                     "type": "object"
                                                 },
+                                                "rewrite": {
+                                                    "description": "Rewrite names an identical concrete version; runtime rewriting is not implemented here.",
+                                                    "type": "string"
+                                                },
                                                 "routes": {
                                                     "description": "Deprecated: custom routes are moved to the openapi section",
                                                     "properties": {
@@ -1281,8 +1307,7 @@
                                                 }
                                             },
                                             "required": [
-                                                "name",
-                                                "kinds"
+                                                "name"
                                             ],
                                             "type": "object"
                                         },

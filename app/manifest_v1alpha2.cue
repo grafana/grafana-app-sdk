@@ -24,6 +24,7 @@ appManifestv1alpha2: appManifestKind & {
 			// each custom resource to produce the value for this column.
 			jsonPath: string
 		}
+
 		// #SearchField describes a field exposed for search indexing and querying.
 		// The type and capabilities values, and which capabilities are valid on which
 		// type, are defined by the searchfields package
@@ -67,7 +68,7 @@ appManifestv1alpha2: appManifestKind & {
 		}
 		#AdmissionCapabilities: {
 			validation?: #ValidationCapability
-			mutation?: #MutationCapability
+			mutation?:   #MutationCapability
 		}
 		#ManifestVersionKindSchema: {
 			[string]: _
@@ -90,7 +91,7 @@ appManifestv1alpha2: appManifestKind & {
 			// Only meaningful when scope is "Namespaced"; for cluster-scoped kinds the field is ignored.
 			// Defaults to true (folder-scoped).
 			folderScoped?: bool | *true
-			admission?: #AdmissionCapabilities
+			admission?:    #AdmissionCapabilities
 			// Schemas is the components.schemas section of an OpenAPI document describing this Kind.
 			// It must contain a key named the same as the `kind` field of the Kind.
 			// Other fields may be present to be referenced by $ref tags in a schema,
@@ -101,6 +102,8 @@ appManifestv1alpha2: appManifestKind & {
 				// The schema must contain an object for the kind. All other top-level fields can be referenced by the kind schema
 				[S.kind]: _
 			}
+			health?: #ManifestVersionKindHealth
+			query?:  #ManifestVersionKindQuery
 			secure?: [...#SecureValue]
 			selectableFields?: [...string]
 			additionalPrinterColumns?: [...#AdditionalPrinterColumns]
@@ -134,6 +137,7 @@ appManifestv1alpha2: appManifestKind & {
 				[string]: _
 			}
 		}
+
 		// #ManifestVersionKindNamingStrategy declares what the name of an object of a kind means.
 		#ManifestVersionKindNamingStrategy: {
 			// mode is the strategy: "owner" names objects for their owner (user-<id>, team-<id> or namespace).
@@ -151,6 +155,7 @@ appManifestv1alpha2: appManifestKind & {
 			// listKeys controls whether generic list-keys endpoints are served. Omission defaults to enabled.
 			listKeys?: bool
 		}
+
 		// #ManifestVersionKindSearch declares which search endpoints are served for a kind.
 		#ManifestVersionKindSearch: {
 			// endpoint declares whether the kind serves the /search endpoint.
@@ -163,12 +168,14 @@ appManifestv1alpha2: appManifestKind & {
 			// global declares whether the kind is included in the namespace-wide search index.
 			global?: bool | *false
 		}
+
 		// Kinds with a custom embedding builder omit this section.
 		#ManifestVersionKindEmbed: {
 			// fields supplies inputs, in declaration order, used only to generate the text to be embedded.
 			// Declaring an embedding field does not enable filtering embeddings by that field.
 			fields: [...#ManifestVersionKindEmbedField]
 		}
+
 		// TODO: allow untyped keys for app-defined extensions, such as "kgatlas.ext.grafana.app", next to the typed ones.
 		#ManifestVersionKindExtensions: {
 			// provisioning declares whether provisioning (Git Sync) manages this kind.
@@ -206,6 +213,7 @@ appManifestv1alpha2: appManifestKind & {
 			// dot-separated paths and [*] projections as searchFields.
 			path: string & strings.MinRunes(1)
 		}
+
 		// Deprecated: custom routes are moved to the openapi section
 		#ManifestVersionRoutes: {
 			// Namespaced is a map of namespace-scoped route paths to spec3.PathProps description of the route.
@@ -244,7 +252,16 @@ appManifestv1alpha2: appManifestKind & {
 				}
 			}
 		}
+		#ManifestVersionKindHealth: {
+			endpoint?: bool | *true
+			details?:  #ManifestVersionKindSchema
+		}
+		#ManifestVersionKindQuery: {
+			endpoint?: bool | *true
+		}
 		#ManifestVersion: {
+			// Rewrite names an identical concrete version; runtime rewriting is not implemented here.
+			rewrite?: string
 			// Name is the version name string, such as "v1" or "v1alpha1"
 			name: string
 			// Served dictates whether this version is served by the API server.
@@ -253,7 +270,7 @@ appManifestv1alpha2: appManifestKind & {
 			// Kinds is a list of all the kinds served in this version.
 			// Generally, kinds should exist in each version unless they have been deprecated (and no longer exist in a newer version)
 			// or newly added (and didn't exist for older versions).
-			kinds: [...#ManifestVersionKind]
+			kinds?: [...#ManifestVersionKind]
 			// Routes is a section defining version-level custom resource routes.
 			// These routes are registered at the same level as kinds, and thus should not conflict with existing kinds.
 			// Deprecated: routes are now exposed under the openapi property
@@ -262,14 +279,14 @@ appManifestv1alpha2: appManifestKind & {
 			openapi?: #ManifestVersionOpenAPI
 		}
 		#KindPermission: {
-			group: string
+			group:    string
 			resource: string
 			actions: [...string]
 		}
 		#OperatorWebhookProperties: {
 			conversionPath?: string | *"/convert"
 			validationPath?: string | *"/validate"
-			mutationPath?: string | *"/mutate"
+			mutationPath?:   string | *"/mutate"
 		}
 		#OperatorInfo: {
 			// URL is the URL of the operator's HTTPS endpoint, including port if non-standard (443).
@@ -279,7 +296,7 @@ appManifestv1alpha2: appManifestKind & {
 			webhooks?: #OperatorWebhookProperties
 		}
 		#RoleKindWithPermissionSet: {
-			kind: string
+			kind:          string
 			permissionSet: *"viewer" | "editor" | "admin"
 		}
 		#RoleKindWithVerbs: {
@@ -302,7 +319,7 @@ appManifestv1alpha2: appManifestKind & {
 			appName: string & =~"^([a-z][a-z0-9-]*[a-z0-9])$"
 			// AppDisplayName is the display name of the app, which can contain any printable characters
 			appDisplayName: string
-			group: string
+			group:          string
 			// Embed configures declarative embeddings by resource name (the lowercase plural) within this app's group.
 			// Custom embedding builders omit their entry and define their content version in Go.
 			embed?: {
@@ -352,10 +369,10 @@ appManifestv1alpha2: appManifestKind & {
 		}
 		status: {
 			#ApplyStatusManagedResource: {
-				kind: string
+				kind:       string
 				apiVersion: string
-				namespace: string
-				name: string
+				namespace:  string
+				name:       string
 			}
 			#ApplyStatus: {
 				status: "success" | "failure"
@@ -364,6 +381,7 @@ appManifestv1alpha2: appManifestKind & {
 				// objects contains a list of managed resources (such as roles, CRDs, webhooks, etc.)
 				managedResources?: [...#ApplyStatusManagedResource]
 			}
+
 			// ObservedGeneration is the last generation which has been applied by the controller.
 			observedGeneration?: int
 			// Resources contains the status of each resource type created or updated in the API server
