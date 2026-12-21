@@ -64,26 +64,10 @@ func (a *deprecatedRouteAdapter) CallRoute(req *pluginproto.CallRouteRequest, st
 		Body:               io.NopCloser(bytes.NewReader(req.GetBody())),
 	}
 
-	info := &resource.RouteRequestInfo{
-		FullIdentifier: customReq.ResourceIdentifier,
-	}
-
-	if parent := req.GetResource(); parent != nil {
-		customReq.Parent = &app.RawObject{
-			Raw: parent.GetRaw(),
-		}
-
-		sv := parent.GetDecryptedSecureValues()
-		if len(sv) > 0 {
-			customReq.DecryptedSecureValues = make(resource.DecryptedSecureValues, len(sv))
-			for key, value := range sv {
-				customReq.DecryptedSecureValues[key] = resource.RawSecureValue(value)
-			}
-		}
-
-		info.Parent = parent.GetRaw()
-		info.ResourceVersion = parent.GetRv()
-		info.DecryptedSecureValues = customReq.DecryptedSecureValues
+	info := routeRequestInfo(req)
+	customReq.DecryptedSecureValues = info.DecryptedSecureValues
+	if info.Parent != nil {
+		customReq.Parent = &app.RawObject{Raw: info.Parent}
 	}
 
 	ctx := resource.WithRouteRequestInfo(stream.Context(), info)
@@ -115,18 +99,7 @@ func (a *routeAdapter) CallRoute(req *pluginproto.CallRouteRequest, stream grpc.
 	if err != nil {
 		return sendError(stream, int32(http.StatusBadRequest), err.Error())
 	}
-	info := &resource.RouteRequestInfo{FullIdentifier: routeResourceIdentifier(req)}
-	if parent := req.GetResource(); parent != nil {
-		info.ResourceVersion = parent.GetRv()
-		info.Parent = parent.GetRaw()
-		if values := parent.GetDecryptedSecureValues(); len(values) > 0 {
-			info.DecryptedSecureValues = make(resource.DecryptedSecureValues, len(values))
-			for key, value := range values {
-				info.DecryptedSecureValues[key] = resource.RawSecureValue(value)
-			}
-		}
-	}
-	ctx := resource.WithRouteRequestInfo(stream.Context(), info)
+	ctx := resource.WithRouteRequestInfo(stream.Context(), routeRequestInfo(req))
 	httpReq, err := http.NewRequestWithContext(ctx, req.GetMethod(), u.String(), bytes.NewReader(req.GetBody()))
 	if err != nil {
 		return sendError(stream, int32(http.StatusBadRequest), err.Error())
@@ -138,6 +111,23 @@ func (a *routeAdapter) CallRoute(req *pluginproto.CallRouteRequest, stream grpc.
 	a.handler.ServeHTTP(rec, httpReq)
 	rec.Flush()
 	return rec.sendErr
+}
+
+// routeRequestInfo returns the identifier, parent object and decrypted secure values of a
+// route call, for resource.RouteRequestInfoFrom.
+func routeRequestInfo(req *pluginproto.CallRouteRequest) *resource.RouteRequestInfo {
+	info := &resource.RouteRequestInfo{FullIdentifier: routeResourceIdentifier(req)}
+	if parent := req.GetResource(); parent != nil {
+		info.ResourceVersion = parent.GetRv()
+		info.Parent = parent.GetRaw()
+		if values := parent.GetDecryptedSecureValues(); len(values) > 0 {
+			info.DecryptedSecureValues = make(resource.DecryptedSecureValues, len(values))
+			for key, value := range values {
+				info.DecryptedSecureValues[key] = resource.RawSecureValue(value)
+			}
+		}
+	}
+	return info
 }
 
 // routeResourceIdentifier builds a resource.FullIdentifier from the parts of

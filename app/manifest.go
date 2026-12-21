@@ -155,6 +155,9 @@ func (m *ManifestData) IsEmpty() bool {
 //
 //nolint:gocognit,funlen,gocyclo
 func (m *ManifestData) Validate() error {
+	if err := m.validateVersionRewrites(); err != nil {
+		return err
+	}
 	type kindData struct {
 		kind         string
 		plural       string
@@ -521,6 +524,8 @@ type ManifestKindVersion struct {
 }
 
 type ManifestVersion struct {
+	// Rewrite names an identical concrete version. This SDK does not rewrite requests.
+	Rewrite string `json:"rewrite,omitempty" yaml:"rewrite,omitempty"`
 	// Name is the version name string, such as "v1" or "v1alpha1"
 	Name string `json:"name" yaml:"name"`
 	// Served dictates whether this version is served by the API server.
@@ -646,6 +651,10 @@ type ManifestVersionKind struct {
 	// Schema is the schema of this version, as an OpenAPI document.
 	// This is currently an `any` type as implementation is incomplete.
 	Schema *VersionSchema `json:"schema,omitempty" yaml:"schema,omitempty"`
+	// Health configures the health endpoint and its details schema.
+	Health *ManifestVersionKindHealth `json:"health,omitempty" yaml:"health,omitempty"`
+	// Query configures the datasource query endpoint.
+	Query *ManifestVersionKindQuery `json:"query,omitempty" yaml:"query,omitempty"`
 	// SecureValues describes the secure values used by this kind.
 	SecureValues []ManifestVersionKindSecureValue `json:"secure,omitempty" yaml:"secure,omitempty"`
 	// SelectableFields are the set of JSON paths in the schema which can be used as field selectors
@@ -2158,4 +2167,18 @@ func secureValuesOpenAPISchema(values []ManifestVersionKindSecureValue, newValue
 		Type: []string{"object"}, Properties: properties,
 		AdditionalProperties: additional,
 	}}
+}
+
+// ManifestVersionKindQuery configures the datasource query endpoint.
+type ManifestVersionKindQuery struct {
+	// Endpoint defaults to true when Query is present.
+	Endpoint *bool `json:"endpoint,omitempty" yaml:"endpoint,omitempty"`
+}
+
+// ManifestVersionKindHealth configures the health endpoint.
+type ManifestVersionKindHealth struct {
+	// Endpoint defaults to true when Health is present. Plugin settings require true.
+	Endpoint *bool `json:"endpoint,omitempty" yaml:"endpoint,omitempty"`
+	// Details contains HealthCheckDetails and any schemas it references.
+	Details *VersionSchema `json:"details,omitempty" yaml:"details,omitempty"`
 }

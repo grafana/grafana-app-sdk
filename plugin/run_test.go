@@ -15,11 +15,11 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/grafana/authlib/authn"
-	sdkapp "github.com/grafana/grafana-plugin-sdk-go/v3/app"
 	sdkauth "github.com/grafana/grafana-plugin-sdk-go/v3/auth"
 	"github.com/grafana/grafana-plugin-sdk-go/v3/buildinfo"
 	"github.com/grafana/grafana-plugin-sdk-go/v3/env"
 	pluginproto "github.com/grafana/grafana-plugin-sdk-go/v3/genproto/v3/plugin"
+	sdkmanifest "github.com/grafana/grafana-plugin-sdk-go/v3/manifest"
 	sdkplugin "github.com/grafana/grafana-plugin-sdk-go/v3/plugin"
 	sdkgrpcplugin "github.com/grafana/grafana-plugin-sdk-go/v3/plugin/grpcplugin"
 	"github.com/prometheus/client_golang/prometheus"
@@ -198,8 +198,13 @@ func TestRun(t *testing.T) {
 		if h.Admission == nil || h.Conversion == nil || h.CallRoute == nil {
 			t.Errorf("expected the app's admission, conversion and route handlers, got %+v", h)
 		}
-		if len(call.config.Manifest.APIs) != 1 || call.config.Manifest.APIs[0].Group != "my-app.ext.grafana.app" {
-			t.Errorf("expected the manifest's API group for authentication, got %+v", call.config.Manifest)
+		if len(call.config.Manifest.APIs) != 2 || apiGroup(call.config.Manifest, "my-app.ext.grafana.app") == nil {
+			t.Errorf("expected the settings group and the manifest's API group for authentication, got %+v", call.config.Manifest)
+		}
+		settings := apiGroup(call.config.Manifest, "my-app")
+		if settings == nil || len(settings.Versions) != 1 || len(settings.KindNamesForVersion(settings.Versions[0].Name)) != 1 ||
+			settings.Kinds["Settings"].Resource != "app" {
+			t.Errorf("expected the app's Settings kind in the group named by its ID, got %+v", settings)
 		}
 		if !call.config.Manifest.Server {
 			t.Error("expected the manifest to declare the plugin's gRPC server")
@@ -244,6 +249,23 @@ func TestRun(t *testing.T) {
 		}
 	})
 
+	t.Run("passes API declarations through the converter", func(t *testing.T) {
+		call := stubRunPlugin(t, nil)
+		p := newFakeProvider("my-app")
+		p.manifest.ManifestData.Versions = []app.ManifestVersion{{Name: "v1", Served: true, Kinds: []app.ManifestVersionKind{{Kind: "Widget", Plural: "Widgets", Resource: "widgets", Scope: "Namespaced"}}}}
+		if err := Run(p); err != nil {
+			t.Fatal(err)
+		}
+		api := apiGroup(call.config.Manifest, "my-app.ext.grafana.app")
+		if api == nil {
+			t.Fatalf("missing the app's API group: %+v", call.config.Manifest.APIs)
+		}
+		versions := api.Versions
+		if len(versions) != 1 || len(api.KindNamesForVersion(versions[0].Name)) != 1 || api.Kinds["Widget"].Resource != "widgets" {
+			t.Fatalf("missing API declarations: %+v", versions)
+		}
+	})
+
 	t.Run("gives the plugin SDK the manifest's extra permissions", func(t *testing.T) {
 		call := stubRunPlugin(t, nil)
 		p := newFakeProvider("my-app")
@@ -254,12 +276,29 @@ func TestRun(t *testing.T) {
 		if err := Run(p); err != nil {
 			t.Fatalf("Run returned error: %v", err)
 		}
-		got := call.config.Manifest.APIs[0].ExtraPermissions
-		want := &sdkapp.Permissions{AccessKinds: []sdkapp.KindPermission{{
-			Group: "folder.grafana.app", Resource: "folders", Actions: []sdkapp.KindPermissionAction{"get"},
+		got := call.config.Manifest.Access
+		want := sdkmanifest.PluginAccess{Kinds: []sdkmanifest.KindPermission{{
+			Group: "folder.grafana.app", Resource: "folders", Actions: []sdkmanifest.KindPermissionAction{"get"},
 		}}}
 		if gotJSON, wantJSON := mustJSON(t, got), mustJSON(t, want); gotJSON != wantJSON {
 			t.Errorf("expected extra permissions %s, got %s", wantJSON, gotJSON)
+		}
+	})
+
+	t.Run("starts apps whose roles a PluginManifest cannot express", func(t *testing.T) {
+		call := stubRunPlugin(t, nil)
+		p := newFakeProvider("my-app")
+		p.manifest.ManifestData.Roles = map[string]app.ManifestRole{"reader": {Title: "Reader", Routes: []string{"getHello"}}}
+		p.manifest.ManifestData.RoleBindings = &app.ManifestRoleBindings{Additional: map[string][]string{"team:1": {"reader"}}}
+
+		if err := Run(p); err != nil {
+			t.Fatalf("Run returned error: %v", err)
+		}
+		if roles := call.config.Manifest.Roles; len(roles.Declare) != 0 || roles.Bindings != nil {
+			t.Errorf("expected no roles in the runtime manifest, got %+v", roles)
+		}
+		if p.manifest.ManifestData.Roles == nil || p.manifest.ManifestData.RoleBindings == nil {
+			t.Error("Run modified the provider's manifest")
 		}
 	})
 
@@ -393,7 +432,7 @@ func TestRun(t *testing.T) {
 		call := stubRunPlugin(t, nil)
 		// BuildKubeConfig needs a router URL.
 		t.Setenv(env.APIAccessRouterURL, "")
-		t.Setenv(legacyAPIAccessEnvVars[env.APIAccessRouterURL], "")
+		t.Setenv(legacyEnv[env.APIAccessRouterURL], "")
 
 		if err := Run(newFakeProvider("my-app")); err != nil {
 			t.Fatalf("Run returned error: %v", err)
@@ -406,25 +445,25 @@ func TestRun(t *testing.T) {
 	t.Run("honours WithPluginID", func(t *testing.T) {
 		call := stubRunPlugin(t, nil)
 
-		if err := Run(newFakeProvider("my-app"), WithPluginID("override-id")); err != nil {
+		if err := Run(newFakeProvider("my-app"), WithPluginID("override-app")); err != nil {
 			t.Fatalf("Run returned error: %v", err)
 		}
-		if call.config.Manifest.ID != "override-id" {
-			t.Errorf("expected pluginID %q, got %q", "override-id", call.config.Manifest.ID)
+		if call.config.Manifest.ID != "override-app" {
+			t.Errorf("expected pluginID %q, got %q", "override-app", call.config.Manifest.ID)
 		}
 	})
 
 	t.Run("defaults the plugin ID to the plugin.json ID from the build", func(t *testing.T) {
 		call := stubRunPlugin(t, nil)
 		orig := buildinfo.GetBuildInfo
-		buildinfo.GetBuildInfo = func() (buildinfo.Info, error) { return buildinfo.Info{PluginID: "my-plugin-json-id"}, nil }
+		buildinfo.GetBuildInfo = func() (buildinfo.Info, error) { return buildinfo.Info{PluginID: "my-plugin-json-app"}, nil }
 		t.Cleanup(func() { buildinfo.GetBuildInfo = orig })
 
 		if err := Run(newFakeProvider("my-app")); err != nil {
 			t.Fatalf("Run returned error: %v", err)
 		}
-		if call.config.Manifest.ID != "my-plugin-json-id" {
-			t.Errorf("expected pluginID %q, got %q", "my-plugin-json-id", call.config.Manifest.ID)
+		if call.config.Manifest.ID != "my-plugin-json-app" {
+			t.Errorf("expected pluginID %q, got %q", "my-plugin-json-app", call.config.Manifest.ID)
 		}
 	})
 
@@ -588,4 +627,52 @@ func signTestToken(t *testing.T, key *ecdsa.PrivateKey, keyID, audience string) 
 		t.Fatal(err)
 	}
 	return token
+}
+
+// apiGroup returns the manifest's API group named group, or nil.
+func apiGroup(m sdkmanifest.PluginManifest, group string) *sdkmanifest.GroupDefinition {
+	for i := range m.APIs {
+		if m.APIs[i].Group == group {
+			return &m.APIs[i]
+		}
+	}
+	return nil
+}
+
+// testSettings is an App's process settings, loaded by the plugin SDK.
+type testSettings struct {
+	GatewayURL string        `default:"http://gateway"`
+	Timeout    time.Duration `default:"30s"`
+}
+
+func TestRunWithConfig(t *testing.T) {
+	t.Run("creates the App from the loaded settings", func(t *testing.T) {
+		call := stubRunPlugin(t, nil)
+		p := newFakeProvider("my-app")
+		var got testSettings
+		err := RunWithConfig(func(cfg testSettings) app.Provider {
+			got = cfg
+			p.specificConfig = cfg
+			return p
+		})
+		if err != nil {
+			t.Fatalf("RunWithConfig returned error: %v", err)
+		}
+		if !call.called {
+			t.Fatal("expected the plugin SDK to run the plugin")
+		}
+		if want := (testSettings{GatewayURL: "http://gateway", Timeout: 30 * time.Second}); got != want {
+			t.Errorf("expected settings %+v, got %+v", want, got)
+		}
+		if p.app.cfg.SpecificConfig != got {
+			t.Errorf("expected the App's SpecificConfig to be the settings, got %#v", p.app.cfg.SpecificConfig)
+		}
+	})
+
+	t.Run("rejects a nil provider function", func(t *testing.T) {
+		stubRunPlugin(t, nil)
+		if err := RunWithConfig[testSettings](nil); err == nil {
+			t.Fatal("expected an error")
+		}
+	})
 }

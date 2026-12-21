@@ -20,6 +20,12 @@ const (
 
 // KubeConfigOptions configures token exchange for a plugin's resource client.
 // The zero value preserves BuildKubeConfig's authentication behavior.
+//
+// Deprecated: Use with BuildKubeConfigWithOptions, which is deprecated. Prefer the plugin SDK's clients for Grafana's APIs:
+// grafanaclient.New and resourceclient.NewClientRegistry in
+// github.com/grafana/grafana-plugin-sdk-go/v3. They read the same settings as the rest
+// of the plugin, including a --config file and cfg: properties, which a kube config
+// built here does not.
 type KubeConfigOptions struct {
 	// AdditionalTokenAudiences are added to the audiences derived from the manifest.
 	// Empty additions and duplicates are ignored. The Cloud Access Policy (CAP) must allow all
@@ -51,12 +57,25 @@ type KubeConfigOptions struct {
 // - GF_API_ACCESS_BEARER_TOKEN (deprecated, logs a warning when set)
 //
 // The legacy names without the GF_ prefix are read when the new names are unset.
+//
+// Deprecated: It reads only the environment. Prefer the plugin SDK's clients for Grafana's APIs:
+// grafanaclient.New and resourceclient.NewClientRegistry in
+// github.com/grafana/grafana-plugin-sdk-go/v3. They read the same settings as the rest
+// of the plugin, including a --config file and cfg: properties, which a kube config
+// built here does not.
+// Run still builds the App's kube config when WithKubeConfig is not given.
 func BuildKubeConfig(manifestData app.ManifestData) (*rest.Config, error) {
 	return BuildKubeConfigWithOptions(manifestData, KubeConfigOptions{})
 }
 
 // BuildKubeConfigWithOptions builds the same environment-based configuration as
 // BuildKubeConfig, with optional additional token-exchange audiences.
+//
+// Deprecated: It reads only the environment. Prefer the plugin SDK's clients for Grafana's APIs:
+// grafanaclient.New and resourceclient.NewClientRegistry in
+// github.com/grafana/grafana-plugin-sdk-go/v3. They read the same settings as the rest
+// of the plugin, including a --config file and cfg: properties, which a kube config
+// built here does not.
 func BuildKubeConfigWithOptions(manifestData app.ManifestData, options KubeConfigOptions) (*rest.Config, error) {
 	routerURL := getEnv(env.APIAccessRouterURL)
 	if routerURL == "" {

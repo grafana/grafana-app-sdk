@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/grafana/grafana-app-sdk/app/internal/manifestjson"
+
 	"k8s.io/kube-openapi/pkg/spec3"
 	"k8s.io/kube-openapi/pkg/validation/spec"
 
@@ -39,6 +41,16 @@ func (s *AppManifestSpec) ToManifestData() (app.ManifestData, error) {
 			Served: true,
 			Kinds:  make([]app.ManifestVersionKind, len(version.Kinds)),
 		}
+		if version.Rewrite != nil {
+			if version.Served != nil || len(version.Kinds) > 0 || version.Routes != nil || version.Openapi != nil {
+				return app.ManifestData{}, fmt.Errorf("rewrite version %q must only declare name and rewrite", version.Name)
+			}
+			if *version.Rewrite == "" {
+				return app.ManifestData{}, fmt.Errorf("rewrite version %q has an empty target", version.Name)
+			}
+			data.Versions[idx] = app.ManifestVersion{Name: version.Name, Rewrite: *version.Rewrite}
+			continue
+		}
 		if version.Served != nil {
 			v.Served = *version.Served
 		}
@@ -55,6 +67,19 @@ func (s *AppManifestSpec) ToManifestData() (app.ManifestData, error) {
 				k.UserReadable = *kind.UserReadable
 			}
 			k.FolderScoped = kind.FolderScoped
+			if kind.Query != nil {
+				k.Query = &app.ManifestVersionKindQuery{Endpoint: kind.Query.Endpoint}
+			}
+			if kind.Health != nil {
+				k.Health = &app.ManifestVersionKindHealth{Endpoint: kind.Health.Endpoint}
+				if kind.Health.Details != nil {
+					var err error
+					k.Health.Details, err = app.VersionSchemaFromMap(maps.Clone(map[string]any(*kind.Health.Details)), "HealthCheckDetails")
+					if err != nil {
+						return app.ManifestData{}, fmt.Errorf("health.details for %s: %w", kind.Kind, err)
+					}
+				}
+			}
 			if kind.Storage != nil {
 				k.Storage = &app.ManifestVersionKindStorage{ListKeys: kind.Storage.ListKeys}
 			}
@@ -216,6 +241,7 @@ func (s *AppManifestSpec) ToManifestData() (app.ManifestData, error) {
 					return app.ManifestData{}, err
 				}
 			}
+			manifestjson.PreserveOperationExtensions(k.Routes, kind.Routes)
 			v.Kinds[kidx] = k
 		}
 
@@ -265,6 +291,7 @@ func (s *AppManifestSpec) ToManifestData() (app.ManifestData, error) {
 			if err := json.Unmarshal(raw, &v.OpenAPI); err != nil {
 				return app.ManifestData{}, err
 			}
+			manifestjson.PreserveOperationExtensions(v.OpenAPI.Paths, version.Openapi.Paths)
 			// paths is always serialized (it is required), so normalize an empty map back to nil
 			if len(v.OpenAPI.Paths) == 0 {
 				v.OpenAPI.Paths = nil
@@ -274,8 +301,13 @@ func (s *AppManifestSpec) ToManifestData() (app.ManifestData, error) {
 	}
 	if s.PreferredVersion != nil {
 		data.PreferredVersion = *s.PreferredVersion
-	} else if len(s.Versions) > 0 {
-		data.PreferredVersion = s.Versions[len(s.Versions)-1].Name
+	} else {
+		// Preserve the legacy last-version default, but aliases cannot be preferred.
+		for _, version := range s.Versions {
+			if version.Rewrite == nil {
+				data.PreferredVersion = version.Name
+			}
+		}
 	}
 	// Permissions
 	if s.ExtraPermissions != nil && (s.ExtraPermissions.AccessKinds != nil || s.ExtraPermissions.DelegatedAccessKinds != nil) {
@@ -382,7 +414,7 @@ func (s *AppManifestSpec) ToManifestData() (app.ManifestData, error) {
 }
 
 // SpecFromManifestData is a function which converts an instance of app.ManifestData
-// to this specific version of the AppManifestSpec (v1alpha1).
+// to this specific version of the AppManifestSpec (v1alpha2).
 // nolint:gocognit,funlen,gocyclo
 func SpecFromManifestData(data app.ManifestData) (*AppManifestSpec, error) {
 	manifestSpec := AppManifestSpec{
@@ -400,8 +432,17 @@ func SpecFromManifestData(data app.ManifestData) (*AppManifestSpec, error) {
 	if data.PreferredVersion != "" {
 		manifestSpec.PreferredVersion = &data.PreferredVersion
 	}
-	// Versions
+	// Versions. A rewrite alias is valid only against its sibling versions.
+	if slices.ContainsFunc(data.Versions, func(v app.ManifestVersion) bool { return v.Rewrite != "" }) {
+		if err := data.Validate(); err != nil {
+			return nil, err
+		}
+	}
 	for _, version := range data.Versions {
+		if version.Rewrite != "" {
+			manifestSpec.Versions = append(manifestSpec.Versions, AppManifestManifestVersion{Name: version.Name, Rewrite: &version.Rewrite})
+			continue
+		}
 		ver := AppManifestManifestVersion{
 			Name:   version.Name,
 			Served: &version.Served,
@@ -415,6 +456,24 @@ func SpecFromManifestData(data app.ManifestData) (*AppManifestSpec, error) {
 				Conversion:       &kind.Conversion,
 				UserReadable:     &kind.UserReadable,
 				FolderScoped:     kind.FolderScoped,
+			}
+			if kind.Query != nil {
+				endpoint := kind.Query.Endpoint
+				if endpoint == nil {
+					endpoint = new(true)
+				}
+				k.Query = &AppManifestManifestVersionKindQuery{Endpoint: endpoint}
+			}
+			if kind.Health != nil {
+				endpoint := kind.Health.Endpoint
+				if endpoint == nil {
+					endpoint = new(true)
+				}
+				k.Health = &AppManifestManifestVersionKindHealth{Endpoint: endpoint}
+				if kind.Health.Details != nil {
+					details := AppManifestManifestVersionKindSchema(kind.Health.Details.AsOpenAPI3SchemasMap())
+					k.Health.Details = &details
+				}
 			}
 			if kind.Storage != nil {
 				k.Storage = &AppManifestManifestVersionKindStorage{ListKeys: kind.Storage.ListKeys}
@@ -558,6 +617,7 @@ func SpecFromManifestData(data app.ManifestData) (*AppManifestSpec, error) {
 			if err := decoder.Decode(&ver.Openapi); err != nil {
 				return nil, err
 			}
+			manifestjson.RestoreOperationExtensions(ver.Openapi.Paths, version.OpenAPI.Paths)
 			// paths is required by the schema, so never serialize it as null
 			if ver.Openapi.Paths == nil {
 				ver.Openapi.Paths = map[string]any{}
@@ -624,6 +684,9 @@ func SpecFromManifestData(data app.ManifestData) (*AppManifestSpec, error) {
 				Routes:      make([]string, len(v.Routes)),
 			}
 			for idx, knd := range v.Kinds {
+				if knd.PermissionSet != nil && len(knd.Verbs) > 0 {
+					return nil, fmt.Errorf("role %q kind %q must not declare both permissionSet and verbs", k, knd.Kind)
+				}
 				if knd.PermissionSet != nil {
 					converted.Kinds[idx] = AppManifestRoleKindWithPermissionSet{
 						Kind:          knd.Kind,
