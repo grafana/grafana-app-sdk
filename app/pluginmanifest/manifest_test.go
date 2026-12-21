@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/grafana/grafana-plugin-sdk-go/v3/plugin"
 
 	appcompat "github.com/grafana/grafana-app-sdk/app/pluginmanifest"
 
@@ -18,6 +17,7 @@ import (
 	"k8s.io/kube-openapi/pkg/validation/spec"
 
 	sdkmanifest "github.com/grafana/grafana-plugin-sdk-go/v3/manifest"
+	"github.com/grafana/grafana-plugin-sdk-go/v3/manifest/manifestio"
 )
 
 // migrationManifest is an app plugin with its settings group first, then two app-sdk groups.
@@ -39,10 +39,10 @@ func TestPluginManifestNativeAndLegacyConversion(t *testing.T) {
 		"/large": {Get: &spec3.Operation{OperationProps: spec3.OperationProps{OperationId: "getLarge"}, Extensions: spec.Extensions{"x-number": jsonv1.Number("9007199254740993")}}},
 	}
 	var native bytes.Buffer
-	require.NoError(t, plugin.WritePluginManifest(original, &native))
+	require.NoError(t, manifestio.Write(&native, original))
 	require.NotContains(t, native.String(), `"kind": "AppManifest"`)
 	require.NotContains(t, native.String(), `"kind": "GroupDefinition"`)
-	loaded, err := plugin.ReadPluginManifest(bytes.NewReader(native.Bytes()))
+	loaded, err := manifestio.Read(bytes.NewReader(native.Bytes()))
 	require.NoError(t, err)
 	require.Equal(t, original.ID, loaded.ID)
 	require.Equal(t, original.Runnables, loaded.Runnables)
@@ -112,8 +112,8 @@ func TestZeroAPIManifestExport(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, documents) // the settings group is not exported
 	var native bytes.Buffer
-	require.NoError(t, plugin.WritePluginManifest(manifest, &native))
-	loaded, err := plugin.ReadPluginManifest(&native)
+	require.NoError(t, manifestio.Write(&native, manifest))
+	loaded, err := manifestio.Read(&native)
 	require.NoError(t, err)
 	require.Len(t, loaded.APIs, 1)
 	require.Equal(t, manifest.ID, loaded.APIs[0].Group)
@@ -122,10 +122,10 @@ func TestZeroAPIManifestExport(t *testing.T) {
 
 func TestPluginManifestVersionSelection(t *testing.T) {
 	var native bytes.Buffer
-	require.NoError(t, plugin.WritePluginManifest(migrationManifest(), &native))
+	require.NoError(t, manifestio.Write(&native, migrationManifest()))
 	require.Equal(t, 1, strings.Count(native.String(), `"apiVersion": "app.grafana.app/v1alpha1"`))
 	raw := strings.Replace(native.String(), `"apiVersion": "app.grafana.app/v1alpha1"`, `"apiVersion": "app.grafana.app/v99"`, 1)
-	_, err := plugin.ReadPluginManifest(strings.NewReader(raw))
+	_, err := manifestio.Read(strings.NewReader(raw))
 	require.ErrorContains(t, err, `unsupported PluginManifest apiVersion "app.grafana.app/v99"`)
 }
 
@@ -150,6 +150,36 @@ func TestImportRejectsLossyDeclarations(t *testing.T) {
 			require.Empty(t, manifest.ID)
 		})
 	}
+}
+
+func TestMixedRoutesSurviveAppManifestRoundTrip(t *testing.T) {
+	original := migrationManifest()
+	group := &original.APIs[1]
+	group.Versions[0].OpenAPI.Paths = map[string]spec3.PathProps{
+		"/hello": {Get: &spec3.Operation{OperationProps: spec3.OperationProps{OperationId: "hello"}}},
+	}
+	group.Kinds = map[string]sdkmanifest.KindDefinition{
+		"Widget": {Resource: "widgets", Plural: "Widgets", Versions: map[string]sdkmanifest.VersionedKindDefinition{
+			"v1": {Routes: map[string]spec3.PathProps{"/describe": {Get: &spec3.Operation{OperationProps: spec3.OperationProps{OperationId: "describeWidget"}}}}},
+		}},
+		"Global": {Resource: "globals", Plural: "Globals", ClusterScoped: &sdkmanifest.ClusterScopedKind{}, Versions: map[string]sdkmanifest.VersionedKindDefinition{
+			"v1": {Routes: map[string]spec3.PathProps{"/inspect": {Post: &spec3.Operation{OperationProps: spec3.OperationProps{OperationId: "inspectGlobal"}}}}},
+		}},
+	}
+
+	documents, err := appcompat.ExportAppManifests(original)
+	require.NoError(t, err)
+	require.Len(t, group.Versions[0].OpenAPI.Paths, 1, "export must not change the native group")
+	require.Contains(t, group.Kinds["Widget"].Versions["v1"].Routes, "/describe")
+
+	restored, err := appcompat.ImportAppManifests(appcompat.WithSettings(sdkmanifest.PluginManifest{ID: original.ID, Server: true}), bytes.NewReader(documents[0]))
+	require.NoError(t, err)
+	paths := restored.APIs[1].Versions[0].OpenAPI.Paths
+	require.Len(t, paths, 3)
+	require.Equal(t, "hello", paths["/hello"].Get.OperationId)
+	require.Equal(t, "describeWidget", paths["/namespaces/{namespace}/widgets/{name}/describe"].Get.OperationId)
+	require.Equal(t, "inspectGlobal", paths["/globals/{name}/inspect"].Post.OperationId)
+	require.Equal(t, 1, bytes.Count(documents[0], []byte("describeWidget")))
 }
 
 func TestImportAppExamplesBookmark(t *testing.T) {
@@ -259,4 +289,26 @@ func TestLegacyKindConversions(t *testing.T) {
 	duplicate := strings.Replace(input, `"kinds":[`, `"kinds":[{"kind":"Widget","scope":"Cluster","conversion":true},`, 1)
 	_, err = appcompat.ImportAppManifests(props, strings.NewReader(duplicate))
 	require.ErrorContains(t, err, "duplicate kind")
+}
+
+func TestPrinterColumnsRoundTrip(t *testing.T) {
+	const input = `{"apiVersion":"apps.grafana.app/v1alpha2","kind":"AppManifest",
+ "spec":{"group":"sample.ext.grafana.app","appName":"sample-app","versions":[
+ {"name":"v1","kinds":[{"kind":"Widget","scope":"Namespaced","additionalPrinterColumns":[
+  {"name":"Title","type":"string","jsonPath":".spec.title"},
+  {"name":"Age","type":"date","format":"date-time","description":"Creation time","priority":1,"jsonPath":".metadata.creationTimestamp"}]}]}]}}`
+	props := appcompat.WithSettings(sdkmanifest.PluginManifest{ID: "sample-app", Server: true})
+	manifest, err := appcompat.ImportAppManifests(props, strings.NewReader(input))
+	require.NoError(t, err)
+	want := []sdkmanifest.AdditionalPrinterColumn{
+		{Name: "Title", Type: "string", JSONPath: ".spec.title"},
+		{Name: "Age", Type: "date", Format: "date-time", Description: "Creation time", Priority: new(int32(1)), JSONPath: ".metadata.creationTimestamp"},
+	}
+	require.Equal(t, want, manifest.APIs[1].Kinds["Widget"].Versions["v1"].AdditionalPrinterColumns)
+
+	documents, err := appcompat.ExportAppManifests(manifest)
+	require.NoError(t, err)
+	restored, err := appcompat.ImportAppManifests(props, bytes.NewReader(documents[0]))
+	require.NoError(t, err)
+	require.Equal(t, want, restored.APIs[1].Kinds["Widget"].Versions["v1"].AdditionalPrinterColumns)
 }

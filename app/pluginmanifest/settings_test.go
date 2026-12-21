@@ -6,7 +6,7 @@ import (
 	"slices"
 
 	sdkmanifest "github.com/grafana/grafana-plugin-sdk-go/v3/manifest"
-	sdkplugin "github.com/grafana/grafana-plugin-sdk-go/v3/plugin"
+	"github.com/grafana/grafana-plugin-sdk-go/v3/manifest/manifestio"
 )
 
 // WithSettings returns m with the settings group that the plugin SDK derives from
@@ -16,7 +16,7 @@ func WithSettings(m sdkmanifest.PluginManifest) sdkmanifest.PluginManifest {
 	if err != nil {
 		panic(err)
 	}
-	derived, err := sdkplugin.DeriveManifestFromPluginJSON(bytes.NewReader(pluginJSON))
+	derived, err := manifestio.FromPluginJSON(bytes.NewReader(pluginJSON))
 	if err != nil {
 		panic(err)
 	}

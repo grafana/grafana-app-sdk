@@ -95,11 +95,11 @@ func HandleVersionedRoutes(mux *http.ServeMux, group string, versions map[string
 // without the namespace for a cluster-scoped kind. It panics, as http.ServeMux.Handle does, if
 // two routes have the same pattern.
 func HandleKindRoutes(mux *http.ServeMux, kind resourcev3.Kind, handlers simple.AppCustomRouteHandlers) {
-	prefix := "/apis/" + kind.Group() + "/" + kind.Version()
-	if kind.Namespaced() {
+	prefix := "/apis/" + kind.Group + "/" + kind.Version
+	if !kind.ClusterScoped {
 		prefix += "/namespaces/{namespace}"
 	}
-	prefix += "/" + kind.Resource() + "/{name}"
+	prefix += "/" + kind.Resource + "/{name}"
 	for r, h := range handlers {
 		path := strings.TrimPrefix(r.Path, "/")
 		mux.Handle(routePattern(string(r.Method), prefix, path), route(h, path))
