@@ -25,7 +25,7 @@ require (
 	github.com/grafana/cog v0.2.4
 	github.com/grafana/grafana-app-sdk/logging v0.0.0 // placeholder: rewritten to the release version on the tagged commit by scripts/release.sh
 	github.com/grafana/grafana-plugin-sdk-go v0.303.3
-	github.com/grafana/grafana-plugin-sdk-go/v3 v3.0.0-alpha.5.0.20261221080625-433e617df67d
+	github.com/grafana/grafana-plugin-sdk-go/v3 v3.0.0-alpha.5.0.20261221093557-c23a201e8abf
 	github.com/hashicorp/go-multierror v1.1.1
 	github.com/hashicorp/go-plugin v1.8.0
 	github.com/nats-io/nats-server/v2 v2.15.4

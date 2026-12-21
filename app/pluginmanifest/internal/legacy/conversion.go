@@ -110,28 +110,6 @@ func ToManifestData(s *wire.AppManifestSpec) (ManifestData, error) {
 					k.Hooks.Mutation = new(pluginHook(a.Mutation.Operations))
 				}
 			}
-			// PrinterColumns
-			if kind.AdditionalPrinterColumns != nil {
-				vk.AdditionalPrinterColumns = make([]sdkmanifest.AdditionalPrinterColumn, len(kind.AdditionalPrinterColumns))
-				for i, col := range kind.AdditionalPrinterColumns {
-					translated := sdkmanifest.AdditionalPrinterColumn{
-						Name:     col.Name,
-						Type:     col.Type,
-						JSONPath: col.JsonPath,
-					}
-					if col.Format != nil {
-						translated.Format = *col.Format
-					}
-					if col.Description != nil {
-						translated.Description = *col.Description
-					}
-					if col.Priority != nil {
-						copied := *col.Priority
-						translated.Priority = &copied
-					}
-					vk.AdditionalPrinterColumns[i] = translated
-				}
-			}
 			for _, value := range kind.Secure {
 				entry := sdkmanifest.SecureValue{Key: value.Key}
 				if value.Description != nil {
@@ -520,19 +498,6 @@ func SpecFromManifestData(data ManifestData) (*wire.AppManifestSpec, error) {
 				}
 				if len(h.Validation) > 0 {
 					k.Admission.Validation = &wire.AppManifestValidationCapability{Operations: operations(h.Validation[0])}
-				}
-			}
-			if len(vk.AdditionalPrinterColumns) > 0 {
-				k.AdditionalPrinterColumns = make([]wire.AppManifestAdditionalPrinterColumns, len(vk.AdditionalPrinterColumns))
-				for i := 0; i < len(vk.AdditionalPrinterColumns); i++ {
-					k.AdditionalPrinterColumns[i] = wire.AppManifestAdditionalPrinterColumns{
-						Name:        vk.AdditionalPrinterColumns[i].Name,
-						Type:        vk.AdditionalPrinterColumns[i].Type,
-						Format:      &vk.AdditionalPrinterColumns[i].Format,
-						Description: &vk.AdditionalPrinterColumns[i].Description,
-						Priority:    vk.AdditionalPrinterColumns[i].Priority,
-						JsonPath:    vk.AdditionalPrinterColumns[i].JSONPath,
-					}
 				}
 			}
 			for _, value := range vk.SecureValues {

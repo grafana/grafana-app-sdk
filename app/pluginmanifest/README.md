@@ -18,8 +18,8 @@ process receives a single CAP token. Inputs are not mutated; errors return no re
 Export omits plugin-only properties such as runnables and IAM grants, and a group that
 holds only the Settings kind, which Grafana derives from plugin.json. It is a temporary
 projection for older consumers, not a lossless round trip. Operator installation
-metadata is not imported. Legacy role route lists and additional role bindings fail
-with migration instructions rather than being silently dropped.
+metadata and `additionalPrinterColumns` are not imported. Legacy role route lists and
+additional role bindings fail with migration instructions rather than being silently dropped.
 
 Import collects each kind in its group's `Kinds` map, with the schema, routes and
 other per-version properties under `Versions`. Versions of a kind must agree on its
@@ -41,6 +41,10 @@ grafana-plugin-sdk manifest --plugin-dir src --app-manifest app-sdk-manifest.jso
 
 An existing `plugin.api.json` is validated without modification. Pass `--update` to
 explicitly replace its matching API groups. The original AppManifest is preserved.
+
+`grafana-plugin-sdk generate` writes only `plugin.api.json`. For hosts that still read an
+AppManifest, `grafana-plugin-sdk manifest --plugin-dir src --export-app-manifest` exports
+a plugin's one API to `app-sdk-manifest.json`.
 
 ## Retaining watchers during migration
 
