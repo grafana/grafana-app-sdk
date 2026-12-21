@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/grafana/grafana-plugin-sdk-go/v3/plugin"
 
 	appcompat "github.com/grafana/grafana-app-sdk/app/pluginmanifest"
 
@@ -18,6 +17,7 @@ import (
 	"k8s.io/kube-openapi/pkg/validation/spec"
 
 	sdkmanifest "github.com/grafana/grafana-plugin-sdk-go/v3/manifest"
+	"github.com/grafana/grafana-plugin-sdk-go/v3/manifest/manifestio"
 )
 
 // migrationManifest is an app plugin with its settings group first, then two app-sdk groups.
@@ -39,10 +39,10 @@ func TestPluginManifestNativeAndLegacyConversion(t *testing.T) {
 		"/large": {Get: &spec3.Operation{OperationProps: spec3.OperationProps{OperationId: "getLarge"}, Extensions: spec.Extensions{"x-number": jsonv1.Number("9007199254740993")}}},
 	}
 	var native bytes.Buffer
-	require.NoError(t, plugin.WritePluginManifest(original, &native))
+	require.NoError(t, manifestio.Write(&native, original))
 	require.NotContains(t, native.String(), `"kind": "AppManifest"`)
 	require.NotContains(t, native.String(), `"kind": "GroupDefinition"`)
-	loaded, err := plugin.ReadPluginManifest(bytes.NewReader(native.Bytes()))
+	loaded, err := manifestio.Read(bytes.NewReader(native.Bytes()))
 	require.NoError(t, err)
 	require.Equal(t, original.ID, loaded.ID)
 	require.Equal(t, original.Runnables, loaded.Runnables)
@@ -112,8 +112,8 @@ func TestZeroAPIManifestExport(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, documents) // the settings group is not exported
 	var native bytes.Buffer
-	require.NoError(t, plugin.WritePluginManifest(manifest, &native))
-	loaded, err := plugin.ReadPluginManifest(&native)
+	require.NoError(t, manifestio.Write(&native, manifest))
+	loaded, err := manifestio.Read(&native)
 	require.NoError(t, err)
 	require.Len(t, loaded.APIs, 1)
 	require.Equal(t, manifest.ID, loaded.APIs[0].Group)
@@ -122,10 +122,10 @@ func TestZeroAPIManifestExport(t *testing.T) {
 
 func TestPluginManifestVersionSelection(t *testing.T) {
 	var native bytes.Buffer
-	require.NoError(t, plugin.WritePluginManifest(migrationManifest(), &native))
+	require.NoError(t, manifestio.Write(&native, migrationManifest()))
 	require.Equal(t, 1, strings.Count(native.String(), `"apiVersion": "app.grafana.app/v1alpha1"`))
 	raw := strings.Replace(native.String(), `"apiVersion": "app.grafana.app/v1alpha1"`, `"apiVersion": "app.grafana.app/v99"`, 1)
-	_, err := plugin.ReadPluginManifest(strings.NewReader(raw))
+	_, err := manifestio.Read(strings.NewReader(raw))
 	require.ErrorContains(t, err, `unsupported PluginManifest apiVersion "app.grafana.app/v99"`)
 }
 

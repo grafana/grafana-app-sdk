@@ -10,7 +10,7 @@ PluginManifests. New plugins should declare native PluginManifests.
 
 Import requires explicit plugin properties, including a valid plugin ID. An app
 plugin's properties also hold its settings group, the `Settings` kind in the group named
-by its ID: derive them from plugin.json with the plugin SDK's `plugin.DeriveManifestFromPluginJSON`.
+by its ID: derive them from plugin.json with the plugin SDK's `manifestio.FromPluginJSON`.
 API groups must be owned by that plugin. Roles are promoted to the plugin root with explicit
 groups. External access grants are unioned across all imported groups because the
 process receives a single CAP token. Inputs are not mutated; errors return no result.
@@ -54,7 +54,7 @@ initialized `*simple.App` implements the native Runnable interface for informer 
 
 ```go
 // The plugin ID, the server flag and the settings group, from plugin.json.
-properties, err := sdkplugin.DeriveManifestFromPluginJSON(bytes.NewReader(pluginJSON))
+properties, err := manifestio.FromPluginJSON(bytes.NewReader(pluginJSON))
 if err != nil {
     return err
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/grafana/grafana-plugin-sdk-go/v3/plugin/plugintest"
 	resourcev3 "github.com/grafana/grafana-plugin-sdk-go/v3/resource"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/grafana/grafana-app-sdk/app"
@@ -21,10 +22,11 @@ import (
 type foo = resourcev3.TypedSpecObject[string]
 
 func testKindV3() resourcev3.Kind {
-	return resourcev3.Kind{Schema: resourcev3.NewSimpleSchema(
-		"test.grafana.app", "v1alpha1", &foo{}, &resourcev3.TypedList[*foo]{},
-		resourcev3.WithKind("Foo"), resourcev3.WithResource("foos"),
-	)}
+	return resourcev3.Kind{
+		Group: "test.grafana.app", Version: "v1alpha1", Kind: "Foo", Resource: "foos",
+		NewObject: func() runtime.Object { return &foo{} },
+		NewList:   func() resourcev3.ListObject { return &resourcev3.TypedList[*foo]{} },
+	}
 }
 
 func newFoo(name, spec string) *foo {

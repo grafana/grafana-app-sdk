@@ -25,7 +25,7 @@ import (
 // The caller supplies plugin properties: an AppManifest cannot describe them.
 // An app plugin (ID ending in "-app") must also declare the Settings kind in the
 // group named by its ID, which app-sdk left to Grafana. Pass the properties that
-// the plugin SDK's plugin.DeriveManifestFromPluginJSON derives from plugin.json,
+// the plugin SDK's manifestio.FromPluginJSON derives from plugin.json,
 // which hold that group.
 // This is a temporary migration helper. Native APIs belong in plugin.api.json.
 // A failure returns no manifest; m and its API definitions are never modified.

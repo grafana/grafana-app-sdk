@@ -14,6 +14,7 @@ import (
 	"github.com/grafana/grafana-plugin-sdk-go/v3/buildinfo"
 	sdklogging "github.com/grafana/grafana-plugin-sdk-go/v3/logging"
 	sdkmanifest "github.com/grafana/grafana-plugin-sdk-go/v3/manifest"
+	"github.com/grafana/grafana-plugin-sdk-go/v3/manifest/manifestio"
 	sdkplugin "github.com/grafana/grafana-plugin-sdk-go/v3/plugin"
 	"google.golang.org/grpc"
 	"k8s.io/client-go/rest"
@@ -416,5 +417,5 @@ func pluginProperties(id string) (sdkmanifest.PluginManifest, error) {
 	if err != nil {
 		return sdkmanifest.PluginManifest{}, err
 	}
-	return sdkplugin.DeriveManifestFromPluginJSON(bytes.NewReader(pluginJSON))
+	return manifestio.FromPluginJSON(bytes.NewReader(pluginJSON))
 }

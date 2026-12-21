@@ -93,7 +93,7 @@ func (a *KindAdmissionAdapter) AdmissionReview(ctx context.Context, req *pluginp
 	gvk := req.GetKind()
 	var kind *KindAdmission
 	for i, k := range a.kinds {
-		if k.Kind.Group() == gvk.GetGroup() && k.Kind.Version() == gvk.GetVersion() && k.Kind.Kind() == gvk.GetKind() {
+		if k.Kind.Group == gvk.GetGroup() && k.Kind.Version == gvk.GetVersion() && k.Kind.Kind == gvk.GetKind() {
 			kind = &a.kinds[i]
 			break
 		}
@@ -164,10 +164,13 @@ func (k *KindAdmission) decode(raw []byte) (Object, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
-	zero := k.Kind.ZeroValue()
+	if k.Kind.NewObject == nil {
+		return nil, fmt.Errorf("kind %s has no NewObject", k.Kind.Kind)
+	}
+	zero := k.Kind.NewObject()
 	obj, ok := zero.(Object)
 	if !ok {
-		return nil, fmt.Errorf("kind %s: %T has no GetSpec and SetSpec methods", k.Kind.Kind(), zero)
+		return nil, fmt.Errorf("kind %s: %T has no GetSpec and SetSpec methods", k.Kind.Kind, zero)
 	}
 	if err := resourcev3.ReadJSON(bytes.NewReader(raw), obj); err != nil {
 		return nil, err
