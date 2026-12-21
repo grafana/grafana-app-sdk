@@ -152,6 +152,36 @@ func TestImportRejectsLossyDeclarations(t *testing.T) {
 	}
 }
 
+func TestMixedRoutesSurviveAppManifestRoundTrip(t *testing.T) {
+	original := migrationManifest()
+	group := &original.APIs[1]
+	group.Versions[0].OpenAPI.Paths = map[string]spec3.PathProps{
+		"/hello": {Get: &spec3.Operation{OperationProps: spec3.OperationProps{OperationId: "hello"}}},
+	}
+	group.Kinds = map[string]sdkmanifest.KindDefinition{
+		"Widget": {Resource: "widgets", Plural: "Widgets", Versions: map[string]sdkmanifest.VersionedKindDefinition{
+			"v1": {Routes: map[string]spec3.PathProps{"/describe": {Get: &spec3.Operation{OperationProps: spec3.OperationProps{OperationId: "describeWidget"}}}}},
+		}},
+		"Global": {Resource: "globals", Plural: "Globals", ClusterScoped: &sdkmanifest.ClusterScopedKind{}, Versions: map[string]sdkmanifest.VersionedKindDefinition{
+			"v1": {Routes: map[string]spec3.PathProps{"/inspect": {Post: &spec3.Operation{OperationProps: spec3.OperationProps{OperationId: "inspectGlobal"}}}}},
+		}},
+	}
+
+	documents, err := appcompat.ExportAppManifests(original)
+	require.NoError(t, err)
+	require.Len(t, group.Versions[0].OpenAPI.Paths, 1, "export must not change the native group")
+	require.Contains(t, group.Kinds["Widget"].Versions["v1"].Routes, "/describe")
+
+	restored, err := appcompat.ImportAppManifests(appcompat.WithSettings(sdkmanifest.PluginManifest{ID: original.ID, Server: true}), bytes.NewReader(documents[0]))
+	require.NoError(t, err)
+	paths := restored.APIs[1].Versions[0].OpenAPI.Paths
+	require.Len(t, paths, 3)
+	require.Equal(t, "hello", paths["/hello"].Get.OperationId)
+	require.Equal(t, "describeWidget", paths["/namespaces/{namespace}/widgets/{name}/describe"].Get.OperationId)
+	require.Equal(t, "inspectGlobal", paths["/globals/{name}/inspect"].Post.OperationId)
+	require.Equal(t, 1, bytes.Count(documents[0], []byte("describeWidget")))
+}
+
 func TestImportAppExamplesBookmark(t *testing.T) {
 	raw, err := os.ReadFile("testdata/bookmark.json")
 	require.NoError(t, err)
@@ -259,4 +289,26 @@ func TestLegacyKindConversions(t *testing.T) {
 	duplicate := strings.Replace(input, `"kinds":[`, `"kinds":[{"kind":"Widget","scope":"Cluster","conversion":true},`, 1)
 	_, err = appcompat.ImportAppManifests(props, strings.NewReader(duplicate))
 	require.ErrorContains(t, err, "duplicate kind")
+}
+
+func TestPrinterColumnsRoundTrip(t *testing.T) {
+	const input = `{"apiVersion":"apps.grafana.app/v1alpha2","kind":"AppManifest",
+ "spec":{"group":"sample.ext.grafana.app","appName":"sample-app","versions":[
+ {"name":"v1","kinds":[{"kind":"Widget","scope":"Namespaced","additionalPrinterColumns":[
+  {"name":"Title","type":"string","jsonPath":".spec.title"},
+  {"name":"Age","type":"date","format":"date-time","description":"Creation time","priority":1,"jsonPath":".metadata.creationTimestamp"}]}]}]}}`
+	props := appcompat.WithSettings(sdkmanifest.PluginManifest{ID: "sample-app", Server: true})
+	manifest, err := appcompat.ImportAppManifests(props, strings.NewReader(input))
+	require.NoError(t, err)
+	want := []sdkmanifest.AdditionalPrinterColumn{
+		{Name: "Title", Type: "string", JSONPath: ".spec.title"},
+		{Name: "Age", Type: "date", Format: "date-time", Description: "Creation time", Priority: new(int32(1)), JSONPath: ".metadata.creationTimestamp"},
+	}
+	require.Equal(t, want, manifest.APIs[1].Kinds["Widget"].Versions["v1"].AdditionalPrinterColumns)
+
+	documents, err := appcompat.ExportAppManifests(manifest)
+	require.NoError(t, err)
+	restored, err := appcompat.ImportAppManifests(props, bytes.NewReader(documents[0]))
+	require.NoError(t, err)
+	require.Equal(t, want, restored.APIs[1].Kinds["Widget"].Versions["v1"].AdditionalPrinterColumns)
 }
