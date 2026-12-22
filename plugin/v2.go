@@ -206,8 +206,9 @@ func (h *settingsHandler) CallResource(ctx context.Context, req *backend.CallRes
 
 // settingsRouteRequestInfo describes the app instance settings a resource
 // call is for: the settings object, under the plugin ID as API group, with its
-// jsonData as the parent's spec and its decrypted secure values. It is nil for
-// a call without app instance settings, such as one for a data source.
+// jsonData as the parent's spec, as Grafana stores an app's Settings, and its
+// decrypted secure values. It is nil for a call without app instance settings,
+// such as one for a data source.
 func settingsRouteRequestInfo(pluginCtx backend.PluginContext) *resource.RouteRequestInfo {
 	settings := pluginCtx.AppInstanceSettings
 	if settings == nil || pluginCtx.PluginID == "" {
@@ -240,7 +241,7 @@ func settingsRouteRequestInfo(pluginCtx backend.PluginContext) *resource.RouteRe
 		"metadata":   map[string]any{"name": settingsName, "namespace": pluginCtx.Namespace},
 	}
 	if len(settings.JSONData) > 0 && json.Valid(settings.JSONData) {
-		parent["spec"] = map[string]any{"jsonData": settings.JSONData}
+		parent["spec"] = settings.JSONData
 	}
 	if raw, err := json.Marshal(parent); err == nil {
 		info.Parent = raw

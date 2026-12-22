@@ -11,6 +11,8 @@ import (
 
 	"github.com/grafana/grafana-app-sdk/resource"
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
+	backendv3 "github.com/grafana/grafana-plugin-sdk-go/v3/backend"
+	pluginproto "github.com/grafana/grafana-plugin-sdk-go/v3/genproto/v3/plugin"
 )
 
 const v2TestPluginID = "my-app"
@@ -58,8 +60,11 @@ func TestSettingsMiddlewareRouteRequestInfo(t *testing.T) {
 			"apiVersion": "my-app/v0alpha1",
 			"kind": "Settings",
 			"metadata": {"name": "instance", "namespace": "default"},
-			"spec": {"jsonData": {"message": "hello"}}
+			"spec": {"message": "hello"}
 		}`, string(info.Parent))
+		// v3 reads an app's settings from the spec, as Grafana stores them.
+		settings := pluginproto.ResourceObject_builder{Resource: new("app"), Raw: info.Parent}.Build()
+		assert.JSONEq(t, `{"message":"hello"}`, string(backendv3.SettingsJSONData(settings)))
 		assert.Equal(t, resource.DecryptedSecureValues{"apiKey": "s3cret"}, info.DecryptedSecureValues)
 
 		// The secure values never appear when the info is serialized.
