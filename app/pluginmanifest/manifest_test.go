@@ -153,10 +153,16 @@ func TestZeroAPIManifestExport(t *testing.T) {
 func TestPluginManifestVersionSelection(t *testing.T) {
 	var native bytes.Buffer
 	require.NoError(t, manifestio.Write(&native, migrationManifest()))
-	require.Equal(t, 1, strings.Count(native.String(), `"apiVersion": "app.grafana.app/v1alpha1"`))
-	raw := strings.Replace(native.String(), `"apiVersion": "app.grafana.app/v1alpha1"`, `"apiVersion": "app.grafana.app/v99"`, 1)
-	_, err := manifestio.Read(strings.NewReader(raw))
-	require.ErrorContains(t, err, `unsupported PluginManifest apiVersion "app.grafana.app/v99"`)
+	const current = `"apiVersion": "apps.grafana.app/v1alpha1"`
+	require.Equal(t, 1, strings.Count(native.String(), current))
+	for _, apiVersion := range []string{
+		"apps.grafana.app/v99",
+		"app.grafana.app/v1alpha1", // the group before grafana-plugin-sdk-go#2016
+	} {
+		raw := strings.Replace(native.String(), current, `"apiVersion": "`+apiVersion+`"`, 1)
+		_, err := manifestio.Read(strings.NewReader(raw))
+		require.ErrorContains(t, err, `unsupported PluginManifest apiVersion "`+apiVersion+`"`)
+	}
 }
 
 func TestImportDefaultsPreferredToConcreteVersion(t *testing.T) {

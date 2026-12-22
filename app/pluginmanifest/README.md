@@ -8,6 +8,11 @@ PluginManifests. New plugins should declare native PluginManifests.
 - `ExportAppManifests(manifest)` returns one versioned JSON document per API group.
 - `ToAppManifests(manifest)` returns one app-sdk `app.ManifestData` per API group.
 
+Both documents use the `apps.grafana.app` API group. A PluginManifest is
+`apps.grafana.app/v1alpha1` and an AppManifest `apps.grafana.app/v1alpha2`. The plugin
+SDK's `manifestio.Read` rejects PluginManifests with the earlier
+`app.grafana.app/v1alpha1`. Regenerate `plugin.api.json` to rewrite it.
+
 Import requires explicit plugin properties, including a valid plugin ID. An app
 plugin's properties also hold its settings group, the `Settings` kind in the group named
 by its ID: derive them from plugin.json with the plugin SDK's `manifestio.FromPluginJSON`.
