@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-
+	wire "github.com/grafana/grafana-app-sdk/app/appmanifest/v1alpha2"
 	appcompat "github.com/grafana/grafana-app-sdk/app/pluginmanifest"
 
 	"github.com/stretchr/testify/require"
@@ -87,6 +87,36 @@ func TestPluginManifestNativeAndLegacyConversion(t *testing.T) {
 	require.Equal(t, "Watch things", properties.Runnables[0].Description)
 }
 
+func TestLegacyKindResourceNames(t *testing.T) {
+	const input = `{"apiVersion":"apps.grafana.app/v1alpha2","kind":"AppManifest",
+		"spec":{"appName":"example-app","group":"example.ext.grafana.app","versions":[{
+			"name":"v1","served":true,"kinds":[
+				{"kind":"Person","plural":"People","scope":"Namespaced"},
+				{"kind":"Widget","plural":"Widgets","resource":"gadgets","scope":"Namespaced"}
+			]
+		}]}}`
+	props := appcompat.WithSettings(sdkmanifest.PluginManifest{ID: "example-app"})
+	m, err := appcompat.ImportAppManifests(props, strings.NewReader(input))
+	require.NoError(t, err)
+	kinds := m.APIs[1].Kinds
+	require.Equal(t, "people", kinds["Person"].Resource)
+	require.Equal(t, "gadgets", kinds["Widget"].Resource)
+
+	docs, err := appcompat.ExportAppManifests(m)
+	require.NoError(t, err)
+	require.Len(t, docs, 1)
+	var exported wire.AppManifest
+	require.NoError(t, json.Unmarshal(docs[0], &exported))
+	require.Len(t, exported.Spec.Versions, 1)
+	require.Len(t, exported.Spec.Versions[0].Kinds, 2)
+	for _, kind := range exported.Spec.Versions[0].Kinds {
+		want := kinds[kind.Kind].Resource
+		require.NotEmpty(t, want)
+		require.Equal(t, new(want), kind.Resource)
+		require.Equal(t, new(want), kind.Plural)
+	}
+}
+
 func TestAppManifestImportIsAtomic(t *testing.T) {
 	original := migrationManifest()
 	legacy, err := appcompat.ExportAppManifests(original)
@@ -159,10 +189,10 @@ func TestMixedRoutesSurviveAppManifestRoundTrip(t *testing.T) {
 		"/hello": {Get: &spec3.Operation{OperationProps: spec3.OperationProps{OperationId: "hello"}}},
 	}
 	group.Kinds = map[string]sdkmanifest.KindDefinition{
-		"Widget": {Resource: "widgets", Plural: "Widgets", Versions: map[string]sdkmanifest.VersionedKindDefinition{
+		"Widget": {Resource: "widgets", Versions: map[string]sdkmanifest.VersionedKindDefinition{
 			"v1": {Routes: map[string]spec3.PathProps{"/describe": {Get: &spec3.Operation{OperationProps: spec3.OperationProps{OperationId: "describeWidget"}}}}},
 		}},
-		"Global": {Resource: "globals", Plural: "Globals", ClusterScoped: &sdkmanifest.ClusterScopedKind{}, Versions: map[string]sdkmanifest.VersionedKindDefinition{
+		"Global": {Resource: "globals", ClusterScoped: &sdkmanifest.ClusterScopedKind{}, Versions: map[string]sdkmanifest.VersionedKindDefinition{
 			"v1": {Routes: map[string]spec3.PathProps{"/inspect": {Post: &spec3.Operation{OperationProps: spec3.OperationProps{OperationId: "inspectGlobal"}}}}},
 		}},
 	}

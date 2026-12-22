@@ -55,7 +55,7 @@ func ToManifestData(s *wire.AppManifestSpec) (ManifestData, error) {
 
 		for _, kind := range version.Kinds {
 			k := sdkmanifest.KindDefinition{
-				Plural: kind.Kind + "s", Resource: strings.ToLower(kind.Kind) + "s",
+				Resource: strings.ToLower(kind.Kind) + "s",
 			}
 			vk := sdkmanifest.VersionedKindDefinition{SelectableFields: kind.SelectableFields}
 			if kind.Scope == "Cluster" {
@@ -81,7 +81,6 @@ func ToManifestData(s *wire.AppManifestSpec) (ManifestData, error) {
 			k.FixedNames = slices.Clone(kind.FixedNames)
 			k.NamingStrategy = namingStrategyToManifestData(kind.NamingStrategy)
 			if kind.Plural != nil {
-				k.Plural = capitalize(*kind.Plural)
 				k.Resource = strings.ToLower(*kind.Plural)
 			}
 			if kind.Resource != nil {
@@ -500,10 +499,8 @@ func SpecFromManifestData(data ManifestData) (*wire.AppManifestSpec, error) {
 			if vk.Schema != nil {
 				k.Schemas = vk.Schema.AsOpenAPI3SchemasMap()
 			}
-			if kind.Plural != "" {
-				k.Plural = &kind.Plural
-			}
 			if kind.Resource != "" {
+				k.Plural = new(kind.Resource)
 				k.Resource = &kind.Resource
 			}
 			if h := kind.Hooks; h.Mutation != nil || len(h.Validation) > 0 {
@@ -708,14 +705,6 @@ func SpecFromManifestData(data ManifestData) (*wire.AppManifestSpec, error) {
 	}
 
 	return &manifestSpec, nil
-}
-
-// capitalize upper-cases the first letter of s, as Plural is the capitalized form of the resource name
-func capitalize(s string) string {
-	if s == "" {
-		return s
-	}
-	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 func namingStrategyToManifestData(in *wire.AppManifestManifestVersionKindNamingStrategy) *sdkmanifest.NamingStrategy {

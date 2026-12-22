@@ -29,6 +29,11 @@ conversion rule. Export uses that default for every version and omits
 version-specific rules. It fails if a kind has conversion rules without a plugin
 default, or admission hooks other than one plugin callback.
 
+The plugin SDK uses `resource` for API paths. Import prefers an explicit
+`resource`, then the lowercase legacy `plural`, then the lowercase kind name
+plus `s`. JSON export writes the resource name to both `resource` and `plural`.
+Use the UI field `labelPlural` to preserve display text.
+
 Version aliases preserve `name` and `rewrite` without duplicating kind schemas.
 This does not add runtime request rewriting. Health and query declarations also
 survive conversion through the canonical v1alpha2 wire schema.
