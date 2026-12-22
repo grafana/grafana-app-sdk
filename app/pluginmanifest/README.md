@@ -10,7 +10,7 @@ PluginManifests. New plugins should declare native PluginManifests.
 
 Both documents use the `apps.grafana.app` API group. A PluginManifest is
 `apps.grafana.app/v1alpha1` and an AppManifest `apps.grafana.app/v1alpha2`. The plugin
-SDK's `manifestio.Read` rejects PluginManifests with the earlier
+SDK's `manifestio.Read` still reads PluginManifests with the earlier
 `app.grafana.app/v1alpha1`. Regenerate `plugin.api.json` to rewrite it.
 
 Import requires explicit plugin properties, including a valid plugin ID. An app
@@ -40,8 +40,12 @@ plus `s`. JSON export writes the resource name to both `resource` and `plural`.
 Use the UI field `labelPlural` to preserve display text.
 
 Version aliases preserve `name` and `rewrite` without duplicating kind schemas.
-This does not add runtime request rewriting. Health and query declarations also
-survive conversion through the canonical v1alpha2 wire schema.
+This does not add runtime request rewriting.
+
+The plugin SDK serves a kind's query and health routes when the version declares them.
+Import leaves out a legacy declaration with `endpoint: false`, and export writes
+`endpoint: true`. Health details survive conversion. A PluginManifest's query types
+and examples have no AppManifest field, so export leaves them out.
 
 For file migration without an app-sdk dependency, the plugin SDK CLI offers:
 

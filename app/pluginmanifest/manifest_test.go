@@ -155,14 +155,15 @@ func TestPluginManifestVersionSelection(t *testing.T) {
 	require.NoError(t, manifestio.Write(&native, migrationManifest()))
 	const current = `"apiVersion": "apps.grafana.app/v1alpha1"`
 	require.Equal(t, 1, strings.Count(native.String(), current))
-	for _, apiVersion := range []string{
-		"apps.grafana.app/v99",
-		"app.grafana.app/v1alpha1", // the group before grafana-plugin-sdk-go#2016
-	} {
-		raw := strings.Replace(native.String(), current, `"apiVersion": "`+apiVersion+`"`, 1)
-		_, err := manifestio.Read(strings.NewReader(raw))
-		require.ErrorContains(t, err, `unsupported PluginManifest apiVersion "`+apiVersion+`"`)
-	}
+	// The group before grafana-plugin-sdk-go#2016 is still read.
+	legacy := strings.Replace(native.String(), current, `"apiVersion": "app.grafana.app/v1alpha1"`, 1)
+	loaded, err := manifestio.Read(strings.NewReader(legacy))
+	require.NoError(t, err)
+	require.Equal(t, migrationManifest().ID, loaded.ID)
+	const unknown = "apps.grafana.app/v99"
+	raw := strings.Replace(native.String(), current, `"apiVersion": "`+unknown+`"`, 1)
+	_, err = manifestio.Read(strings.NewReader(raw))
+	require.ErrorContains(t, err, `unsupported PluginManifest apiVersion "`+unknown+`"`)
 }
 
 func TestImportDefaultsPreferredToConcreteVersion(t *testing.T) {

@@ -62,17 +62,19 @@ func ToManifestData(s *wire.AppManifestSpec) (ManifestData, error) {
 				k.ClusterScoped = &sdkmanifest.ClusterScopedKind{UserReadable: kind.UserReadable != nil && *kind.UserReadable}
 			}
 			k.FolderScoped = kind.FolderScoped
-			if kind.Query != nil {
-				vk.Query = &sdkmanifest.Query{Endpoint: kind.Query.Endpoint}
+			// The plugin SDK serves query and health when they are declared:
+			// a legacy declaration with endpoint: false is left out.
+			if kind.Query != nil && endpointEnabled(kind.Query.Endpoint) {
+				vk.Query = &sdkmanifest.Query{}
 			}
-			if kind.Health != nil {
-				vk.Health = &sdkmanifest.Health{Endpoint: kind.Health.Endpoint}
+			if kind.Health != nil && endpointEnabled(kind.Health.Endpoint) {
+				vk.Health = &sdkmanifest.Health{}
 				if kind.Health.Details != nil {
-					var err error
-					vk.Health.Details, err = sdkmanifest.RawSchemaFromMap(maps.Clone(map[string]any(*kind.Health.Details)), "HealthCheckDetails")
+					details, err := sdkmanifest.RawSchemaFromMap(maps.Clone(map[string]any(*kind.Health.Details)), "HealthCheckDetails")
 					if err != nil {
 						return ManifestData{}, fmt.Errorf("health.details for %s: %w", kind.Kind, err)
 					}
+					vk.Health.Details = *details
 				}
 			}
 			if kind.Storage != nil {
@@ -474,19 +476,11 @@ func SpecFromManifestData(data ManifestData) (*wire.AppManifestSpec, error) {
 				FolderScoped:     kind.FolderScoped,
 			}
 			if vk.Query != nil {
-				endpoint := vk.Query.Endpoint
-				if endpoint == nil {
-					endpoint = new(true)
-				}
-				k.Query = &wire.AppManifestManifestVersionKindQuery{Endpoint: endpoint}
+				k.Query = &wire.AppManifestManifestVersionKindQuery{Endpoint: new(true)}
 			}
 			if vk.Health != nil {
-				endpoint := vk.Health.Endpoint
-				if endpoint == nil {
-					endpoint = new(true)
-				}
-				k.Health = &wire.AppManifestManifestVersionKindHealth{Endpoint: endpoint}
-				if vk.Health.Details != nil {
+				k.Health = &wire.AppManifestManifestVersionKindHealth{Endpoint: new(true)}
+				if len(vk.Health.Details) > 0 {
 					details := wire.AppManifestManifestVersionKindSchema(vk.Health.Details.AsOpenAPI3SchemasMap())
 					k.Health.Details = &details
 				}
@@ -781,4 +775,9 @@ func kindPermissionsFromManifestData(in []sdkmanifest.KindPermission) []wire.App
 		out[idx] = perm
 	}
 	return out
+}
+
+// endpointEnabled reports whether a legacy endpoint flag enables its route. Unset means enabled.
+func endpointEnabled(endpoint *bool) bool {
+	return endpoint == nil || *endpoint
 }

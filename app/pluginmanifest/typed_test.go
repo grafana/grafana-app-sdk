@@ -48,7 +48,7 @@ func TestTypedConversion(t *testing.T) {
 	require.NotNil(t, kind.Health)
 	require.True(t, *kind.Health.Endpoint)
 	require.Equal(t, details.AsOpenAPI3SchemasMap(), kind.Health.Details.AsOpenAPI3SchemasMap())
-	require.False(t, *kind.Query.Endpoint)
+	require.Nil(t, kind.Query) // the plugin SDK leaves out a query declared with endpoint: false
 	spec, err := wire.SpecFromManifestData(restored[0])
 	require.NoError(t, err)
 	raw, err := json.Marshal(spec.Versions[1])
