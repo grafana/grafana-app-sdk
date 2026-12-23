@@ -3,6 +3,7 @@ package pluginmanifest
 import (
 	"bytes"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 
@@ -20,37 +21,66 @@ import (
 func FromAppManifests(properties sdkmanifest.PluginManifest, manifests ...app.ManifestData) (sdkmanifest.PluginManifest, error) {
 	readers := make([]io.Reader, 0, len(manifests))
 	for index, manifest := range manifests {
-		if err := manifest.Validate(); err != nil {
-			return sdkmanifest.PluginManifest{}, fmt.Errorf("AppManifest[%d] group %q: %w", index, manifest.Group, err)
-		}
-		spec, err := wire.SpecFromManifestData(manifest)
-		if err != nil {
-			return sdkmanifest.PluginManifest{}, fmt.Errorf("AppManifest[%d] group %q: %w", index, manifest.Group, err)
-		}
-		// Convert kind routes at the adapter boundary without changing the existing
-		// AppManifest generator's field ordering.
-		for i, version := range manifest.Versions {
-			for j, kind := range version.Kinds {
-				if len(kind.Routes) > 0 {
-					paths, err := manifestjson.PathsToMap(kind.Routes)
-					if err != nil {
-						return sdkmanifest.PluginManifest{}, fmt.Errorf("AppManifest[%d] group %q: %w", index, manifest.Group, err)
-					}
-					spec.Versions[i].Kinds[j].Routes = paths
-				}
-			}
-		}
-		raw, err := json.Marshal(struct {
-			APIVersion string                `json:"apiVersion"`
-			Kind       string                `json:"kind"`
-			Spec       *wire.AppManifestSpec `json:"spec"`
-		}{wire.GroupVersion.String(), "AppManifest", spec})
+		raw, err := appManifestDocument(manifest)
 		if err != nil {
 			return sdkmanifest.PluginManifest{}, fmt.Errorf("AppManifest[%d] group %q: %w", index, manifest.Group, err)
 		}
 		readers = append(readers, bytes.NewReader(raw))
 	}
 	return ImportAppManifests(properties, readers...)
+}
+
+// GroupFromAppManifest converts one app-sdk declaration to the v3 API group it
+// declares, as FromAppManifests does for each manifest, without the plugin that
+// owns it: plugin access, roles and the plugin's group naming rules are not
+// checked. A kind's shared properties must agree across its versions, except
+// that a kind is folder scoped when any version is, and admission may be
+// declared by only some versions.
+func GroupFromAppManifest(manifest app.ManifestData) (sdkmanifest.GroupDefinition, error) {
+	if manifest.Group == "" {
+		return sdkmanifest.GroupDefinition{}, errors.New("the AppManifest has no group")
+	}
+	raw, err := appManifestDocument(manifest)
+	if err != nil {
+		return sdkmanifest.GroupDefinition{}, fmt.Errorf("group %q: %w", manifest.Group, err)
+	}
+	var document legacyDocument
+	if err := json.Unmarshal(raw, &document, manifestjson.JSONNumbers); err != nil {
+		return sdkmanifest.GroupDefinition{}, fmt.Errorf("group %q: %w", manifest.Group, err)
+	}
+	data, err := readAppManifest(document)
+	if err != nil {
+		return sdkmanifest.GroupDefinition{}, fmt.Errorf("group %q: %w", manifest.Group, err)
+	}
+	return data.GroupDefinition(), nil
+}
+
+func appManifestDocument(manifest app.ManifestData) ([]byte, error) {
+	if err := manifest.Validate(); err != nil {
+		return nil, err
+	}
+	spec, err := wire.SpecFromManifestData(manifest)
+	if err != nil {
+		return nil, err
+	}
+	// Convert kind routes at the adapter boundary without changing the existing
+	// AppManifest generator's field ordering.
+	for i, version := range manifest.Versions {
+		for j, kind := range version.Kinds {
+			if len(kind.Routes) > 0 {
+				paths, err := manifestjson.PathsToMap(kind.Routes)
+				if err != nil {
+					return nil, err
+				}
+				spec.Versions[i].Kinds[j].Routes = paths
+			}
+		}
+	}
+	return json.Marshal(struct {
+		APIVersion string                `json:"apiVersion"`
+		Kind       string                `json:"kind"`
+		Spec       *wire.AppManifestSpec `json:"spec"`
+	}{wire.GroupVersion.String(), "AppManifest", spec})
 }
 
 // ToAppManifests projects one app-sdk declaration per API group, as ExportAppManifests

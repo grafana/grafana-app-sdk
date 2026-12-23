@@ -165,7 +165,6 @@ func (m *ManifestData) Validate() error {
 		scope        string
 		conversion   bool
 		userReadable bool
-		folderScoped bool
 		version      string
 	}
 	hasPreferredVersion := false
@@ -203,7 +202,6 @@ func (m *ManifestData) Validate() error {
 					scope:        kind.Scope,
 					conversion:   kind.Conversion,
 					userReadable: kind.UserReadable,
-					folderScoped: isFolderScoped(kind.FolderScoped),
 					version:      version.Name,
 				}
 				kinds[kind.Kind] = k
@@ -222,9 +220,6 @@ func (m *ManifestData) Validate() error {
 				}
 				if k.userReadable != kind.UserReadable {
 					errs = multierror.Append(errs, fmt.Errorf("kind '%s' has a different userReadable in versions '%s' and '%s'", kind.Kind, k.version, version.Name))
-				}
-				if k.folderScoped != isFolderScoped(kind.FolderScoped) {
-					errs = multierror.Append(errs, fmt.Errorf("kind '%s' has a different folderScoped in versions '%s' and '%s'", kind.Kind, k.version, version.Name))
 				}
 			}
 		}
@@ -832,12 +827,6 @@ func (m *ManifestVersionKind) InGlobalSearchIndex() bool {
 func (m *ManifestVersionKind) IsProvisionable() bool {
 	return m.Extensions == nil || m.Extensions.Provisioning == nil ||
 		m.Extensions.Provisioning.Enabled == nil || *m.Extensions.Provisioning.Enabled
-}
-
-// isFolderScoped returns the effective folderScoped value for a kind, treating a nil pointer
-// as the default of true (folder-scoped).
-func isFolderScoped(folderScoped *bool) bool {
-	return folderScoped == nil || *folderScoped
 }
 
 // Subresources returns a list of all (stored) subresources for the kind.
