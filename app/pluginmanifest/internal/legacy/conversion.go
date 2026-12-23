@@ -33,6 +33,8 @@ func ToManifestData(s *wire.AppManifestSpec) (ManifestData, error) {
 	}
 	unusedEmbed := maps.Clone(s.Embed)
 	callbacks := make(map[string]bool)
+	folders := make(map[string][]*bool)
+	admission := admissionDeclarations{}
 	// Versions
 	for idx, version := range s.Versions {
 		v := sdkmanifest.VersionDefinition{
@@ -61,7 +63,9 @@ func ToManifestData(s *wire.AppManifestSpec) (ManifestData, error) {
 			if kind.Scope == "Cluster" {
 				k.ClusterScoped = &sdkmanifest.ClusterScopedKind{UserReadable: kind.UserReadable != nil && *kind.UserReadable}
 			}
-			k.FolderScoped = kind.FolderScoped
+			// Folder scope and admission may differ between versions: kindHooks
+			// and folderScope settle them once every version is read.
+			folders[kind.Kind] = append(folders[kind.Kind], kind.FolderScoped)
 			// The plugin SDK serves query and health when they are declared:
 			// a legacy declaration with endpoint: false is left out.
 			if kind.Query != nil && endpointEnabled(kind.Query.Endpoint) {
@@ -97,18 +101,11 @@ func ToManifestData(s *wire.AppManifestSpec) (ManifestData, error) {
 			}
 			callbacks[kind.Kind] = enabled
 			if a := kind.Admission; a != nil {
-				pluginHook := func(ops []wire.AppManifestAdmissionOperation) sdkmanifest.AdmissionHook {
-					h := sdkmanifest.AdmissionHook{Default: &sdkmanifest.HookHandler{Engine: "plugin"}}
-					for _, op := range ops {
-						h.Operations = append(h.Operations, sdkmanifest.AdmissionOperation(op))
-					}
-					return h
-				}
 				if a.Validation != nil && len(a.Validation.Operations) > 0 {
-					k.Hooks.Validation = []sdkmanifest.AdmissionHook{pluginHook(a.Validation.Operations)}
+					admission.add(kind.Kind, "validation", version.Name, a.Validation.Operations)
 				}
 				if a.Mutation != nil && len(a.Mutation.Operations) > 0 {
-					k.Hooks.Mutation = new(pluginHook(a.Mutation.Operations))
+					admission.add(kind.Kind, "mutation", version.Name, a.Mutation.Operations)
 				}
 			}
 			// PrinterColumns
@@ -313,6 +310,15 @@ func ToManifestData(s *wire.AppManifestSpec) (ManifestData, error) {
 	if len(unusedEmbed) > 0 {
 		return ManifestData{}, fmt.Errorf("embed configuration references unknown resource %q", slices.Sorted(maps.Keys(unusedEmbed))[0])
 	}
+	for name, kind := range data.Kinds {
+		kind.FolderScoped = folderScope(kind, folders[name])
+		hooks, err := admission.hooks(name, kind)
+		if err != nil {
+			return ManifestData{}, err
+		}
+		kind.Hooks.Validation, kind.Hooks.Mutation = hooks.Validation, hooks.Mutation
+		data.Kinds[name] = kind
+	}
 	if s.PreferredVersion != nil {
 		data.PreferredVersion = *s.PreferredVersion
 	} else {
@@ -416,7 +422,15 @@ func SpecFromManifestData(data ManifestData) (*wire.AppManifestSpec, error) {
 	for name, kind := range data.Kinds {
 		h := kind.Hooks
 		legacy := func(a sdkmanifest.AdmissionHook) bool {
-			return a.Default != nil && a.Default.Engine == "plugin" && len(a.Versions) == 0
+			if a.Default != nil {
+				return a.Default.Engine == "plugin" && len(a.Versions) == 0
+			}
+			for _, handler := range a.Versions {
+				if handler.Engine != "plugin" {
+					return false
+				}
+			}
+			return len(a.Versions) > 0
 		}
 		if h.Mutation != nil && !legacy(*h.Mutation) || len(h.Validation) > 1 || len(h.Validation) == 1 && !legacy(h.Validation[0]) {
 			return nil, fmt.Errorf("legacy AppManifest cannot represent %s admission hooks", name)
@@ -497,7 +511,10 @@ func SpecFromManifestData(data ManifestData) (*wire.AppManifestSpec, error) {
 				k.Plural = new(kind.Resource)
 				k.Resource = &kind.Resource
 			}
-			if h := kind.Hooks; h.Mutation != nil || len(h.Validation) > 0 {
+			h := kind.Hooks
+			mutates := h.Mutation != nil && hookServes(*h.Mutation, version.Name)
+			validates := len(h.Validation) > 0 && hookServes(h.Validation[0], version.Name)
+			if mutates || validates {
 				k.Admission = &wire.AppManifestAdmissionCapabilities{}
 				operations := func(h sdkmanifest.AdmissionHook) []wire.AppManifestAdmissionOperation {
 					ops := make([]wire.AppManifestAdmissionOperation, 0, len(h.Operations))
@@ -506,10 +523,10 @@ func SpecFromManifestData(data ManifestData) (*wire.AppManifestSpec, error) {
 					}
 					return ops
 				}
-				if h.Mutation != nil {
+				if mutates {
 					k.Admission.Mutation = &wire.AppManifestMutationCapability{Operations: operations(*h.Mutation)}
 				}
-				if len(h.Validation) > 0 {
+				if validates {
 					k.Admission.Validation = &wire.AppManifestValidationCapability{Operations: operations(h.Validation[0])}
 				}
 			}

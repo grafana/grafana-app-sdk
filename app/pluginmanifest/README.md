@@ -7,6 +7,19 @@ PluginManifests. New plugins should declare native PluginManifests.
 - `FromAppManifests(properties, manifests...)` accepts app-sdk `app.ManifestData` values.
 - `ExportAppManifests(manifest)` returns one versioned JSON document per API group.
 - `ToAppManifests(manifest)` returns one app-sdk `app.ManifestData` per API group.
+- `GroupFromAppManifest(manifest)` converts one `app.ManifestData` to the v3 API group it
+  declares, without a plugin: a host that serves API groups uses it in place of
+  `FromAppManifests`.
+- `AccessFromAppManifest(manifest)` returns the access one `app.ManifestData` requests and the
+  roles it declares, as `FromAppManifests` imports them. Merge them across a plugin's manifests
+  with `MergeAccess` and `MergeRoles`.
+
+A kind without a resource gets its lowercased plural, as decoding an AppManifest gives it, so
+an `app.ManifestData` built in code converts too. A kind's resource, scope, capabilities and
+conversion must agree across its versions. Two
+properties may differ: a kind is folder scoped when any version is (an unset value counts as
+folder scoped), and admission may be declared by only some versions, which then name the
+versions the plugin admits. Admission operations must agree where they are declared.
 
 Both documents use the `apps.grafana.app` API group. A PluginManifest is
 `apps.grafana.app/v1alpha1` and an AppManifest `apps.grafana.app/v1alpha2`. The plugin
