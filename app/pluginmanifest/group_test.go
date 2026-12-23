@@ -112,3 +112,62 @@ func TestPerVersionAdmissionRoundTrip(t *testing.T) {
 	require.Equal(t, manifest, restored)
 	require.Equal(t, map[string]sdkmanifest.HookHandler{"v2": {Engine: "plugin"}}, restored.APIs[1].Kinds["Widget"].Hooks.Validation[0].Versions)
 }
+
+// A manifest built in code, or converted from a document written before
+// Resource was required, has no resource, as decoding one would fill in.
+func TestGroupFromAppManifestDefaultsResource(t *testing.T) {
+	noResource := widget(func(k *app.ManifestVersionKind) { k.Resource = "" })
+	m := widgetManifest(noResource, noResource)
+	group, err := pluginmanifest.GroupFromAppManifest(m)
+	require.NoError(t, err)
+	require.Equal(t, "widgets", group.Kinds["Widget"].Resource)
+	require.Empty(t, m.Versions[0].Kinds[0].Resource, "the input is not changed")
+
+	properties := pluginmanifest.WithSettings(sdkmanifest.PluginManifest{ID: "widgets-app"})
+	m.Group = "widgets.ext.grafana.app"
+	pm, err := pluginmanifest.FromAppManifests(properties, m)
+	require.NoError(t, err)
+	require.Equal(t, "widgets", pm.APIs[len(pm.APIs)-1].Kinds["Widget"].Resource)
+}
+
+func TestAccessFromAppManifest(t *testing.T) {
+	m := widgetManifest(widget(nil), widget(nil))
+	m.ExtraPermissions = &app.Permissions{
+		AccessKinds:          []app.KindPermission{{Group: "folder.grafana.app", Resource: "folders", Actions: []app.KindPermissionAction{"get"}}},
+		DelegatedAccessKinds: []app.KindPermission{{Group: "dashboard.grafana.app", Resource: "dashboards", Actions: []app.KindPermissionAction{"list"}}},
+	}
+	m.Roles = map[string]app.ManifestRole{"reader": {Title: "Reader", Kinds: []app.ManifestRoleKind{{Kind: "Widget", Verbs: []string{"get", "list"}}}}}
+	m.RoleBindings = &app.ManifestRoleBindings{Viewer: []string{"reader"}}
+
+	access, roles, err := pluginmanifest.AccessFromAppManifest(m)
+	require.NoError(t, err)
+	require.Equal(t, sdkmanifest.PluginAccess{
+		Kinds:     []sdkmanifest.KindPermission{{Group: "folder.grafana.app", Resource: "folders", Actions: []sdkmanifest.KindPermissionAction{"get"}}},
+		Delegated: []sdkmanifest.KindPermission{{Group: "dashboard.grafana.app", Resource: "dashboards", Actions: []sdkmanifest.KindPermissionAction{"list"}}},
+	}, access)
+	require.Equal(t, []sdkmanifest.RoleKind{{Group: "widgets.example.com", Kind: "Widget", Verbs: []string{"get", "list"}}}, roles.Declare["reader"].Kinds,
+		"a role's kinds are in the declaration's group")
+	require.Equal(t, []string{"reader"}, roles.Bindings.Viewer)
+
+	t.Run("an API that cannot be converted still yields its access", func(t *testing.T) {
+		broken := m
+		broken.PreferredVersion = "v1"
+		// A kind needs a plural.
+		broken.Versions = []app.ManifestVersion{{Name: "v1", Served: true, Kinds: []app.ManifestVersionKind{{Kind: "Widget"}}}}
+		_, err := pluginmanifest.GroupFromAppManifest(broken)
+		require.Error(t, err)
+		access, _, err := pluginmanifest.AccessFromAppManifest(broken)
+		require.NoError(t, err)
+		require.Len(t, access.Kinds, 1)
+	})
+
+	t.Run("role routes are refused", func(t *testing.T) {
+		_, _, err := pluginmanifest.AccessFromAppManifest(app.ManifestData{Group: "widgets.example.com", Roles: map[string]app.ManifestRole{"r": {Routes: []string{"ping"}}}})
+		require.ErrorContains(t, err, "routes")
+	})
+
+	t.Run("additional bindings are refused", func(t *testing.T) {
+		_, _, err := pluginmanifest.AccessFromAppManifest(app.ManifestData{Group: "widgets.example.com", RoleBindings: &app.ManifestRoleBindings{Additional: map[string][]string{"x": {"r"}}}})
+		require.ErrorContains(t, err, "additional")
+	})
+}

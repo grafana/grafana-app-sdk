@@ -8,8 +8,59 @@ import (
 
 	sdkmanifest "github.com/grafana/grafana-plugin-sdk-go/v3/manifest"
 
+	"github.com/grafana/grafana-app-sdk/app"
 	"github.com/grafana/grafana-app-sdk/app/pluginmanifest/internal/legacy"
 )
+
+// AccessFromAppManifest returns the access one app-sdk declaration requests and
+// the roles it declares, as FromAppManifests imports them into the plugin that
+// owns it. Merge them across a plugin's declarations with sdkmanifest.MergeAccess
+// and sdkmanifest.MergeRoles. A role's kinds are in the declaration's group.
+// Role routes and additional role bindings have no PluginManifest equivalent,
+// so they are an error rather than dropped. Unlike GroupFromAppManifest, it
+// does not check the declaration's API, so one whose group cannot be converted
+// still yields its access.
+func AccessFromAppManifest(manifest app.ManifestData) (sdkmanifest.PluginAccess, sdkmanifest.PluginRoles, error) {
+	data := legacy.ManifestData{Group: manifest.Group}
+	if p := manifest.ExtraPermissions; p != nil {
+		data.ExtraPermissions = &legacy.Permissions{AccessKinds: kindPermissions(p.AccessKinds), DelegatedAccessKinds: kindPermissions(p.DelegatedAccessKinds)}
+	}
+	if b := manifest.RoleBindings; b != nil {
+		data.RoleBindings = &legacy.RoleBindings{
+			Viewer: slices.Clone(b.Viewer), Editor: slices.Clone(b.Editor), Admin: slices.Clone(b.Admin), Additional: maps.Clone(b.Additional),
+		}
+	}
+	if manifest.Roles != nil {
+		data.Roles = make(map[string]legacy.ManifestRole, len(manifest.Roles))
+	}
+	for name, role := range manifest.Roles {
+		converted := legacy.ManifestRole{Title: role.Title, Description: role.Description, Routes: slices.Clone(role.Routes)}
+		for _, kind := range role.Kinds {
+			converted.Kinds = append(converted.Kinds, legacy.ManifestRoleKind{Kind: kind.Kind, Verbs: slices.Clone(kind.Verbs), PermissionSet: kind.PermissionSet})
+		}
+		data.Roles[name] = converted
+	}
+	roles, err := legacyRoles(data)
+	if err != nil {
+		return sdkmanifest.PluginAccess{}, sdkmanifest.PluginRoles{}, fmt.Errorf("group %q: %w", manifest.Group, err)
+	}
+	return legacyAccess(data), roles, nil
+}
+
+func kindPermissions(grants []app.KindPermission) []sdkmanifest.KindPermission {
+	if len(grants) == 0 {
+		return nil
+	}
+	out := make([]sdkmanifest.KindPermission, 0, len(grants))
+	for _, grant := range grants {
+		p := sdkmanifest.KindPermission{Group: grant.Group, Resource: grant.Resource}
+		for _, action := range grant.Actions {
+			p.Actions = append(p.Actions, sdkmanifest.KindPermissionAction(action))
+		}
+		out = append(out, p)
+	}
+	return out
+}
 
 func legacyAccess(data legacy.ManifestData) sdkmanifest.PluginAccess {
 	if data.ExtraPermissions == nil {

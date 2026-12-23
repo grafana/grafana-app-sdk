@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
+	"strings"
 
 	"github.com/grafana/grafana-app-sdk/app/internal/manifestjson"
 
@@ -56,6 +58,7 @@ func GroupFromAppManifest(manifest app.ManifestData) (sdkmanifest.GroupDefinitio
 }
 
 func appManifestDocument(manifest app.ManifestData) ([]byte, error) {
+	manifest = withDefaultResources(manifest)
 	if err := manifest.Validate(); err != nil {
 		return nil, err
 	}
@@ -109,4 +112,22 @@ func ToAppManifests(manifest sdkmanifest.PluginManifest) ([]app.ManifestData, er
 		result = append(result, data)
 	}
 	return result, nil
+}
+
+// withDefaultResources fills in Resource with the lowercased Plural for every
+// kind that has none, as decoding an AppManifest does, so a manifest built in
+// code or converted from a document written before Resource was required
+// converts too. It copies what it changes.
+func withDefaultResources(manifest app.ManifestData) app.ManifestData {
+	manifest.Versions = slices.Clone(manifest.Versions)
+	for i := range manifest.Versions {
+		kinds := slices.Clone(manifest.Versions[i].Kinds)
+		for j := range kinds {
+			if kinds[j].Resource == "" {
+				kinds[j].Resource = strings.ToLower(kinds[j].Plural)
+			}
+		}
+		manifest.Versions[i].Kinds = kinds
+	}
+	return manifest
 }
