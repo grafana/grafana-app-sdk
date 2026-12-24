@@ -32,7 +32,7 @@ func ToManifestData(s *wire.AppManifestSpec) (ManifestData, error) {
 		Versions:       make([]sdkmanifest.VersionDefinition, len(s.Versions)),
 	}
 	unusedEmbed := maps.Clone(s.Embed)
-	callbacks := make(map[string]bool)
+	conversions := conversionDeclarations{}
 	folders := make(map[string][]*bool)
 	admission := admissionDeclarations{}
 	// Versions
@@ -63,8 +63,8 @@ func ToManifestData(s *wire.AppManifestSpec) (ManifestData, error) {
 			if kind.Scope == "Cluster" {
 				k.ClusterScoped = &sdkmanifest.ClusterScopedKind{UserReadable: kind.UserReadable != nil && *kind.UserReadable}
 			}
-			// Folder scope and admission may differ between versions: kindHooks
-			// and folderScope settle them once every version is read.
+			// Folder scope, conversion and admission may differ between versions:
+			// folderScope and the declarations settle them once every version is read.
 			folders[kind.Kind] = append(folders[kind.Kind], kind.FolderScoped)
 			// The plugin SDK serves query and health when they are declared:
 			// a legacy declaration with endpoint: false is left out.
@@ -92,14 +92,7 @@ func ToManifestData(s *wire.AppManifestSpec) (ManifestData, error) {
 			if kind.Resource != nil {
 				k.Resource = *kind.Resource
 			}
-			enabled := kind.Conversion != nil && *kind.Conversion
-			if previous, exists := callbacks[kind.Kind]; exists && previous != enabled {
-				return ManifestData{}, fmt.Errorf("kind %s conversion does not match across versions", kind.Kind)
-			}
-			if enabled {
-				k.Hooks.Conversions = []sdkmanifest.ObjectConversion{{Engine: "plugin"}}
-			}
-			callbacks[kind.Kind] = enabled
+			conversions.add(kind.Kind, version.Name, kind.Conversion != nil && *kind.Conversion)
 			if a := kind.Admission; a != nil {
 				if a.Validation != nil && len(a.Validation.Operations) > 0 {
 					admission.add(kind.Kind, "validation", version.Name, a.Validation.Operations)
@@ -312,11 +305,9 @@ func ToManifestData(s *wire.AppManifestSpec) (ManifestData, error) {
 	}
 	for name, kind := range data.Kinds {
 		kind.FolderScoped = folderScope(kind, folders[name])
-		hooks, err := admission.hooks(name, kind)
-		if err != nil {
-			return ManifestData{}, err
-		}
+		hooks := admission.hooks(name, kind)
 		kind.Hooks.Validation, kind.Hooks.Mutation = hooks.Validation, hooks.Mutation
+		kind.Hooks.Conversions = conversions.hooks(name)
 		data.Kinds[name] = kind
 	}
 	if s.PreferredVersion != nil {

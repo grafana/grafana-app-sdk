@@ -151,12 +151,29 @@ func (m *ManifestData) IsEmpty() bool {
 	return m.AppName == "" && m.Group == "" && len(m.Versions) == 0 && len(m.Embed) == 0 && m.PreferredVersion == "" && m.ExtraPermissions == nil && m.Operator == nil
 }
 
-// Validate validates the ManifestData to ensure that the kind data across all Versions is consistent
-//
-//nolint:gocognit,funlen,gocyclo
+// Validate validates the ManifestData to ensure that the kind data across all Versions is consistent.
+// A kind whose plural, resource, scope, conversion or userReadable differs across its versions is an
+// error; ValidateAllowingKindDifferences returns those differences apart from the other errors.
 func (m *ManifestData) Validate() error {
-	if err := m.validateVersionRewrites(); err != nil {
+	differences, err := m.validate()
+	if differences == nil {
 		return err
+	}
+	return multierror.Append(differences, err).ErrorOrNil()
+}
+
+// ValidateAllowingKindDifferences validates the ManifestData as Validate does, except that it returns a
+// kind's properties that differ across its versions (plural, resource, scope, conversion or
+// userReadable) as differences rather than as part of err. An app that loads its manifest at startup
+// logs the differences instead of failing; code generation should call Validate so that they are errors.
+func (m *ManifestData) ValidateAllowingKindDifferences() (differences error, err error) {
+	return m.validate()
+}
+
+//nolint:gocognit,funlen,gocyclo
+func (m *ManifestData) validate() (differences error, err error) {
+	if err := m.validateVersionRewrites(); err != nil {
+		return nil, err
 	}
 	type kindData struct {
 		kind         string
@@ -168,7 +185,8 @@ func (m *ManifestData) Validate() error {
 		version      string
 	}
 	hasPreferredVersion := false
-	var errs error
+	// diffs holds the kind properties that differ across versions.
+	var errs, diffs *multierror.Error
 	kinds := make(map[string]kindData)
 	for _, version := range m.Versions {
 		namespacedRoutes := make(map[string]struct{})
@@ -207,19 +225,19 @@ func (m *ManifestData) Validate() error {
 				kinds[kind.Kind] = k
 			} else {
 				if k.plural != kind.Plural {
-					errs = multierror.Append(errs, fmt.Errorf("kind '%s' has a different plural in versions '%s' and '%s'", kind.Kind, k.version, version.Name))
+					diffs = multierror.Append(diffs, fmt.Errorf("kind '%s' has a different plural in versions '%s' and '%s'", kind.Kind, k.version, version.Name))
 				}
 				if k.resource != kind.Resource {
-					errs = multierror.Append(errs, fmt.Errorf("kind '%s' has a different resource in versions '%s' and '%s'", kind.Kind, k.version, version.Name))
+					diffs = multierror.Append(diffs, fmt.Errorf("kind '%s' has a different resource in versions '%s' and '%s'", kind.Kind, k.version, version.Name))
 				}
 				if k.scope != kind.Scope {
-					errs = multierror.Append(errs, fmt.Errorf("kind '%s' has a different scope in versions '%s' and '%s'", kind.Kind, k.version, version.Name))
+					diffs = multierror.Append(diffs, fmt.Errorf("kind '%s' has a different scope in versions '%s' and '%s'", kind.Kind, k.version, version.Name))
 				}
 				if k.conversion != kind.Conversion {
-					errs = multierror.Append(errs, fmt.Errorf("kind '%s' conversion does not match in versions '%s' and '%s'", kind.Kind, k.version, version.Name))
+					diffs = multierror.Append(diffs, fmt.Errorf("kind '%s' conversion does not match in versions '%s' and '%s'", kind.Kind, k.version, version.Name))
 				}
 				if k.userReadable != kind.UserReadable {
-					errs = multierror.Append(errs, fmt.Errorf("kind '%s' has a different userReadable in versions '%s' and '%s'", kind.Kind, k.version, version.Name))
+					diffs = multierror.Append(diffs, fmt.Errorf("kind '%s' has a different userReadable in versions '%s' and '%s'", kind.Kind, k.version, version.Name))
 				}
 			}
 		}
@@ -283,7 +301,8 @@ func (m *ManifestData) Validate() error {
 	if !hasPreferredVersion && m.PreferredVersion != "" {
 		errs = multierror.Append(errs, fmt.Errorf("unknown preferred version: %q", m.PreferredVersion))
 	}
-	return multierror.Append(errs, m.validateKindRoutes(), m.validateRoles(), m.validateEmbed()).ErrorOrNil()
+	errs = multierror.Append(errs, m.validateKindRoutes(), m.validateRoles(), m.validateEmbed())
+	return diffs.ErrorOrNil(), errs.ErrorOrNil()
 }
 
 func (m *ManifestData) validateKindRoutes() error {

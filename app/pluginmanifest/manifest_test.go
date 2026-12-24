@@ -316,13 +316,17 @@ func TestLegacyKindConversions(t *testing.T) {
 	_, err = appcompat.ExportAppManifests(manifest)
 	require.ErrorContains(t, err, "without a plugin default")
 
-	for invalid, message := range map[string]string{
-		strings.Replace(input, "Cluster", "Namespaced", 1): "shared properties",
-		strings.Replace(input, "true", "false", 1):         "conversion does not match",
-	} {
-		_, err = appcompat.ImportAppManifests(props, strings.NewReader(invalid))
-		require.ErrorContains(t, err, message)
-	}
+	// Shared properties that differ across versions are logged, not an error, so an
+	// app loading its manifest at startup still runs: the first version's are kept,
+	// and conversion is on when any version declares it.
+	mixed, err := appcompat.ImportAppManifests(props, strings.NewReader(strings.Replace(input, "Cluster", "Namespaced", 1)))
+	require.NoError(t, err)
+	widget = mixed.APIs[1].Kinds["Widget"]
+	require.Nil(t, widget.ClusterScoped)
+	require.Len(t, widget.Versions, 2)
+	mixed, err = appcompat.ImportAppManifests(props, strings.NewReader(strings.Replace(input, "true", "false", 1)))
+	require.NoError(t, err)
+	require.Equal(t, []sdkmanifest.ObjectConversion{{Engine: "plugin"}}, mixed.APIs[1].Kinds["Widget"].Hooks.Conversions)
 	duplicate := strings.Replace(input, `"kinds":[`, `"kinds":[{"kind":"Widget","scope":"Cluster","conversion":true},`, 1)
 	_, err = appcompat.ImportAppManifests(props, strings.NewReader(duplicate))
 	require.ErrorContains(t, err, "duplicate kind")

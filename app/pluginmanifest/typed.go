@@ -15,6 +15,7 @@ import (
 
 	"github.com/grafana/grafana-app-sdk/app"
 	wire "github.com/grafana/grafana-app-sdk/app/appmanifest/v1alpha2"
+	"github.com/grafana/grafana-app-sdk/logging"
 )
 
 // FromAppManifests appends app-sdk declarations to caller-supplied plugin properties.
@@ -35,9 +36,10 @@ func FromAppManifests(properties sdkmanifest.PluginManifest, manifests ...app.Ma
 // GroupFromAppManifest converts one app-sdk declaration to the v3 API group it
 // declares, as FromAppManifests does for each manifest, without the plugin that
 // owns it: plugin access, roles and the plugin's group naming rules are not
-// checked. A kind's shared properties must agree across its versions, except
-// that a kind is folder scoped when any version is, and admission may be
-// declared by only some versions.
+// checked. A v3 kind has one set of shared properties for all its versions; when
+// an AppManifest's versions disagree, the conversion logs a warning rather than
+// failing. A kind is folder scoped, converts, and admits an operation when any
+// version declares it; its other shared properties come from its first version.
 func GroupFromAppManifest(manifest app.ManifestData) (sdkmanifest.GroupDefinition, error) {
 	if manifest.Group == "" {
 		return sdkmanifest.GroupDefinition{}, errors.New("the AppManifest has no group")
@@ -59,8 +61,14 @@ func GroupFromAppManifest(manifest app.ManifestData) (sdkmanifest.GroupDefinitio
 
 func appManifestDocument(manifest app.ManifestData) ([]byte, error) {
 	manifest = withDefaultResources(manifest)
-	if err := manifest.Validate(); err != nil {
+	// A kind whose properties differ across versions is logged rather than refused, so an app
+	// loading its manifest at startup still runs; the conversion settles each difference.
+	differences, err := manifest.ValidateAllowingKindDifferences()
+	if err != nil {
 		return nil, err
+	}
+	if differences != nil {
+		logging.DefaultLogger.Warn("AppManifest kind properties differ across versions", "group", manifest.Group, "error", differences)
 	}
 	spec, err := wire.SpecFromManifestData(manifest)
 	if err != nil {
