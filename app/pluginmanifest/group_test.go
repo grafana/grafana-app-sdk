@@ -88,13 +88,27 @@ func TestGroupFromAppManifestAdmission(t *testing.T) {
 	require.Equal(t, []sdkmanifest.AdmissionHook{{Operations: []sdkmanifest.AdmissionOperation{"CREATE"}, Versions: map[string]sdkmanifest.HookHandler{"v2": plugin}}}, hooks.Validation)
 	require.Equal(t, &sdkmanifest.AdmissionHook{Operations: []sdkmanifest.AdmissionOperation{"UPDATE"}, Versions: map[string]sdkmanifest.HookHandler{"v3": plugin}}, hooks.Mutation)
 
-	_, err = pluginmanifest.GroupFromAppManifest(widgetManifest(widget(validates(app.AdmissionOperationCreate)), widget(validates(app.AdmissionOperationUpdate))))
-	require.ErrorContains(t, err, "validation operations differ across versions")
+	// Operations that differ across versions are logged, not an error: the hook admits all of them.
+	group, err = pluginmanifest.GroupFromAppManifest(widgetManifest(widget(validates(app.AdmissionOperationCreate)), widget(validates(app.AdmissionOperationUpdate, app.AdmissionOperationCreate))))
+	require.NoError(t, err)
+	require.Equal(t, []sdkmanifest.AdmissionOperation{"CREATE", "UPDATE"}, group.Kinds["Widget"].Hooks.Validation[0].Operations)
+	group, err = pluginmanifest.GroupFromAppManifest(widgetManifest(widget(validates(app.AdmissionOperationCreate)), widget(validates(app.AdmissionOperationAny))))
+	require.NoError(t, err)
+	require.Equal(t, []sdkmanifest.AdmissionOperation{"*"}, group.Kinds["Widget"].Hooks.Validation[0].Operations)
 }
 
-func TestGroupFromAppManifestRefusesSharedDifferences(t *testing.T) {
-	_, err := pluginmanifest.GroupFromAppManifest(widgetManifest(widget(nil), widget(func(k *app.ManifestVersionKind) { k.Scope = "Cluster" })))
-	require.ErrorContains(t, err, "different scope")
+// Shared properties that differ across versions are logged, not an error, so an app loading its
+// manifest at startup still runs: the first version's are kept, and conversion is on if any
+// version declares it.
+func TestGroupFromAppManifestAllowsSharedDifferences(t *testing.T) {
+	group, err := pluginmanifest.GroupFromAppManifest(widgetManifest(widget(nil), widget(func(k *app.ManifestVersionKind) { k.Scope = "Cluster" })))
+	require.NoError(t, err)
+	require.Nil(t, group.Kinds["Widget"].ClusterScoped)
+	require.Len(t, group.Kinds["Widget"].Versions, 2)
+
+	group, err = pluginmanifest.GroupFromAppManifest(widgetManifest(widget(nil), widget(func(k *app.ManifestVersionKind) { k.Conversion = true })))
+	require.NoError(t, err)
+	require.Equal(t, []sdkmanifest.ObjectConversion{{Engine: "plugin"}}, group.Kinds["Widget"].Hooks.Conversions)
 }
 
 // Per-version admission survives export to an AppManifest and import back.

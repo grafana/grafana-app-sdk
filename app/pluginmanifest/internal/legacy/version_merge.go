@@ -9,6 +9,7 @@ import (
 	sdkmanifest "github.com/grafana/grafana-plugin-sdk-go/v3/manifest"
 
 	wire "github.com/grafana/grafana-app-sdk/app/appmanifest/v1alpha2"
+	"github.com/grafana/grafana-app-sdk/logging"
 )
 
 // folderScope settles a kind's folder scope from what each of its versions
@@ -49,9 +50,11 @@ func (a admissionDeclarations) add(kind, hook, version string, ops []wire.AppMan
 
 // hooks returns the plugin admission hooks of a kind. A version may leave
 // admission out: the hook then names the versions the plugin admits instead
-// of a default. Versions that declare a hook must declare the same operations,
-// because a v3 hook has one list of operations for all its versions.
-func (a admissionDeclarations) hooks(name string, kind sdkmanifest.KindDefinition) (sdkmanifest.KindHooks, error) {
+// of a default. A v3 hook has one list of operations for all its versions, so
+// when the versions that declare a hook list different operations, hooks logs
+// a warning and admits every operation any of them lists, rather than failing:
+// an app that loads its manifest at startup would otherwise never start.
+func (a admissionDeclarations) hooks(name string, kind sdkmanifest.KindDefinition) sdkmanifest.KindHooks {
 	var hooks sdkmanifest.KindHooks
 	for _, hook := range []string{"validation", "mutation"} {
 		declared := a[name][hook]
@@ -60,10 +63,12 @@ func (a admissionDeclarations) hooks(name string, kind sdkmanifest.KindDefinitio
 		}
 		versions := slices.Sorted(maps.Keys(declared))
 		ops := declared[versions[0]]
-		for _, version := range versions[1:] {
-			if !slices.Equal(declared[version], ops) {
-				return sdkmanifest.KindHooks{}, fmt.Errorf("kind %s %s operations differ across versions", name, hook)
-			}
+		if slices.ContainsFunc(versions[1:], func(version string) bool { return !slices.Equal(declared[version], ops) }) {
+			ops = unionOperations(declared, versions)
+			logging.DefaultLogger.Warn(fmt.Sprintf("kind %s %s operations differ across versions; admitting all of them", name, hook),
+				"kind", name,
+				"hook", hook,
+				"operations", ops)
 		}
 		h := sdkmanifest.AdmissionHook{Operations: ops}
 		if len(declared) == len(kind.Versions) {
@@ -80,7 +85,60 @@ func (a admissionDeclarations) hooks(name string, kind sdkmanifest.KindDefinitio
 			hooks.Mutation = &h
 		}
 	}
-	return hooks, nil
+	return hooks
+}
+
+// unionOperations returns every operation the versions declare, in the order
+// they are first declared, or only "*" when any version admits every operation.
+func unionOperations(declared map[string][]sdkmanifest.AdmissionOperation, versions []string) []sdkmanifest.AdmissionOperation {
+	var ops []sdkmanifest.AdmissionOperation
+	for _, version := range versions {
+		for _, op := range declared[version] {
+			if op == sdkmanifest.AdmissionOperationAny {
+				return []sdkmanifest.AdmissionOperation{sdkmanifest.AdmissionOperationAny}
+			}
+			if !slices.Contains(ops, op) {
+				ops = append(ops, op)
+			}
+		}
+	}
+	return ops
+}
+
+// conversionDeclarations holds whether each version of a kind declares
+// conversion, by kind, then version.
+type conversionDeclarations map[string]map[string]bool
+
+func (c conversionDeclarations) add(kind, version string, enabled bool) {
+	if c[kind] == nil {
+		c[kind] = make(map[string]bool)
+	}
+	c[kind][version] = enabled
+}
+
+// hooks returns the plugin conversion of a kind. A legacy AppManifest declares
+// conversion on each version, but a v3 kind converts all its versions or none:
+// when only some versions declare it, hooks logs a warning and converts them
+// all, rather than failing, so that the versions that declared it still convert.
+func (c conversionDeclarations) hooks(name string) []sdkmanifest.ObjectConversion {
+	var enabled, disabled []string
+	for _, version := range slices.Sorted(maps.Keys(c[name])) {
+		if c[name][version] {
+			enabled = append(enabled, version)
+		} else {
+			disabled = append(disabled, version)
+		}
+	}
+	if len(enabled) == 0 {
+		return nil
+	}
+	if len(disabled) > 0 {
+		logging.DefaultLogger.Warn(fmt.Sprintf("kind %s conversion does not match across versions; converting all versions", name),
+			"kind", name,
+			"conversion", enabled,
+			"noConversion", disabled)
+	}
+	return []sdkmanifest.ObjectConversion{{Engine: "plugin"}}
 }
 
 // hookServes reports whether a plugin hook admits objects of a version.

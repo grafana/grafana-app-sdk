@@ -434,7 +434,7 @@ func SpecFromManifestData(data app.ManifestData) (*AppManifestSpec, error) {
 	}
 	// Versions. A rewrite alias is valid only against its sibling versions.
 	if slices.ContainsFunc(data.Versions, func(v app.ManifestVersion) bool { return v.Rewrite != "" }) {
-		if err := data.Validate(); err != nil {
+		if _, err := data.ValidateAllowingKindDifferences(); err != nil {
 			return nil, err
 		}
 	}
