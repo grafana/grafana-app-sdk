@@ -40,6 +40,11 @@ func FromAppManifests(properties sdkmanifest.PluginManifest, manifests ...app.Ma
 // an AppManifest's versions disagree, the conversion logs a warning rather than
 // failing. A kind is folder scoped, converts, and admits an operation when any
 // version declares it; its other shared properties come from its first version.
+//
+// Unlike FromAppManifests, a custom route needs no operationId: the group is
+// served, not published as a PluginManifest. A kind version without a schema
+// has none, and a manifest that serves no version converts to a group that
+// serves none, without a preferred version.
 func GroupFromAppManifest(manifest app.ManifestData) (sdkmanifest.GroupDefinition, error) {
 	if manifest.Group == "" {
 		return sdkmanifest.GroupDefinition{}, errors.New("the AppManifest has no group")
@@ -53,6 +58,9 @@ func GroupFromAppManifest(manifest app.ManifestData) (sdkmanifest.GroupDefinitio
 		return sdkmanifest.GroupDefinition{}, fmt.Errorf("group %q: %w", manifest.Group, err)
 	}
 	data, err := readAppManifest(document)
+	if err == nil {
+		err = data.ValidateGroup()
+	}
 	if err != nil {
 		return sdkmanifest.GroupDefinition{}, fmt.Errorf("group %q: %w", manifest.Group, err)
 	}
@@ -61,6 +69,11 @@ func GroupFromAppManifest(manifest app.ManifestData) (sdkmanifest.GroupDefinitio
 
 func appManifestDocument(manifest app.ManifestData) ([]byte, error) {
 	manifest = withDefaultResources(manifest)
+	if !slices.ContainsFunc(manifest.Versions, func(v app.ManifestVersion) bool { return v.Served }) {
+		// Nothing is served, so nothing is preferred. The manifest still
+		// converts, to a group a caller can see serves nothing.
+		manifest.PreferredVersion = ""
+	}
 	// A kind whose properties differ across versions is logged rather than refused, so an app
 	// loading its manifest at startup still runs; the conversion settles each difference.
 	differences, err := manifest.ValidateAllowingKindDifferences()

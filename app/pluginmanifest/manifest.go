@@ -46,6 +46,9 @@ func ImportAppManifests(m sdkmanifest.PluginManifest, readers ...io.Reader) (sdk
 			return sdkmanifest.PluginManifest{}, fmt.Errorf("AppManifest[%d]: %w", i, err)
 		}
 		api, err := readAppManifest(document)
+		if err == nil {
+			err = api.Validate()
+		}
 		if err != nil {
 			return sdkmanifest.PluginManifest{}, fmt.Errorf("AppManifest[%d]: %w", i, err)
 		}
@@ -116,11 +119,7 @@ func readAppManifest(group legacyDocument) (legacy.ManifestData, error) {
 		if err := json.Unmarshal(data, &spec, manifestjson.JSONNumbers, json.RejectUnknownMembers(true)); err != nil {
 			return legacy.ManifestData{}, err
 		}
-		converted, err := legacy.ToManifestData(&spec)
-		if err != nil {
-			return legacy.ManifestData{}, err
-		}
-		return converted, converted.Validate()
+		return legacy.ToManifestData(&spec)
 	default:
 		return legacy.ManifestData{}, fmt.Errorf("unsupported AppManifest apiVersion %q", group.APIVersion)
 	}

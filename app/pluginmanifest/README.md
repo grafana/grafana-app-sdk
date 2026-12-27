@@ -9,7 +9,9 @@ PluginManifests. New plugins should declare native PluginManifests.
 - `ToAppManifests(manifest)` returns one app-sdk `app.ManifestData` per API group.
 - `GroupFromAppManifest(manifest)` converts one `app.ManifestData` to the v3 API group it
   declares, without a plugin: a host that serves API groups uses it in place of
-  `FromAppManifests`.
+  `FromAppManifests`. It keeps a custom route without an `operationId`, which only a
+  PluginManifest needs, and converts a manifest that serves no version to a group that serves
+  none, without a preferred version.
 - `AccessFromAppManifest(manifest)` returns the access one `app.ManifestData` requests and the
   roles it declares, as `FromAppManifests` imports them. Merge them across a plugin's manifests
   with `MergeAccess` and `MergeRoles`.
