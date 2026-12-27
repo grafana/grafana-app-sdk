@@ -6,6 +6,7 @@ import (
 
 	sdkmanifest "github.com/grafana/grafana-plugin-sdk-go/v3/manifest"
 	"github.com/stretchr/testify/require"
+	"k8s.io/kube-openapi/pkg/spec3"
 
 	"github.com/grafana/grafana-app-sdk/app"
 	"github.com/grafana/grafana-app-sdk/app/pluginmanifest"
@@ -109,6 +110,60 @@ func TestGroupFromAppManifestAllowsSharedDifferences(t *testing.T) {
 	group, err = pluginmanifest.GroupFromAppManifest(widgetManifest(widget(nil), widget(func(k *app.ManifestVersionKind) { k.Conversion = true })))
 	require.NoError(t, err)
 	require.Equal(t, []sdkmanifest.ObjectConversion{{Engine: "plugin"}}, group.Kinds["Widget"].Hooks.Conversions)
+}
+
+// A route without an operationId is still a route of the group. Only a
+// PluginManifest, which publishes every route, needs one.
+func TestGroupFromAppManifestKeepsUnnamedRoutes(t *testing.T) {
+	m := widgetManifest(widget(func(k *app.ManifestVersionKind) {
+		k.Routes = map[string]spec3.PathProps{"inspect": {Get: &spec3.Operation{}}}
+	}), widget(nil))
+	m.Versions[1].OpenAPI.Paths = map[string]spec3.PathProps{"/namespaces/{namespace}/report": {Get: &spec3.Operation{}}}
+
+	group, err := pluginmanifest.GroupFromAppManifest(m)
+	require.NoError(t, err)
+	require.Contains(t, group.Versions[0].OpenAPI.Paths, "/namespaces/{namespace}/widgets/{name}/inspect")
+	require.Contains(t, group.Versions[1].OpenAPI.Paths, "/namespaces/{namespace}/report")
+
+	m.Group = "widgets.ext.grafana.app"
+	_, err = pluginmanifest.FromAppManifests(pluginmanifest.WithSettings(sdkmanifest.PluginManifest{ID: "widgets-app", Server: true}), m)
+	require.ErrorContains(t, err, "operationId")
+}
+
+// A kind version without a schema has none, so it is served with the plugin
+// SDK's default schema.
+func TestGroupFromAppManifestLeavesAMissingSchemaUnset(t *testing.T) {
+	schema, err := app.VersionSchemaFromMap(map[string]any{"Widget": map[string]any{
+		"type": "object", "properties": map[string]any{"spec": map[string]any{"type": "object"}},
+	}}, "Widget")
+	require.NoError(t, err)
+	group, err := pluginmanifest.GroupFromAppManifest(widgetManifest(widget(nil), widget(func(k *app.ManifestVersionKind) { k.Schema = schema })))
+	require.NoError(t, err)
+	require.Nil(t, group.Kinds["Widget"].Versions["v1"].Schema)
+	require.NotNil(t, group.Kinds["Widget"].Versions["v2"].Schema)
+}
+
+// A manifest that serves no version converts to a group that serves none, so a
+// caller can tell it has nothing to serve. Its preferred version is dropped.
+func TestGroupFromAppManifestServingNoVersion(t *testing.T) {
+	for name, versions := range map[string][]app.ManifestVersion{
+		"no versions":   nil,
+		"only unserved": {{Name: "v1", Served: false, Kinds: []app.ManifestVersionKind{widget(nil)}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			group, err := pluginmanifest.GroupFromAppManifest(app.ManifestData{AppName: "widgets", Group: "widgets.example.com", PreferredVersion: "v1", Versions: versions})
+			require.NoError(t, err)
+			require.Empty(t, group.PreferredVersion)
+			for _, v := range group.Versions {
+				require.False(t, v.Served)
+			}
+		})
+	}
+
+	m := widgetManifest(widget(nil), widget(nil))
+	m.Versions[1].Served = false
+	_, err := pluginmanifest.GroupFromAppManifest(m)
+	require.Error(t, err, "a preferred version that is not served is still refused when another is")
 }
 
 // Per-version admission survives export to an AppManifest and import back.

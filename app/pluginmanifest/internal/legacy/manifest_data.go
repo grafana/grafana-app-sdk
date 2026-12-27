@@ -28,12 +28,20 @@ func (m ManifestData) GroupDefinition() manifest.GroupDefinition {
 	return manifest.GroupDefinition{Group: m.Group, Versions: m.Versions, Kinds: m.Kinds, PreferredVersion: m.PreferredVersion}
 }
 
-// Validate checks the API declaration. ImportAppManifests validates promoted access.
-func (m ManifestData) Validate() error {
+// ValidateGroup checks the API declaration as the plugin SDK does.
+func (m ManifestData) ValidateGroup() error {
 	g := m.GroupDefinition()
-	if err := g.Validate(); err != nil {
+	return g.Validate()
+}
+
+// Validate checks the API declaration for a PluginManifest, which also needs
+// every custom route to have an operationId. ImportAppManifests validates
+// promoted access.
+func (m ManifestData) Validate() error {
+	if err := m.ValidateGroup(); err != nil {
 		return err
 	}
+	g := m.GroupDefinition()
 	// Check the effective routes after resolving legacy kind and version declarations.
 	for _, version := range g.Versions {
 		paths := version.OpenAPI.Paths

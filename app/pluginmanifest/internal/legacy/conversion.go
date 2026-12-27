@@ -200,10 +200,12 @@ func ToManifestData(s *wire.AppManifestSpec) (ManifestData, error) {
 				}
 			}
 			// Schema
-			if kind.Schemas != nil {
+			// A kind without a schema keeps none, so it is served with the plugin
+			// SDK's default schema instead of an empty one.
+			if len(kind.Schemas) > 0 {
 				toParse := make(map[string]any)
 				maps.Copy(toParse, kind.Schemas)
-				if _, ok := toParse[kind.Kind]; !ok && len(toParse) > 0 {
+				if _, ok := toParse[kind.Kind]; !ok {
 					return ManifestData{}, fmt.Errorf("schemas for %v must contain an entry named '%v'", kind.Kind, kind.Kind)
 				}
 
@@ -310,9 +312,14 @@ func ToManifestData(s *wire.AppManifestSpec) (ManifestData, error) {
 		kind.Hooks.Conversions = conversions.hooks(name)
 		data.Kinds[name] = kind
 	}
-	if s.PreferredVersion != nil {
+	served := slices.ContainsFunc(data.Versions, func(v sdkmanifest.VersionDefinition) bool { return v.Served })
+	switch {
+	case !served:
+		// Nothing is served, so nothing is preferred, and the group converts
+		// to one a caller can see serves nothing.
+	case s.PreferredVersion != nil:
 		data.PreferredVersion = *s.PreferredVersion
-	} else {
+	default:
 		// Preserve legacy ordering among served versions.
 		for _, version := range data.Versions {
 			if version.Served {
@@ -401,7 +408,7 @@ func ToManifestData(s *wire.AppManifestSpec) (ManifestData, error) {
 			Additional: s.RoleBindings.Additional,
 		}
 	}
-	return data, data.Validate()
+	return data, nil
 }
 
 // SpecFromManifestData is a function which converts an instance of ManifestData
