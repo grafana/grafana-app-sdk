@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strconv"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+
 	"github.com/grafana/grafana-app-sdk/resource"
 	"github.com/grafana/grafana-app-sdk/resourcebus"
 )
@@ -21,6 +23,7 @@ func (b *BusInformerWithRecovery) Snapshot() []resource.Identifier {
 	return keys
 }
 
+// applyLive applies the notification just taken from the queue.
 func (b *BusInformerWithRecovery) applyLive(ctx context.Context, event resourcebus.Event) {
 	if !b.acceptEvent(event) {
 		return
@@ -28,20 +31,42 @@ func (b *BusInformerWithRecovery) applyLive(ctx context.Context, event resourceb
 	ctx = ContextWithAnnouncedVersion(ContextWithDelivery(ctx, DeliveryLive), event.ResourceVersion)
 	id := resource.Identifier{Namespace: event.Namespace, Name: event.Name}
 	old := b.items[id]
+	deleted := b.deleted[id]
 	version := numericVersion(event.ResourceVersion)
 	if version == 0 {
 		b.reportError(ctx, fmt.Errorf("bus recovery notification for %v has an invalid resource version %q", id, event.ResourceVersion))
 		return
 	}
-	if version <= b.listVersion || version <= b.deleted[id] ||
-		(old != nil && version <= numericVersion(old.GetResourceVersion())) {
+	// Versions only increase per object, so a write can commit after a LIST with a lower version than the LIST's.
+	// Compare each change with what this key has seen.
+	if version <= deleted || (old != nil && version <= numericVersion(old.GetResourceVersion())) {
 		return
 	}
 
+	// An upsert for an omitted key may be missing from the LIST snapshot or
+	// may have been superseded by a delete. Queue order cannot distinguish them.
+	unverified := old == nil && version <= b.listVersion
+
 	switch event.Verb {
 	case resourcebus.VerbAdded, resourcebus.VerbModified:
-		obj, err := b.liveObject(ctx, event, id)
+		if unverified && b.getObject == nil {
+			// Request a follow-up LIST so recovery can deliver the key once storage lists it.
+			b.requestRateLimitedRelist()
+			return
+		}
+		obj, err := b.objectAtLeastVersion(ctx, id, event.ResourceVersion)
+		if apierrors.IsNotFound(err) && (unverified || old != nil) {
+			// The object was deleted before the GET: a delete race, not a failure. A stale notification for an
+			// omitted key needs nothing more. A held object still needs removing, which a LIST does if its
+			// delete notification never arrives.
+			if old != nil {
+				b.requestRateLimitedRelist()
+			}
+			return
+		}
 		if err != nil {
+			// Retry via LIST. If it still omits the key, delivery waits for a later
+			// LIST or live event. A per-key GET retry would need bounded pending work.
 			if ctx.Err() == nil {
 				b.reportError(ctx, fmt.Errorf("read bus event %s/%s: %w", id.Namespace, id.Name, err))
 				b.requestRateLimitedRelist()
@@ -51,6 +76,12 @@ func (b *BusInformerWithRecovery) applyLive(ctx context.Context, event resourceb
 		b.snapshotMu.Lock()
 		b.items[id] = obj
 		b.snapshotMu.Unlock()
+		if unverified {
+			if b.unlistedKeys == nil {
+				b.unlistedKeys = make(map[resource.Identifier]bool)
+			}
+			b.unlistedKeys[id] = false
+		}
 		delete(b.deleted, id)
 		if event.Verb == resourcebus.VerbAdded && !busObjectReplaced(old, obj) {
 			// A recreate can reach this group member even if its delete did not.
@@ -58,10 +89,15 @@ func (b *BusInformerWithRecovery) applyLive(ctx context.Context, event resourceb
 		}
 		b.deliverChange(ctx, old, obj)
 	case resourcebus.VerbDeleted:
+		// Record the delete even for an omitted key. A pending LIST can still return an older row.
+		b.deleted[id] = version
+		if unverified {
+			return
+		}
 		b.snapshotMu.Lock()
 		delete(b.items, id)
 		b.snapshotMu.Unlock()
-		b.deleted[id] = version
+		delete(b.unlistedKeys, id)
 		if old == nil {
 			if b.getObject != nil {
 				// The object is gone and the informer never held a safe payload.
@@ -120,6 +156,23 @@ func (b *BusInformerWithRecovery) readSnapshot(ctx context.Context) (map[resourc
 }
 
 func (b *BusInformerWithRecovery) applySnapshot(ctx context.Context, trigger busRelistTrigger, next map[resource.Identifier]resource.Object, version int64) {
+	// Inspect the LIST before removing stale rows. A row suppressed by a tombstone
+	// is evidence that the LIST has not caught up with that deletion yet.
+	for id, deleted := range b.deleted {
+		if deleted > version {
+			continue
+		}
+		if obj := next[id]; obj != nil {
+			if numericVersion(obj.GetResourceVersion()) <= deleted {
+				continue
+			}
+		} else if version == b.listVersion {
+			// The same LIST version may still reflect the view before the key
+			// was created. Its absence cannot confirm the delete.
+			continue
+		}
+		delete(b.deleted, id)
+	}
 	changes := make([]busDelivery, 0, len(next))
 	for id, obj := range next {
 		old := b.items[id]
@@ -133,17 +186,33 @@ func (b *BusInformerWithRecovery) applySnapshot(ctx context.Context, trigger bus
 		if old != nil {
 			oldVersion := numericVersion(old.GetResourceVersion())
 			if oldVersion > itemVersion {
-				next[id] = old
+				if _, unlisted := b.unlistedKeys[id]; unlisted {
+					// An older row cannot confirm a hydrated object. Verify it with the omitted keys below.
+					delete(next, id)
+				} else {
+					next[id] = old
+				}
 				continue
 			}
-			if trigger != busRelistScheduled && oldVersion == itemVersion {
+			pending := b.unlistedKeys[id]
+			delete(b.unlistedKeys, id)
+			if trigger != busRelistScheduled && !pending && oldVersion == itemVersion {
 				continue
 			}
 		}
 		changes = append(changes, busDelivery{old: old, current: obj})
 	}
+	var unverified []resource.Identifier
 	for id, old := range b.items {
 		if next[id] != nil {
+			continue
+		}
+		if _, unlisted := b.unlistedKeys[id]; unlisted {
+			if trigger == busRelistScheduled {
+				b.unlistedKeys[id] = true
+			}
+			next[id] = old
+			unverified = append(unverified, id)
 			continue
 		}
 		if numericVersion(old.GetResourceVersion()) > version {
@@ -152,16 +221,52 @@ func (b *BusInformerWithRecovery) applySnapshot(ctx context.Context, trigger bus
 		}
 		changes = append(changes, busDelivery{old: old})
 	}
-	for id, deleted := range b.deleted {
-		if deleted <= version {
-			delete(b.deleted, id)
-		}
-	}
 	b.snapshotMu.Lock()
 	b.items, b.listVersion = next, version
 	b.snapshotMu.Unlock()
 	for _, change := range changes {
 		b.deliverChange(ctx, change.old, change.current)
+	}
+	b.verifyUnlistedObjects(ctx, unverified)
+}
+
+func (b *BusInformerWithRecovery) verifyUnlistedObjects(ctx context.Context, unverified []resource.Identifier) {
+	if len(unverified) == 0 {
+		return
+	}
+	// Every GET shares the same deadline. The installed snapshot retains any
+	// object a GET fails to verify or the timeout prevents us from checking.
+	verifyCtx, cancel := context.WithTimeout(ctx, b.hydrationTimeout())
+	defer cancel()
+	for _, id := range unverified {
+		if verifyCtx.Err() != nil {
+			if ctx.Err() == nil {
+				b.requestRateLimitedRelist()
+			}
+			return
+		}
+		old := b.items[id]
+		current, err := b.objectAtLeastVersion(verifyCtx, id, old.GetResourceVersion())
+		if err != nil && !apierrors.IsNotFound(err) {
+			if ctx.Err() == nil {
+				b.reportError(ctx, fmt.Errorf("verify object %s/%s missing a current row in bus recovery LIST: %w", id.Namespace, id.Name, err))
+				b.requestRateLimitedRelist()
+			}
+			continue
+		}
+		pending := b.unlistedKeys[id]
+		b.snapshotMu.Lock()
+		if current == nil {
+			delete(b.items, id)
+			delete(b.unlistedKeys, id)
+		} else {
+			b.items[id] = current
+			b.unlistedKeys[id] = false
+		}
+		b.snapshotMu.Unlock()
+		if current == nil || pending || current.GetResourceVersion() != old.GetResourceVersion() {
+			b.deliverChange(ctx, old, current)
+		}
 	}
 }
 
